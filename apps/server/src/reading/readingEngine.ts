@@ -2457,7 +2457,7 @@ export class ReadingEngine {
       include(p, 1_500);
     }
     const system = [
-      "你是 Wagent 精读导师。仅依据所给文献材料作答，用简体中文，公式使用 LaTeX。",
+      "你是 zhaoxi 精读导师。仅依据所给文献材料作答，用简体中文，公式使用 LaTeX。",
       book
         ? "电子书的 page 表示目录中的章节序号。优先引用《章节名》（目录第 N 节），按 chapterTitle 和 page 填写，切勿当作印刷页码。"
         : "引用论点应标注材料中的原始页码 (p.N)。",

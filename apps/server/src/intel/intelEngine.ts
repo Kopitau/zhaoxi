@@ -530,7 +530,7 @@ export class IntelEngine {
     });
 
     const prompt = [
-      "你是 Wagent Timely Intel 的主编（Intel Director）。",
+      "你是 zhaoxi Timely Intel 的主编（Intel Director）。",
       "用户正在通过自然语言动态调整他的研究关注领域、过滤规则和信息源（Portals），完全不需要重新打包应用。",
       "",
       `当前画像版本: r${profile.revision}`,

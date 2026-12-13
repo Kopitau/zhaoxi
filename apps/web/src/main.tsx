@@ -20,11 +20,11 @@ class AppBoundary extends Component<{ children: ReactNode }> {
     return (
       <main className="recovery" role="alert" data-tauri-drag-region="deep">
         <div className="brand">
-          <span>Wagent</span>
+          <span>zhaoxi</span>
         </div>
         <h1>页面暂时无法显示</h1>
         <p>
-          请重新载入页面。若问题仍在，可通过{windows ? "系统托盘" : "菜单栏"}的 Wagent 重新启动本地服务。
+          请重新载入页面。若问题仍在，可通过{windows ? "系统托盘" : "菜单栏"}的 zhaoxi 重新启动本地服务。
         </p>
         <button type="button" className="btn btn-primary" onClick={() => location.reload()}>
           重新载入

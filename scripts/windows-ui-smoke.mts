@@ -50,7 +50,7 @@ const browser = await chromium.launch({
   headless: true,
 });
 const failures: string[] = [];
-const root = "D:\\应用与工具\\Research Desk\\Wagent\\service";
+const root = "D:\\应用与工具\\Research Desk\\zhaoxi\\service";
 const localMcp = { command: root + "\\runtime\\node.exe", script: root + "\\mcp.mjs" };
 const project = "D:\\研究项目\\Light & Motion";
 const chapterTitles = [
@@ -334,7 +334,7 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
     await page.locator(".feed-item").first().waitFor();
     assert.equal(await page.locator("html").getAttribute("data-desktop"), "windows");
     assert.equal(await page.evaluate(() => window.devicePixelRatio), scale);
-    assert.equal(await page.locator(".brand").innerText(), "Wagent");
+    assert.equal(await page.locator(".brand").innerText(), "zhaoxi");
     for (const [i, section] of ["资讯", "书库", "学习"].entries()) {
       assert((await button(section).getAttribute("title"))?.includes("Ctrl+" + (i + 1)));
     }

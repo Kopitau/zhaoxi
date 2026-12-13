@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Explicit one-time migration. Wagent never needs the old installation at runtime.
+// Explicit one-time migration. zhaoxi never needs the old installation at runtime.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -95,5 +95,5 @@ if (copySync && fs.existsSync(legacySync) && !fs.existsSync(syncFile)) {
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
-  console.log("同步设置已迁入 Wagent。");
+  console.log("同步设置已迁入 zhaoxi。");
 }

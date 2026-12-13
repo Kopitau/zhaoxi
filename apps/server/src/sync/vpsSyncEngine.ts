@@ -3499,7 +3499,7 @@ export class VpsSyncEngine {
     if (this.config.deviceToken)
       throw new RelayError("已保存此设备的连接。重新配对前，请先清除旧令牌并保存设置");
     if (this.requestingComputer) throw new RelayError("正在申请配对，请稍候");
-    const label = (text(name) || "Wagent").slice(0, 40);
+    const label = (text(name) || "zhaoxi").slice(0, 40);
     const previous = this.currentPairing();
     if (previous?.vpsUrl === url && previous.workerId === label) return previous;
     this.requestingComputer = true;

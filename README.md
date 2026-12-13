@@ -1,6 +1,8 @@
-# Wagent
+# zhaoxi · 朝夕
 
-Wagent 是一款在 macOS 和 Windows 上独立运行的个人研究工具。一个窗口里有资讯、书库和学习三个入口。桌面壳使用 Tauri 和系统 WebView，随应用启动本地 Node.js 服务。关闭窗口后，Mac 菜单栏或 Windows 系统托盘中的 Wagent 继续处理已启用的任务。选择“退出 Wagent”会停止服务。
+zhaoxi 是一款在 macOS 和 Windows 上独立运行的个人研究工具。一个窗口里有资讯、书库和学习三个入口。桌面壳使用 Tauri 和系统 WebView，随应用启动本地 Node.js 服务。关闭窗口后，Mac 菜单栏或 Windows 系统托盘中的 zhaoxi 继续处理已启用的任务。选择“退出 zhaoxi”会停止服务。
+
+原 Wagent 桌面端现已更名为 zhaoxi。为兼容现有书库和配对，数据目录、MCP 命令、内部包名和同步协议继续使用原标识。
 
 ## 开始使用
 
@@ -10,9 +12,9 @@ Wagent 是一款在 macOS 和 Windows 上独立运行的个人研究工具。一
 - **学习**　建立科目，在学习计划或知识库中组织书库资料，调整顺序、进度和状态。原文、笔记和计划引用同一个书库条目。
 - **导航**　`⌘1`、`⌘2`、`⌘3` 切换三个入口。`⌘,` 打开偏好设置。首次使用先在“模型服务”检查本机已登录的 `agy`、`codex`、`claude`、`gemini` 或填写 API 配置。可调整服务顺序和默认模型。
 
-Windows 上将上述 `⌘` 换成 `Ctrl`。完整解压便携包后，双击 `Wagent.exe`。点击任务栏托盘中的图标可重新打开窗口，右键菜单可退出或重启服务。保留 `service` 目录和随包的 DLL。首次启动若缺少 WebView2，程序会询问是否打开微软的下载页面。可在没有 T3 Code 的电脑上独立使用。
+Windows 上将上述 `⌘` 换成 `Ctrl`。完整解压便携包后，双击 `zhaoxi.exe`。点击任务栏托盘中的图标可重新打开窗口，右键菜单可退出或重启服务。保留 `service` 目录和随包的 DLL。首次启动若缺少 WebView2，程序会询问是否打开微软的下载页面。可在没有 T3 Code 的电脑上独立使用。
 
-换电脑时，Windows 在 `%USERPROFILE%\.wagent` 下保存资料。更新前请从托盘退出，将解压好的 Wagent 文件夹替换到原程序位置，保留个人资料目录。若移动了程序目录，请同步更新 stdio 客户端的命令和脚本路径。便携包内的 `tools\wagent-mcp.cmd` 也能作为 stdio 入口。
+换电脑时，Windows 在 `%USERPROFILE%\.wagent` 下保存资料。更新前请从托盘退出，将解压好的 zhaoxi 文件夹替换到原程序位置，保留个人资料目录。若移动了程序目录，请同步更新 stdio 客户端的命令和脚本路径。便携包内的 `tools\wagent-mcp.cmd` 也能作为 stdio 入口。
 
 ## 让电脑和手机共用书库
 
@@ -53,7 +55,7 @@ cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --release -- -D wa
 pnpm build:desktop
 ```
 
-构建产物在 `apps/desktop/target/release/bundle/macos/Wagent.app`。本地构建可使用 `codesign --force --deep --sign - --timestamp=none` 做临时签名，再用 `codesign --verify --strict --deep` 校验。分发给其他电脑需要另外处理正式签名和公证。将应用放入 `/Applications` 后，可将 `apps/desktop/wagent-mcp` 作为可执行文件安装到 `~/.local/bin/wagent-mcp`。
+构建产物在 `apps/desktop/target/release/bundle/macos/zhaoxi.app`。本地构建可使用 `codesign --force --deep --sign - --timestamp=none` 做临时签名，再用 `codesign --verify --strict --deep` 校验。分发给其他电脑需要另外处理正式签名和公证。将应用放入 `/Applications` 后，可将 `apps/desktop/wagent-mcp` 作为可执行文件安装到 `~/.local/bin/wagent-mcp`。
 
 调试时可分别运行 `pnpm dev:server` 与 `pnpm dev:web`，或先 `pnpm build:web` 再启动服务。`pnpm mcp:stdio` 用于单独调试 MCP。`pnpm test:ui` 使用隔离书库、模拟回答并拦截非本地页面请求。
 
@@ -71,6 +73,6 @@ pnpm build:desktop
 
 ## 仓库范围与第三方声明
 
-这里提供 Wagent 的 macOS 与 Windows 桌面端源码。安卓应用和同步服务端单独维护。同步地址和设备凭据需要由使用者自行配置。测试使用示例地址和模拟凭据。
+这里提供 zhaoxi 的 macOS 与 Windows 桌面端源码。安卓应用和同步服务端单独维护。同步地址和设备凭据需要由使用者自行配置。测试使用示例地址和模拟凭据。
 
 项目沿用的 T3 Code 相关代码保留[上游 MIT 许可声明](T3-CODE-LICENSE.txt)。第三方依赖和资源分别遵循各自的许可。

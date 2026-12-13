@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { startWagentHttpServer, type WagentHttpServer } from "./httpServer.ts";
 import { createWagentRuntime, type WagentRuntime } from "./runtime.ts";
 
-describe("Wagent Standalone Server & Bidirectional MCP", () => {
+describe("zhaoxi Standalone Server & Bidirectional MCP", () => {
   const cleanupDirs: string[] = [];
   let runningServer: WagentHttpServer | null = null;
   let runningRuntime: WagentRuntime | null = null;
@@ -87,7 +87,7 @@ describe("Wagent Standalone Server & Bidirectional MCP", () => {
       return JSON.parse(textBlock!.text!) as T;
     };
 
-    // 3. External harness writes a paper/markdown note into Wagent
+    // 3. External harness writes a paper/markdown note into zhaoxi
     const imported = await callJson<{ id: string; title: string }>("library_import_markdown", {
       title: "Agent Evaluation Harness Paper",
       body: "## Abstract\n\nAutonomous agents need reproducible benchmarks.",
@@ -142,7 +142,7 @@ describe("Wagent Standalone Server & Bidirectional MCP", () => {
     });
     expect(notes.items.some((n) => n.note?.includes("重点关注可复现性设计"))).toBe(true);
 
-    // 7. Grounded paper Q&A via Wagent's lightweight BYOS ModelRouter
+    // 7. Grounded paper Q&A via zhaoxi's lightweight BYOS ModelRouter
     const qa = await callJson<{ provider: string; answer: string }>("library_ask_paper", {
       entryId: imported.id,
       question: "这篇论文的核心结论是什么？",

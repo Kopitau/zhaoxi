@@ -1,6 +1,6 @@
-Wagent · Windows x64 便携版
+zhaoxi · Windows x64 便携版
 
-完整解压 ZIP，双击 Wagent.exe。请将程序与 service 目录留在一起。
+完整解压 ZIP，双击 zhaoxi.exe。请将程序与 service 目录留在一起。
 应用自带 Node.js 运行时。界面需要 Microsoft Edge WebView2 Runtime。
 如系统提示缺少 WebView2，请从微软官方网站获取 Evergreen Runtime。
 https://developer.microsoft.com/microsoft-edge/webview2/
@@ -44,6 +44,6 @@ https://developer.microsoft.com/microsoft-edge/webview2/
 
 资料与更新
   数据保存在 %USERPROFILE%\.wagent，与 T3 Code 分开。默认只监听本机 127.0.0.1:4789。
-  更新前从托盘退出。在临时目录完整解压后，用新版 Wagent 文件夹替换旧程序目录。保留 .wagent。
+  更新前从托盘退出。在临时目录完整解压后，用新版 zhaoxi 文件夹替换旧程序目录。保留 .wagent。
   移动目录后，用 stdio 的助手需要更新程序路径。备份 .wagent 时请保护其中的密钥。
   此本机构建没有 Windows 发行者签名。可用外部提供的 SHA-256 核对下载文件。

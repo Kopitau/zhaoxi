@@ -170,7 +170,7 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
       </div>
       <p className="help-text">
         {windows
-          ? "按这台电脑的本地时间执行。关闭窗口后，Wagent 会留在系统托盘。右键单击托盘图标可退出。"
+          ? "按这台电脑的本地时间执行。关闭窗口后，zhaoxi 会留在系统托盘。右键单击托盘图标可退出。"
           : "按这台电脑的本地时间执行。关闭窗口后服务会留在菜单栏，退出应用后停止。"}
         {jobs.lastRun && `最近运行于 ${jobs.lastRun}。`}
       </p>
@@ -408,7 +408,7 @@ function Connections() {
     <div className="form-stack">
       <p className="help-text">
         在 T3 Code、Orca 或其他编程助手中添加
-        Wagent，就可以按条目读取原文、译文和笔记，并将调研结论写回书库。
+        zhaoxi，就可以按条目读取原文、译文和笔记，并将调研结论写回书库。
       </p>
       {endpoints.map(([label, value]) => (
         <div key={label} className="field">
@@ -441,7 +441,7 @@ function Connections() {
       ))}
       {failure && <Notice text={failure} error />}
       <p className="help-text">
-        HTTP 连接需要 Wagent 正在运行。使用 stdio 的助手可以独立访问本机资料。
+        HTTP 连接需要 zhaoxi 正在运行。使用 stdio 的助手可以独立访问本机资料。
         {windows && "移动便携文件夹后，请在助手中更新命令和参数的路径。"}
       </p>
     </div>

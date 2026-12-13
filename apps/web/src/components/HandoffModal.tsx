@@ -152,7 +152,7 @@ export function HandoffModal({ payload, onClose }: { payload: HandoffPayload; on
           />
         </label>
         {payload.entryId && (
-          <p className="help-text">将附带书库条目 ID。助手可以通过 Wagent MCP 读取原文、译文和笔记。</p>
+          <p className="help-text">将附带书库条目 ID。助手可以通过 zhaoxi MCP 读取原文、译文和笔记。</p>
         )}
         {message && (
           <div ref={feedbackRef}>

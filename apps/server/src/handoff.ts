@@ -45,7 +45,7 @@ const TARGET_SPECS: ReadonlyArray<{
     id: "t3code",
     label: "T3 Code (Official)",
     binary: "t3",
-    description: "Official T3 Code desktop/CLI harness; reads papers and notes via Wagent MCP",
+    description: "Official T3 Code desktop/CLI harness; reads papers and notes via zhaoxi MCP",
   },
   {
     id: "orca",
@@ -93,12 +93,12 @@ export function discoverCodingHarnesses(
 }
 
 export function buildHandoffPrompt(req: HandoffRequest): string {
-  const lines = [`# ${req.title.trim() || "Wagent Research Handoff"}`];
+  const lines = [`# ${req.title.trim() || "zhaoxi Research Handoff"}`];
   if (req.entryId) {
     lines.push(
       "",
-      `> Wagent Library Entry ID: \`${req.entryId}\``,
-      `> Use Wagent MCP tools (\`library_read_item\`, \`library_get_reading_notes\`, \`library_append_note\`) at \`${req.mcpUrl ?? "http://127.0.0.1:4789/mcp"}\` to inspect the full paper, Chinese translations, and reading notes, and write conclusions back to Wagent.`,
+      `> zhaoxi Library Entry ID: \`${req.entryId}\``,
+      `> Use zhaoxi MCP tools (\`library_read_item\`, \`library_get_reading_notes\`, \`library_append_note\`) at \`${req.mcpUrl ?? "http://127.0.0.1:4789/mcp"}\` to inspect the full paper, Chinese translations, and reading notes, and write conclusions back to zhaoxi.`,
     );
   }
   lines.push("", req.prompt.trim());
@@ -140,7 +140,7 @@ export async function dispatchCodingHandoff(
         "thread",
         "start",
         "--title",
-        req.title.trim().slice(0, 100) || "Wagent",
+        req.title.trim().slice(0, 100) || "zhaoxi",
         "--json",
         cwd,
         "-",

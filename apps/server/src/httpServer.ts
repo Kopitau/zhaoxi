@@ -144,7 +144,7 @@ export async function startWagentHttpServer(
 ): Promise<WagentHttpServer> {
   const host = options.host ?? "127.0.0.1";
   if (host !== "127.0.0.1" && host !== "localhost") {
-    throw new Error("Wagent 的研究库与 MCP 服务只允许本机访问。");
+    throw new Error("zhaoxi 的研究库与 MCP 服务只允许本机访问。");
   }
   const requestedPort = options.port ?? 4789;
   const webDistDir = options.webDistDir !== undefined ? options.webDistDir : resolveDefaultWebDistDir();
@@ -158,7 +158,7 @@ export async function startWagentHttpServer(
       "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",
     );
     if (!isLocalRequest(req, (server.address() as AddressInfo).port)) {
-      sendJson(res, 403, { error: "仅接受来自 Wagent 本机页面和本机客户端的请求。" });
+      sendJson(res, 403, { error: "仅接受来自 zhaoxi 本机页面和本机客户端的请求。" });
       return;
     }
     if (req.method === "OPTIONS") {
@@ -262,7 +262,7 @@ export async function startWagentHttpServer(
         const result = await dispatchCodingHandoff({
           signal: controller.signal,
           target,
-          title: String(body.title ?? "Wagent Handoff"),
+          title: String(body.title ?? "zhaoxi Handoff"),
           prompt: String(body.prompt ?? ""),
           entryId: typeof body.entryId === "string" ? body.entryId : undefined,
           workdir: typeof body.workdir === "string" ? body.workdir : undefined,

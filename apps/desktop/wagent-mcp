@@ -2,9 +2,9 @@
 set -eu
 umask 077
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/share/vite-plus/bin:${PATH:-/usr/bin:/bin}"
-server="/Applications/Wagent.app/Contents/Resources/service/mcp.mjs"
+server="/Applications/zhaoxi.app/Contents/Resources/service/mcp.mjs"
 if [ ! -r "$server" ]; then
-  echo "找不到 Wagent.app 中的 MCP 服务，请检查应用程序目录。" >&2
+  echo "找不到 zhaoxi.app 中的 MCP 服务，请检查应用程序目录。" >&2
   exit 1
 fi
 for binary in /opt/homebrew/bin/node /usr/local/bin/node "$(command -v node || true)"; do
@@ -13,5 +13,5 @@ for binary in /opt/homebrew/bin/node /usr/local/bin/node "$(command -v node || t
     exec "$binary" "$server" "$@"
   fi
 done
-echo "Wagent MCP 需要支持 node:sqlite 的 Node.js 运行环境。" >&2
+echo "zhaoxi MCP 需要支持 node:sqlite 的 Node.js 运行环境。" >&2
 exit 1

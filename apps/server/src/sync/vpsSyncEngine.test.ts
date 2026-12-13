@@ -102,7 +102,7 @@ function publishIssue(db: LibraryDatabase, headline: string, updateId?: string, 
   });
 }
 
-describe("Wagent relay contract", () => {
+describe("zhaoxi relay contract", () => {
   it("does not reuse a saved bearer on another path, leak headers in errors or follow redirects", async () => {
     const requests: { token: string | null; redirect?: RequestRedirect }[] = [];
     const { engine, configPath } = fixture((endpoint, init) => {
@@ -2020,7 +2020,7 @@ describe("Idle synchronization", () => {
   });
 });
 
-describe("Recovering earlier Wagent editions", () => {
+describe("Recovering earlier zhaoxi editions", () => {
   const data = Buffer.from("fixture for two extractors");
   const sha = createHash("sha256").update(data).digest("hex");
   const owner = "entry:initial-desktop";

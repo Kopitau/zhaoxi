@@ -12,11 +12,11 @@ const desktop = path.join(root, "apps/desktop");
 const work = path.join(desktop, "target", "windows-portable");
 const cache = path.join(work, "cache");
 const output = path.join(work, "release");
-const bundle = path.join(output, "Wagent");
+const bundle = path.join(output, "zhaoxi");
 const native = process.platform === "win32";
 const target = native ? "x86_64-pc-windows-msvc" : "x86_64-pc-windows-gnu";
 const { version } = JSON.parse(fs.readFileSync(path.join(desktop, "tauri.conf.json"), "utf8"));
-const archive = path.join(output, `Wagent-${version}-windows-x64.zip`);
+const archive = path.join(output, `zhaoxi-${version}-windows-x64.zip`);
 const env = { ...process.env };
 // Strip machine-specific paths from Rust panic locations. Cargo's encoded form
 // keeps paths with spaces intact while retaining the caller's compiler flags.
@@ -120,7 +120,7 @@ run("cargo", args);
 const release = path.join(desktop, "target", target, "release");
 fs.rmSync(bundle, { force: true, recursive: true });
 fs.mkdirSync(path.join(bundle, "tools"), { recursive: true });
-fs.copyFileSync(path.join(release, "wagent.exe"), path.join(bundle, "Wagent.exe"));
+fs.copyFileSync(path.join(release, "wagent.exe"), path.join(bundle, "zhaoxi.exe"));
 const loader = path.join(release, "WebView2Loader.dll");
 if (fs.existsSync(loader)) fs.copyFileSync(loader, path.join(bundle, "WebView2Loader.dll"));
 fs.cpSync(path.join(desktop, "build/service-win-x64"), path.join(bundle, "service"), { recursive: true });
@@ -143,7 +143,7 @@ function verifyPe(rel, subsystem) {
   if (subsystem) assert.equal(bytes.readUInt16LE(offset + 24 + 68), subsystem, rel);
   return bytes;
 }
-const exe = verifyPe("Wagent.exe", 2);
+const exe = verifyPe("zhaoxi.exe", 2);
 if (exe.toString("latin1").toLowerCase().includes("webview2loader.dll")) verifyPe("WebView2Loader.dll");
 verifyPe("service/runtime/node.exe", 3);
 verifyPe("service/node_modules/@napi-rs/canvas-win32-x64-msvc/skia.win32-x64-msvc.node");
@@ -172,6 +172,6 @@ for (const file of [
 }
 // bsdtar is shipped as tar.exe on modern Windows. Suppress Finder metadata.
 env.COPYFILE_DISABLE = "1";
-run(tar, ["--format", "zip", "-cf", archive, "Wagent"], output);
+run(tar, ["--format", "zip", "-cf", archive, "zhaoxi"], output);
 fs.writeFileSync(archive + ".sha256", hash(archive) + "  " + path.basename(archive) + "\n");
 console.log("Portable Windows package:", archive);

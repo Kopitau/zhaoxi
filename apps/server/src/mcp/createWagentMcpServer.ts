@@ -36,7 +36,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
   // 1. Search library entries (papers, blogs, books, notes)
   server.tool(
     "library_search",
-    "Search Wagent's research library (papers, blogs, books, notes) by text query, kind, or tag.",
+    "Search zhaoxi's research library (papers, blogs, books, notes) by text query, kind, or tag.",
     {
       query: z.string().max(500).optional().describe("Full-text query (supports English and Chinese)"),
       kind: z.enum(["note", "web", "wechat", "file", "pdf", "video", "epub"]).optional(),
@@ -82,7 +82,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
   // 2. Read paper/article content (original + pre-translated Chinese paragraphs)
   server.tool(
     "library_read_item",
-    "Read metadata, personal notes, original body or PDF pages, and pre-translated Chinese paragraphs from a Wagent library entry.",
+    "Read metadata, personal notes, original body or PDF pages, and pre-translated Chinese paragraphs from a zhaoxi library entry.",
     {
       id: z.string().min(1).describe("Library entry ID"),
       pageStart: z.number().int().min(1).optional(),
@@ -103,7 +103,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
       includeTranslations: z
         .boolean()
         .default(true)
-        .describe("Include Wagent's pre-translated Chinese paragraphs alongside the original text"),
+        .describe("Include zhaoxi's pre-translated Chinese paragraphs alongside the original text"),
     },
     async ({ id, pageStart, pageEnd, maxChars, includeTranslations, cursor, translationCursor }) => {
       const readRes = runtime.db.readEntryForMcp({
@@ -228,7 +228,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
   // 4. Write: idempotently append a structured note to an entry
   server.tool(
     "library_append_note",
-    "Idempotently append a structured note (e.g. code reproduction findings, paper analysis, or answers) to a Wagent library entry.",
+    "Idempotently append a structured note (e.g. code reproduction findings, paper analysis, or answers) to a zhaoxi library entry.",
     {
       id: z.string().min(1),
       text: z.string().min(1).max(20_000),
@@ -285,7 +285,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
   // 6. Write: fetch & save a public webpage, arXiv paper, or blog URL
   server.tool(
     "library_save_url",
-    "Fetch and save a public webpage, arXiv paper (full HTML + formulas), or blog post into Wagent's research library with URL deduplication.",
+    "Fetch and save a public webpage, arXiv paper (full HTML + formulas), or blog post into zhaoxi's research library with URL deduplication.",
     {
       url: z.string().url(),
       title: z.string().optional(),
@@ -313,7 +313,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
   // 7. Write: import a Markdown research note/report authored by an external harness
   server.tool(
     "library_import_markdown",
-    "Create a new Markdown research note or report in Wagent's library (for external coding/research harnesses to persist findings).",
+    "Create a new Markdown research note or report in zhaoxi's library (for external coding/research harnesses to persist findings).",
     {
       title: z.string().min(1).max(300),
       body: z.string().min(1).max(200_000),
@@ -342,7 +342,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
   // 8. Read: latest Timely Intel Chinese briefing + current focus profile
   server.tool(
     "intel_get_brief",
-    "Read the latest Timely Intel Chinese briefing and active curation focus topics from Wagent.",
+    "Read the latest Timely Intel Chinese briefing and active curation focus topics from zhaoxi.",
     {},
     async () => {
       runtime.db.ensureIntelSeeded();
@@ -359,7 +359,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
   // 9. Read: curated Timely Intel items
   server.tool(
     "intel_list_items",
-    "List curated Timely Intel papers, blogs, and news items stored in Wagent.",
+    "List curated Timely Intel papers, blogs, and news items stored in zhaoxi.",
     {
       category: z.enum(["x", "paper", "hf", "blog", "custom"]).optional(),
       offset: z.number().int().min(0).default(0),
@@ -389,10 +389,10 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
     },
   );
 
-  // 10. Grounded reading Q&A using Wagent's lightweight BYOS ModelRouter
+  // 10. Grounded reading Q&A using zhaoxi's lightweight BYOS ModelRouter
   server.tool(
     "library_ask_paper",
-    "Ask a grounded question about a specific paper or entry using Wagent's lightweight BYOS CLI/API model router.",
+    "Ask a grounded question about a specific paper or entry using zhaoxi's lightweight BYOS CLI/API model router.",
     {
       entryId: z.string().min(1),
       question: z.string().min(1).max(4_000),

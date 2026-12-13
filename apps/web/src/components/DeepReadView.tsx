@@ -768,7 +768,7 @@ function Reader({
           onRequestHandoff({
             title: doc.entry.title,
             entryId: id,
-            prompt: `请通过 Wagent MCP 读取《${doc.entry.title}》（entry_id=${id}）及我的阅读笔记与待弄懂标注，协助我梳理核心方法并制定复现方案。`,
+            prompt: `请通过 zhaoxi MCP 读取《${doc.entry.title}》（entry_id=${id}）及我的阅读笔记与待弄懂标注，协助我梳理核心方法并制定复现方案。`,
           })
         }
       />

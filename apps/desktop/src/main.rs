@@ -184,9 +184,9 @@ fn check_webview() -> bool {
     }
     // Run before creating the service. Machines without WebView2 cannot render
     // the HTML fallback and must not be left with an invisible background task.
-    let title: Vec<u16> = "Wagent · 需要 WebView2\0".encode_utf16().collect();
+    let title: Vec<u16> = "zhaoxi · 需要 WebView2\0".encode_utf16().collect();
     let message: Vec<u16> = concat!(
-        "未检测到 Microsoft Edge WebView2 运行时。请安装 Evergreen x64 后，重新打开 Wagent。\n\n",
+        "未检测到 Microsoft Edge WebView2 运行时。请安装 Evergreen x64 后，重新打开 zhaoxi。\n\n",
         "是否打开微软官方下载页？\0"
     )
     .encode_utf16()
@@ -217,12 +217,12 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| reveal(app)))
         .manage(Service(Mutex::new(None)))
         .setup(|app| {
-            let show = MenuItem::with_id(app, "show", "打开 Wagent", true, None::<&str>)?;
+            let show = MenuItem::with_id(app, "show", "打开 zhaoxi", true, None::<&str>)?;
             let restart =
                 MenuItem::with_id(app, "restart", "重新启动本地服务", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "退出 Wagent", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出 zhaoxi", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &restart, &quit])?;
-            let tray = TrayIconBuilder::new().tooltip("Wagent");
+            let tray = TrayIconBuilder::new().tooltip("zhaoxi");
             #[cfg(target_os = "macos")]
             let tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
                 "../icons/tray.png"
@@ -259,7 +259,7 @@ fn main() {
             let ready = service
                 .launch(app.handle())
                 .map_err(|err| {
-                    eprintln!("Wagent service failed: {err}");
+                    eprintln!("zhaoxi service failed: {err}");
                     service.stop();
                 })
                 .ok();
@@ -279,7 +279,7 @@ fn main() {
                         .permission("core:window:allow-internal-toggle-maximize"),
                 )?;
             }
-            let builder = WebviewWindowBuilder::new(app, "main", page).title("Wagent");
+            let builder = WebviewWindowBuilder::new(app, "main", page).title("zhaoxi");
             #[cfg(target_os = "macos")]
             let builder = builder
                 .hidden_title(true)
@@ -337,7 +337,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Wagent could not start");
+        .expect("zhaoxi could not start");
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => reveal(app),

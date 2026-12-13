@@ -34,7 +34,7 @@ function callTool(client: Client) {
   };
 }
 
-describe("Wagent stdio MCP client", () => {
+describe("zhaoxi stdio MCP client", () => {
   it("reads original and translated tails via cursors and safely shares writes with the running desktop database", async () => {
     const libraryDir = fs.mkdtempSync(path.join(os.tmpdir(), "wagent-stdio-"));
     const db = openLibraryDatabase({ dbPath: path.join(libraryDir, "library.sqlite") });

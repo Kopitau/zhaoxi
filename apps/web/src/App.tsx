@@ -159,8 +159,8 @@ export function App() {
     <div className={`app-shell${reading ? " reading" : ""}`}>
       {!reading && (
         <header className="topbar" data-tauri-drag-region="deep">
-          <div className="brand" aria-label="Wagent">
-            <span>Wagent</span>
+          <div className="brand" aria-label="zhaoxi">
+            <span>zhaoxi</span>
           </div>
           <nav aria-label="主要页面">
             {pages.map(({ id, label }, index) => (

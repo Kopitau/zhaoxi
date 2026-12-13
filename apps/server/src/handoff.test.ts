@@ -32,7 +32,7 @@ function received(): { args: string[]; stdin: string }[] {
 }
 
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "Wagent 模拟项目 & "));
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "zhaoxi 模拟项目 & "));
   cli = path.join(dir, "fake-cli.mjs");
   log = path.join(dir, "received.jsonl");
   installFake('console.log(JSON.stringify({threadId:"test-thread"}));');
