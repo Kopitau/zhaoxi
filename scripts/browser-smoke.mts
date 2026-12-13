@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { chromium } from "playwright-core";
+import { AxeBuilder } from "@axe-core/playwright";
+import { buildMinimalEpubBuffer } from "../packages/research-library/src/server/epubExtract.ts";
+import { createWagentRuntime } from "../apps/server/src/runtime.ts";
+import { startWagentHttpServer } from "../apps/server/src/httpServer.ts";
+
+// Always use a throwaway library. No provider, external fetch, or scheduler is started.
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wagent-ui-"));
+const runtime = createWagentRuntime({
+  libraryDir: dir,
+  modelRouterOptions: { env: {}, binaryLocator: () => null },
+});
+const { db } = runtime;
+runtime.updateJobs({ paused: true });
+db.ensureIntelSeeded();
+const server = await startWagentHttpServer(runtime, { port: 0, webDistDir: path.resolve("apps/web/dist") });
+const errors: string[] = [];
+const browser = await chromium
+  .launch({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" }),
+    headless: true,
+  })
+  .catch(async (error) => {
+    await server.close();
+    runtime.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw error;
+  });
+try {
+  const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1370, height: 896 } });
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === server.baseUrl || ["data:", "blob:"].includes(url.protocol)) return route.continue();
+    errors.push("Unexpected network request: " + url.origin);
+    return route.abort();
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("response", (r) => {
+    if (r.status() >= 400) errors.push(r.status() + " " + r.url());
+  });
+  page.setDefaultTimeout(6500);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const audit = async (name: string) => {
+    const result = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+      .analyze();
+    assert.deepEqual(
+      result.violations.map((v) => [v.id, v.nodes[0]?.target, v.nodes[0]?.failureSummary]),
+      [],
+      name,
+    );
+  };
+  await page.goto(server.baseUrl);
+  await page.locator(".first-issue").waitFor();
+  await audit("First issue");
+  const title = "Action Decision Models";
+  db.saveEntry({
+    kind: "note",
+    title,
+    body: "## Abstract\n\nTwo approaches to selecting an action were tested.",
+  });
+  db.saveEntry({
+    kind: "note",
+    title: "相关研究",
+    body: "A review of Action Decision Models and planning.",
+  });
+  const portal = db.listIntelPortals()[0]!;
+  const item = {
+    portalId: portal.id,
+    portalName: portal.name,
+    category: portal.category,
+    author: null,
+    publishedAt: null,
+    fetchedAt: new Date().toISOString(),
+    rawExcerpt: "What makes an action helpful?",
+    digestBullets: ["研究人员比较了两种选择动作的方法。"],
+    whyItMatters: "可以对比两种方法在长程任务中的表现。",
+    relevanceScore: 91,
+    matchedFocus: ["动作选择"],
+    filteredOut: false,
+    filterReason: null,
+  };
+  const [raw, translated, other] = db.upsertIntelItems([
+    { ...item, url: "https://example.org/paper", dedupeKey: "raw", title, digestBullets: [] },
+    {
+      ...item,
+      url: "https://example.org/paper?utm_source=archive",
+      dedupeKey: "translated",
+      title: "如何选择下一步动作",
+      originalTitle: title,
+    },
+    {
+      ...item,
+      url: "https://example.org/robot",
+      dedupeKey: "other",
+      title: "机器人如何学习新的动作",
+      relevanceScore: 82,
+    },
+  ]);
+  db.saveIntelBrief({
+    profileRevision: db.getIntelProfile().revision,
+    headline: "旧版摘要",
+    overviewBullets: [],
+    itemIds: [raw!.id, other!.id],
+    filteredCount: 0,
+    modelId: "fixture",
+  });
+  await page.reload({ waitUntil: "networkidle" });
+  const brief = page.locator(".brief-link");
+  await brief.waitFor();
+  assert.equal(await page.locator(".feed-item").count(), 2);
+  await audit("Feed");
+  await page.locator(".feed-nav").getByRole("button", { name: "稍后读", exact: true }).click();
+  const query = page.getByRole("textbox", { name: "搜索", exact: true });
+  await query.fill("Action Decision");
+  await button("在全部资讯中搜索").waitFor();
+  await page.setViewportSize({ width: 680, height: 780 });
+  assert.equal(await page.locator(".feed-list").evaluate((el) => el.clientWidth), 680);
+  await audit("Filtered search");
+  await button("在全部资讯中搜索").click();
+  assert.equal(await query.inputValue(), "Action Decision");
+  await page.locator(".feed-item").first().waitFor();
+  await page.setViewportSize({ width: 1370, height: 896 });
+  await query.fill("");
+  await brief.click();
+  assert.equal(await page.locator(".issue-copy strong").first().textContent(), translated!.title);
+  await audit("Issue");
+  await page.locator(".issue-articles button").last().click();
+  assert.equal(await page.locator(".story h2").textContent(), other!.title);
+  const settings = button("偏好设置");
+  await settings.focus();
+  await page.keyboard.press("Enter");
+  await page.locator("dialog[open]").waitFor();
+  await audit("Preferences");
+  await page.getByRole("dialog").getByRole("button", { name: "收集与翻译", exact: true }).click();
+  const fileOptIn = page.getByRole("checkbox", { name: "自动翻译新导入的 PDF 和 EPUB" });
+  assert.equal(await fileOptIn.isChecked(), false);
+  for (const enable of [true, false]) {
+    const saved = page.waitForResponse(
+      (r) => r.url().endsWith("/api/jobs") && r.request().method() === "PATCH",
+    );
+    await fileOptIn.click();
+    assert.equal((await (await saved).json()).translateFiles, enable);
+    assert.equal(runtime.getJobs().translateFiles, enable);
+  }
+  await audit("Translation preferences");
+  await button("模型服务").click();
+  await audit("Model preferences");
+  await button("连接助手").click();
+  await audit("MCP preferences");
+  await page.keyboard.press("Escape");
+  await page.locator("dialog").waitFor({ state: "detached" });
+  assert(await settings.evaluate((button) => document.activeElement === button));
+  await button("设备同步").click();
+  await page.getByRole("checkbox", { name: "自动同步" }).waitFor();
+  await audit("Device sync");
+  await page.keyboard.press("Escape");
+  await page.locator("dialog").waitFor({ state: "detached" });
+  await button("书库").click();
+  await page.locator(".dr-open-entry").first().waitFor();
+  await audit("Library");
+  await page.keyboard.press("Control+k");
+  const input = page.locator(".dr-find-field input");
+  assert(await input.evaluate((e) => e === document.activeElement));
+  await input.fill("Action Decision");
+  await input.press("Enter");
+  await page.locator(".dr-ztitle").waitFor();
+  assert.equal(await page.locator(".dr-ztitle").textContent(), title);
+  await audit("Focus reader");
+  await button("返回书库").click();
+  const book = buildMinimalEpubBuffer({
+    title: "光的传播",
+    chapters: Array.from({ length: 24 }, (_, i) => ({
+      title: `第${i + 1}章　光路实验`,
+      html: `<p>第${i + 1}次观测的记录。</p>`,
+    })),
+  });
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "光的传播.epub",
+    mimeType: "application/epub+zip",
+    buffer: book,
+  });
+  const chapter = page.getByLabel("跳转章节", { exact: true });
+  await chapter.waitFor();
+  await button("目录与图表").click();
+  const sections = page.getByRole("searchbox", { name: "筛选目录" });
+  await sections.fill("20");
+  await sections.press("Enter");
+  await page.waitForFunction(
+    () => document.querySelector<HTMLInputElement>('[aria-label="跳转章节"]')?.value === "20",
+  );
+  await page.getByLabel("上一章", { exact: true }).click();
+  await page.waitForFunction(
+    () => document.querySelector<HTMLInputElement>('[aria-label="跳转章节"]')?.value === "19",
+  );
+  await page.getByText("下一章", { exact: true }).click();
+  await page.waitForFunction(
+    () => document.querySelector<HTMLInputElement>('[aria-label="跳转章节"]')?.value === "20",
+  );
+  await audit("EPUB");
+  await button("工作台").click();
+  const group = page.getByRole("group", { name: "检索范围" });
+  await group.waitFor();
+  assert.equal(await button("本章").getAttribute("aria-pressed"), "true");
+  await audit("EPUB question scope");
+  const scopes: unknown[] = [];
+  await page.route("**/ask-stream", async (route) => {
+    scopes.push(route.request().postDataJSON().chapterPage);
+    const result = { text: "隔离回答 " + scopes.length, sources: [] };
+    await route.fulfill({
+      contentType: "text/event-stream; charset=utf-8",
+      body: `event: done\ndata: ${JSON.stringify(result)}\n\n`,
+    });
+  });
+  const prompt = page.getByRole("textbox", { name: "输入问题" });
+  await prompt.fill("本章讨论了什么？");
+  await prompt.press("Enter");
+  await page.locator(".dr-chat-assistant").filter({ hasText: "隔离回答 1" }).waitFor();
+  await button("全书").click();
+  await prompt.fill("全书的重点是什么？");
+  await prompt.press("Enter");
+  await page.locator(".dr-chat-assistant").filter({ hasText: "隔离回答 2" }).waitFor();
+  assert.deepEqual(scopes, [20, undefined]);
+  await button("术语").click();
+  const source = page.getByRole("textbox", { name: "原文术语" });
+  const translatedName = page.getByRole("textbox", { name: "中文译名" });
+  for (const [from, to] of [
+    ["refracton", "折射"],
+    ["reflection", "反射"],
+  ] as const) {
+    await source.fill(from);
+    await translatedName.fill(to);
+    await button("添加").click();
+    await page.locator(".dr-term strong").filter({ hasText: from }).waitFor();
+  }
+  await page.getByRole("button", { name: /^refracton/ }).click();
+  await source.fill("Reflection");
+  assert(await button("更新").isDisabled());
+  await page.getByRole("alert").filter({ hasText: "已存在" }).waitFor();
+  await source.fill("refraction");
+  await button("更新").click();
+  await page.locator(".dr-term strong").filter({ hasText: "refraction" }).waitFor();
+  assert.deepEqual(await page.locator(".dr-term strong").allTextContents(), ["refraction", "reflection"]);
+  await button("关闭工作台").click();
+  await button("返回书库").click();
+  await page.locator(".dr-open-entry").filter({ hasText: "光的传播" }).first().click();
+  await chapter.waitFor();
+  assert.equal(await chapter.inputValue(), "20");
+  await button("返回书库").click();
+  await button("学习").click();
+  await page.locator(".collection-name input.input").fill("具身智能的决策方法与评估");
+  await page.locator(".study-choice input").first().check();
+  await button("创建学习计划").click();
+  await page.locator(".study-item").waitFor();
+  await page.locator(".study-status").selectOption("done");
+  await page.locator(".study-status.done").waitFor();
+  await audit("Study");
+  await page.reload({ waitUntil: "networkidle" });
+  assert.equal(await page.locator(".study-status").inputValue(), "done");
+  await button("偏好设置").click();
+  await button("深色").click();
+  await page.keyboard.press("Escape");
+  await audit("Study (dark)");
+  await button("资讯").click();
+  await page.locator(".feed-item").first().waitFor();
+  await audit("Feed (dark)");
+  for (const width of [1440, 1110, 1010, 760, 680, 390, 320]) {
+    await page.setViewportSize({ width, height: 780 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await page.locator(".feed-item").first().click();
+    await page.locator(".story h2").waitFor();
+    assert(await page.locator(".story").evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await page.keyboard.press("Escape");
+  }
+  assert.deepEqual(errors, []);
+  console.log(
+    "Browser smoke test passed. Feed, brief, search, reading, EPUB import/navigation/resume and question scopes, study, keyboard, themes and 7 window widths.",
+  );
+} finally {
+  await browser.close();
+  await server.close();
+  runtime.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+}

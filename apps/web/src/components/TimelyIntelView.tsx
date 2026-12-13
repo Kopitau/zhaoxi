@@ -1,0 +1,1076 @@
+import {
+  Archive,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  ArrowUpRight,
+  Bookmark,
+  BookOpen,
+  ChevronDown,
+  ExternalLink,
+  Inbox,
+  Mail,
+  MailOpen,
+  PanelLeft,
+  RefreshCw,
+  RotateCcw,
+  Rss,
+  Send,
+  SlidersHorizontal,
+  Tags,
+  X,
+} from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { wagentApi, requestJson, type IntelBootstrap, type IntelItem, type JobStatus } from "../api.ts";
+import {
+  canonicalIntelKey,
+  preferredIntelItem,
+} from "../../../../packages/research-library/src/intelDedupe.ts";
+import { Dialog, Notice, errorText } from "./Dialog.tsx";
+import type { HandoffPayload } from "./HandoffModal.tsx";
+import { Director, PortalManager } from "./IntelControls.tsx";
+import { hasOnlyListing } from "./intelPresentation.ts";
+import "./intel.css";
+
+const folders = [
+  { id: "all", name: "全部资讯", icon: Inbox },
+  { id: "unread", name: "未读", icon: Mail },
+  { id: "starred", name: "稍后读", icon: Bookmark },
+  { id: "read", name: "已读", icon: MailOpen },
+  { id: "dismissed", name: "已忽略", icon: Archive },
+] as const;
+const categories = [
+  { id: "paper", name: "论文" },
+  { id: "blog", name: "博客" },
+  { id: "hf", name: "Hugging Face" },
+  { id: "x", name: "动态" },
+  { id: "custom", name: "其他" },
+] as const;
+const labels = { paper: "论文", blog: "博客", hf: "Hugging Face", x: "动态", custom: "其他" };
+type Sort = "recommend" | "newest" | "relevance";
+const sorts: Record<Sort, string> = { recommend: "推荐排序", newest: "最新发布", relevance: "相关优先" };
+const entities: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  ldquo: "“",
+  rdquo: "”",
+  lsquo: "‘",
+  rsquo: "’",
+  mdash: "—",
+  ndash: "–",
+  hellip: "…",
+};
+function display(text: string) {
+  return text
+    .replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (raw, code: string) => {
+      if (code[0] !== "#") return entities[code] ?? raw;
+      const num = code[1] === "x" ? Number.parseInt(code.slice(2), 16) : Number(code.slice(1));
+      return Number.isInteger(num) && num >= 0 && num <= 0x10ffff ? String.fromCodePoint(num) : raw;
+    })
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+function day(value: string | null, long = false) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "";
+  const date = new Date(value);
+  const now = new Date();
+  if (!long && date.toDateString() === now.toDateString())
+    return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleDateString("zh-CN", {
+    month: "short",
+    day: "numeric",
+    year: long || date.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
+  });
+}
+function score(v: number) {
+  return Math.min(100, Math.max(0, Math.round(v <= 1 ? v * 100 : v)));
+}
+function isChinese(item: IntelItem) {
+  return /[\u3400-\u9fff]/u.test(item.title) && item.digestBullets.some((b) => /[\u3400-\u9fff]/u.test(b));
+}
+function byTime(item: IntelItem) {
+  return Date.parse(item.publishedAt || item.fetchedAt) || 0;
+}
+// Older digests split compound interests into several tags. Match those as well as
+// the article text so editing a focus does not leave the existing inbox empty.
+const relatedTopics = [
+  {
+    name: /具身|触觉|机器[人臂]|embodied|robotics|tactile/iu,
+    terms:
+      /具身|触觉|机器人|机械臂|灵巧手|运动控制|\b(?:embodied|robot(?:s|ics|ic)?|tactile|haptics?|dexterous|visuomotor|locomotion)\b/iu,
+  },
+  {
+    name: /AI4S|生物与材料|AI for Science/iu,
+    terms:
+      /AI4S|AI for Science|生物|生化|蛋白质|分子|材料|新药|基因|晶体|\b(?:biology|biological|biomedical|protein\w*|molecul\w*|material[s]?|chemistr\w*|genom\w*|crystals?|drug discovery)\b/iu,
+  },
+  {
+    name: /模型与 Agent RSI|架构与训练/iu,
+    terms:
+      /\bRSI\b|递归自我?改进|自我?进化|模型架构|架构与训练|训练等进展|技术报告|预训练|推理架构|大厂架构|大厂相应的模型|self[- ]improvement|model architecture|technical report|pre[- ]training|\b(?:MoE|LLM training|post-training)\b/iu,
+  },
+];
+function focusLabel(raw: string) {
+  const label = raw
+    .replace(/^\s*\d+\s*[^：:]{1,10}[：:]\s*/u, "")
+    .replace(/^以及/u, "")
+    .trim();
+  if (/^模型\s*(?:或者|或|\/|与)\s*agent\s*RSI$/iu.test(label)) return "模型与 Agent RSI";
+  if (/^(?:模型大厂相应的)?模型架构$/u.test(label)) return "模型架构";
+  return label.replace(/^训练等进展$/u, "训练进展");
+}
+function matchesFocus(item: IntelItem, topic: string) {
+  if (!topic || item.matchedFocus.some((tag) => tag === topic || focusLabel(tag) === topic)) return true;
+  const corpus = [
+    item.title,
+    item.originalTitle,
+    item.rawExcerpt,
+    ...item.digestBullets,
+    ...item.matchedFocus,
+  ].join(" ");
+  if (corpus.toLowerCase().includes(topic.toLowerCase())) return true;
+  const group = relatedTopics.find((g) => g.name.test(topic));
+  if (group) return group.terms.test(corpus);
+  const terms = topic
+    .split(/[·、/&，,]/u)
+    .map((v) => v.trim())
+    .filter((v) => v.length > 1);
+  return terms.some((t) => corpus.toLowerCase().includes(t.toLowerCase()));
+}
+
+function mergeIntel(items: readonly IntelItem[]) {
+  const groups = new Map<string, IntelItem[]>();
+  for (const item of items) {
+    const key = canonicalIntelKey(item);
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  const merged: IntelItem[] = [];
+  for (const group of groups.values()) {
+    if (group.length === 1) {
+      merged.push(group[0]!);
+      continue;
+    }
+    const best = group.reduce(preferredIntelItem);
+    merged.push({
+      ...best,
+      openedAt: group.find((item) => item.openedAt)?.openedAt ?? null,
+      savedEntryId: best.savedEntryId || group.find((item) => item.savedEntryId)?.savedEntryId || null,
+      dismissed: group.some((item) => item.dismissed),
+      filteredOut: group.every((item) => item.filteredOut),
+      matchedFocus: [...new Set(group.flatMap((item) => item.matchedFocus))],
+      originalTitle: best.originalTitle ?? group.find((item) => !isChinese(item))?.title,
+    });
+  }
+  return { merged, groups };
+}
+function cachedIds() {
+  try {
+    return new Set<string>(JSON.parse(localStorage.getItem("wagent.saved") || "[]"));
+  } catch {
+    return new Set<string>();
+  }
+}
+function preference(key: string, fallback = "") {
+  return sessionStorage.getItem("intel." + key) ?? fallback;
+}
+function shortSource(value: string) {
+  return value.replace(/^Hugging\s?Face /i, "HF ").replace(/ Weblog$/, "");
+}
+
+interface Props {
+  inactive: boolean;
+  searchQuery: string;
+  preferredProvider?: string;
+  onOpenEntryInDeepRead: (entryId: string) => void;
+  onRequestHandoff: (payload: HandoffPayload) => void;
+  jobs: JobStatus | null;
+  onJobs: (status: JobStatus) => void;
+  onShowJobs: () => void;
+  onClearSearch: () => void;
+}
+
+export function TimelyIntelView({
+  inactive,
+  searchQuery,
+  preferredProvider,
+  onOpenEntryInDeepRead,
+  onRequestHandoff,
+  jobs,
+  onJobs,
+  onShowJobs,
+  onClearSearch,
+}: Props) {
+  const [data, setData] = useState<IntelBootstrap | null>(null);
+  const [folder, setFolder] = useState(() => preference("folder", "all"));
+  const [topic, setTopic] = useState(() => preference("topic"));
+  const [source, setSource] = useState(() => preference("source"));
+  const [sort, setSort] = useState<Sort>(() => preference("sort", "recommend") as Sort);
+  const [selected, setSelected] = useState(() => preference("selected"));
+  const [starred, setStarred] = useState(cachedIds);
+  const [moreTopics, setMoreTopics] = useState(false);
+  const [mobileDetail, setMobileDetail] = useState(false);
+  const [sidebar, setSidebar] = useState(false);
+  const [dialog, setDialog] = useState<"director" | "portals" | "brief" | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [opening, setOpening] = useState("");
+  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const generation = useRef(0);
+  const list = useRef<HTMLDivElement>(null);
+  const detail = useRef<HTMLElement>(null);
+  const focusAfterIssue = useRef(false);
+  const lastRefresh = useRef(0);
+  const jobTick = (jobs?.intel.completed ?? 0) + (jobs?.reading.completed ?? 0);
+  const previousTick = useRef(jobTick);
+  const fail = (err: unknown) => setMessage({ text: errorText(err), error: true });
+  async function load() {
+    const id = ++generation.current;
+    try {
+      const next = await wagentApi.getIntelBootstrap();
+      if (id === generation.current) setData(next);
+    } catch (err) {
+      if (id === generation.current) fail(err);
+    }
+  }
+  useEffect(() => {
+    void load();
+    const onFocus = () => {
+      if (Date.now() - lastRefresh.current > 20000) {
+        lastRefresh.current = Date.now();
+        void load();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      generation.current++;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
+  useEffect(() => {
+    if (!inactive && jobTick !== previousTick.current) {
+      previousTick.current = jobTick;
+      void load();
+    }
+  }, [jobTick, inactive]);
+  useEffect(() => {
+    if (!data?.syncing && !refreshing) return;
+    const timer = setInterval(() => void load(), 4500);
+    return () => clearInterval(timer);
+  }, [data?.syncing, refreshing]);
+  useEffect(() => {
+    if (!message || message.error) return;
+    const timer = setTimeout(() => setMessage(null), 5400);
+    return () => clearTimeout(timer);
+  }, [message]);
+  useEffect(() => {
+    for (const [key, value] of Object.entries({ folder, topic, source, selected, sort })) {
+      sessionStorage.setItem("intel." + key, value);
+    }
+  }, [folder, topic, source, selected, sort]);
+
+  const { merged: items, groups } = useMemo(() => mergeIntel(data?.items ?? []), [data?.items]);
+  function isSaved(item: IntelItem) {
+    const key = canonicalIntelKey(item);
+    return starred.has(key) || groups.get(key)?.some((i) => starred.has(i.id));
+  }
+  const inbox = useMemo(() => (items ?? []).filter((it) => !it.dismissed && !it.filteredOut), [items]);
+  function matches(it: IntelItem, filter: string) {
+    if (filter === "dismissed") return it.dismissed || it.filteredOut;
+    if (it.dismissed || it.filteredOut) return false;
+    switch (filter) {
+      case "all":
+        return true;
+      case "starred":
+        return !!isSaved(it);
+      case "unread":
+        return !it.openedAt;
+      case "read":
+        return !!it.openedAt;
+      default:
+        return it.category === filter;
+    }
+  }
+  const lower = searchQuery.trim().toLowerCase();
+  const visible = useMemo(() => {
+    const filtered = items.filter(
+      (it) =>
+        (matches(it, folder) ||
+          (folder === "unread" && it.id === selected && !it.dismissed && !it.filteredOut)) &&
+        (!source || source === it.portalId) &&
+        matchesFocus(it, topic) &&
+        (!lower ||
+          [
+            it.title,
+            it.originalTitle,
+            it.portalName,
+            it.whyItMatters,
+            it.author,
+            it.rawExcerpt,
+            ...it.digestBullets,
+            ...it.matchedFocus,
+          ].some((s) => s && display(s).toLowerCase().includes(lower))),
+    );
+    if (sort === "newest") return filtered.sort((a, b) => byTime(b) - byTime(a));
+    if (sort === "relevance")
+      return filtered.sort(
+        (a, b) => score(b.relevanceScore) - score(a.relevanceScore) || byTime(b) - byTime(a),
+      );
+    return filtered.sort(
+      (a, b) =>
+        Number(isChinese(b)) - Number(isChinese(a)) ||
+        Date.parse(b.fetchedAt) - Date.parse(a.fetchedAt) ||
+        score(b.relevanceScore) - score(a.relevanceScore) ||
+        byTime(b) - byTime(a),
+    );
+  }, [folder, topic, source, lower, sort, items, starred, selected]);
+  const current = visible.find((it) => it.id === selected) ?? visible[0];
+  const index = current ? visible.indexOf(current) : -1;
+  const focus = useMemo(() => {
+    const unique = new Set<string>();
+    for (const f of data?.profile.currentFocus ?? []) {
+      if (!f.expiresAt || Date.parse(f.expiresAt) > Date.now()) unique.add(f.label);
+    }
+    const weights = new Map<string, number>();
+    for (const item of inbox)
+      for (const raw of item.matchedFocus) {
+        const text = focusLabel(raw);
+        if (text) weights.set(text, (weights.get(text) ?? 0) + 1);
+      }
+    const groups = relatedTopics.filter((group) => [...unique].some((topic) => group.name.test(topic)));
+    for (const [tag] of [...weights.entries()].sort((a, b) => b[1] - a[1])) {
+      if (!groups.some((group) => group.terms.test(tag))) unique.add(tag);
+    }
+    return [...unique];
+  }, [data?.profile.currentFocus, inbox]);
+  const sourceOptions = useMemo(() => [...new Map(inbox.map((i) => [i.portalId, i.portalName]))], [inbox]);
+  const title = [...folders, ...categories].find((c) => c.id === folder)?.name ?? "全部资讯";
+  useEffect(() => {
+    detail.current?.scrollTo({ top: 0 });
+    if (current)
+      list.current
+        ?.querySelector<HTMLElement>('[aria-current="true"]')
+        ?.scrollIntoView({ block: "nearest" });
+  }, [current?.id]);
+  useLayoutEffect(() => {
+    if (dialog || !focusAfterIssue.current) return;
+    focusAfterIssue.current = false;
+    const active = list.current?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (active?.getClientRects().length) {
+      active.focus({ preventScroll: true });
+      active.scrollIntoView({ block: "nearest" });
+    } else {
+      detail.current
+        ?.closest(".feed-detail")
+        ?.querySelector<HTMLElement>(".back-feed")
+        ?.focus({ preventScroll: true });
+    }
+  }, [dialog, current?.id]);
+  function move(next: string) {
+    setFolder(next);
+    setSource("");
+    setTopic("");
+    setSelected("");
+    setMobileDetail(false);
+    setSidebar(false);
+    list.current?.scrollTo({ top: 0 });
+  }
+  function star(item: IntelItem) {
+    const next = new Set(starred);
+    const key = canonicalIntelKey(item);
+    if (isSaved(item)) {
+      next.delete(key);
+      for (const record of groups.get(key) ?? [item]) next.delete(record.id);
+    } else next.add(key);
+    localStorage.setItem("wagent.saved", JSON.stringify([...next]));
+    setStarred(next);
+  }
+  async function change(item: IntelItem, patch: Parameters<typeof wagentApi.updateIntelItem>[1]) {
+    try {
+      const records = groups.get(canonicalIntelKey(item)) ?? [item];
+      const updates = await Promise.all(
+        records.map((record) => wagentApi.updateIntelItem(record.id, patch)),
+      );
+      const results = new Map(updates.map((response) => [response.item.id, response.item]));
+      setData((prev) => prev && { ...prev, items: prev.items.map((it) => results.get(it.id) ?? it) });
+    } catch (e) {
+      fail(e);
+      void load();
+    }
+  }
+  function choose(item: IntelItem) {
+    setSelected(item.id);
+    setMobileDetail(true);
+    if (!item.openedAt && folder !== "dismissed") void change(item, { markOpened: true });
+  }
+  async function open(item: IntelItem) {
+    if (opening || inactive) return;
+    setOpening(item.id);
+    setMessage(null);
+    try {
+      const result = await wagentApi.openIntelInDeepRead(item.id);
+      setSelected(item.id);
+      setData(
+        (prev) =>
+          prev && {
+            ...prev,
+            items: prev.items.map((it) =>
+              it.id === item.id
+                ? {
+                    ...it,
+                    savedEntryId: result.entry.id,
+                    openedAt: it.openedAt || new Date().toISOString(),
+                  }
+                : it,
+            ),
+          },
+      );
+      onOpenEntryInDeepRead(result.entry.id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setOpening("");
+    }
+  }
+  async function refresh() {
+    if (refreshing || data?.syncing) return;
+    setRefreshing(true);
+    setMessage(null);
+    try {
+      const category = categories.find((c) => c.id === folder)?.id;
+      const result = await wagentApi.refreshIntel(category, preferredProvider);
+      const warnings = result.warnings;
+      setMessage({
+        text: `本次收集 ${result.keptCount} 条${warnings.length ? " · " + warnings.join("；") : ""}`,
+        error: !!warnings.length,
+      });
+      onJobs(await wagentApi.jobs());
+      await load();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+  async function translate(item: IntelItem) {
+    try {
+      if (jobs?.intel.paused) {
+        onShowJobs();
+        return;
+      }
+      await requestJson(`/api/intel/items/${encodeURIComponent(item.id)}/translate`, {
+        method: "POST",
+        body: "{}",
+      });
+      onJobs(await wagentApi.jobs());
+      setMessage({ text: "已加入中文翻译队列。" });
+    } catch (err) {
+      fail(err);
+    }
+  }
+  useEffect(() => {
+    if (inactive) return;
+    function key(e: KeyboardEvent) {
+      if (
+        dialog ||
+        e.isComposing ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        (e.target as HTMLElement)?.closest("input,textarea,select,[contenteditable],dialog") ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      if (e.key === "Escape") {
+        setSidebar(false);
+        setMobileDetail(false);
+        return;
+      }
+      if (!current) return;
+      if (["j", "k", "ArrowUp", "ArrowDown"].includes(e.key)) {
+        const step = ["j", "ArrowDown"].includes(e.key) ? 1 : -1;
+        const next = visible[index + step];
+        if (next) {
+          e.preventDefault();
+          choose(next);
+        }
+      } else if (e.key === "s") {
+        e.preventDefault();
+        star(current);
+      } else if (
+        e.key === "Enter" &&
+        (!(e.target as HTMLElement)?.closest("button,a") ||
+          (e.target as HTMLElement)?.closest(".feed-item"))
+      ) {
+        e.preventDefault();
+        void open(current);
+      }
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  const listingOnly = current && hasOnlyListing(current);
+  const excerpt = current?.rawExcerpt && display(current.rawExcerpt);
+  const brief = data?.latestBrief;
+  const issue = useMemo(() => {
+    if (!brief || dialog !== "brief") return [];
+    // Previous releases included skipped items and multiple snapshots in the
+    // list of IDs. Reuse the best version for each source, in issue order.
+    const order = new Map(brief.itemIds.map((id, i) => [id, i]));
+    return inbox
+      .flatMap((item) => {
+        const records = groups.get(canonicalIntelKey(item)) ?? [item];
+        const rank = Math.min(...records.map((r) => order.get(r.id) ?? Infinity));
+        return Number.isFinite(rank) ? [{ item, rank }] : [];
+      })
+      .sort(
+        (a, b) =>
+          Number(isChinese(b.item)) - Number(isChinese(a.item)) ||
+          score(b.item.relevanceScore) - score(a.item.relevanceScore) ||
+          a.rank - b.rank,
+      )
+      .map((x) => x.item);
+  }, [brief, dialog, groups, inbox]);
+  const readyCount = issue.filter(isChinese).length;
+  const collecting = refreshing || data?.syncing;
+  const updating = jobs?.intel.running || jobs?.reading.running;
+  const scopedSearch = !!lower && (folder !== "all" || !!source || !!topic);
+  const firstIssue = data && !items.length && !topic && !source && folder === "all" && !lower;
+  const enabledSources = data?.portals.filter((p) => p.enabled) ?? [];
+
+  return (
+    <div className={`intel ${mobileDetail && current ? "show-detail" : ""} ${sidebar ? "show-nav" : ""}`}>
+      {sidebar && <button className="nav-shade" aria-label="关闭筛选" onClick={() => setSidebar(false)} />}
+      <aside className="feed-nav">
+        <div className="nav-scroll">
+          <section>
+            {folders.map((c) => (
+              <button key={c.id} aria-pressed={folder === c.id} onClick={() => move(c.id)}>
+                <c.icon size={16} strokeWidth={1.6} />
+                <span>{c.name}</span>
+                {c.id !== "all" && <small>{items.filter((i) => matches(i, c.id)).length || ""}</small>}
+              </button>
+            ))}
+          </section>
+          <section>
+            <h3>分类</h3>
+            {categories
+              .filter((c) => c.id !== "custom" || inbox.some((i) => i.category === "custom"))
+              .map((c) => (
+                <button key={c.id} aria-pressed={folder === c.id} onClick={() => move(c.id)}>
+                  <span>{c.name}</span>
+                  <small>{inbox.filter((i) => i.category === c.id).length || ""}</small>
+                </button>
+              ))}
+          </section>
+          <section>
+            <h3>
+              关注主题
+              <button
+                className="icon-btn"
+                title="调整关注主题"
+                aria-label="调整关注主题"
+                onClick={() => setDialog("director")}
+              >
+                <Tags size={15} />
+              </button>
+            </h3>
+            {focus.slice(0, moreTopics ? focus.length : 5).map((t) => (
+              <button
+                className="topic-link"
+                key={t}
+                title={t}
+                aria-pressed={topic === t}
+                onClick={() => {
+                  const previous = topic;
+                  move("all");
+                  setTopic(previous === t ? "" : t);
+                }}
+              >
+                <span>{t}</span>
+              </button>
+            ))}
+            {focus.length > 5 && (
+              <button
+                className="more-topics"
+                onClick={() => setMoreTopics(!moreTopics)}
+                aria-expanded={moreTopics}
+              >
+                <ChevronDown size={14} />
+                {moreTopics ? "收起主题" : "更多主题"}
+              </button>
+            )}
+            {!focus.length && (
+              <button onClick={() => setDialog("director")}>
+                <SlidersHorizontal size={16} />
+                设置关注主题
+              </button>
+            )}
+          </section>
+        </div>
+        <div className="nav-foot">
+          <button onClick={() => setDialog("director")}>
+            <SlidersHorizontal size={16} />
+            采编偏好
+          </button>
+          <button onClick={() => setDialog("portals")}>
+            <Rss size={16} />
+            信息源管理<small>{data?.portals.filter((p) => p.enabled).length}</small>
+          </button>
+        </div>
+      </aside>
+      {firstIssue ? (
+        <section className="first-issue">
+          <div>
+            <img src="/observatory.png" alt="" className="engraving" />
+            <time>{day(new Date().toISOString(), true)}</time>
+            <h1>{collecting ? "正在收集第一期简报…" : "第一期研究简报"}</h1>
+            <p>
+              {enabledSources.length
+                ? `已启用 ${enabledSources.length} 个信息源。收集后会按关注主题整理中文提要和全文译文。`
+                : "先选择要跟进的论文、博客或其他信息源。"}
+            </p>
+            {jobs?.intel.paused && (
+              <button className="source-action" onClick={onShowJobs}>
+                自动翻译已暂停，查看设置
+                <ArrowUpRight size={15} />
+              </button>
+            )}
+            <div className="row wrap">
+              {enabledSources.length > 0 && (
+                <button className="read-action" disabled={!!collecting} onClick={() => void refresh()}>
+                  <RefreshCw size={15} className={collecting ? "spin" : ""} />
+                  {collecting ? "收集中" : "收集资讯"}
+                </button>
+              )}
+              <button
+                className={enabledSources.length ? "source-action" : "read-action"}
+                onClick={() => setDialog("portals")}
+              >
+                管理信息源
+                <ArrowUpRight size={15} />
+              </button>
+              <button className="source-action" onClick={() => setDialog("director")}>
+                调整关注主题
+                <ArrowUpRight size={15} />
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <>
+          <section className={current ? "feed-list" : "feed-list no-results"} aria-label="资讯列表">
+            <header className="feed-head">
+              <div className="row">
+                <button
+                  className="icon-btn toggle-nav"
+                  aria-label="切换筛选栏"
+                  onClick={() => setSidebar(!sidebar)}
+                >
+                  <PanelLeft size={17} />
+                </button>
+                <h1>{title}</h1>
+                <span className="count">{visible.length}</span>
+                <div className="spacer" />
+                <button className="collect-action" onClick={() => void refresh()} disabled={!!collecting}>
+                  <RefreshCw size={14} className={collecting ? "spin" : ""} />
+                  {collecting ? "收集中" : "收集"}
+                </button>
+              </div>
+              <div className="filter-row">
+                <label className="compact-select">
+                  <span>{sourceOptions.find((s) => s[0] === source)?.[1] ?? "全部来源"}</span>
+                  <ChevronDown size={13} />
+                  <select
+                    aria-label="按来源筛选"
+                    value={source}
+                    onChange={(e) => setSource(e.target.value)}
+                  >
+                    <option value="">全部来源</option>
+                    {sourceOptions.map(([id, name]) => (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="compact-select">
+                  <span>{sorts[sort]}</span>
+                  <ChevronDown size={13} />
+                  <select
+                    aria-label="资讯排序"
+                    value={sort}
+                    onChange={(e) => setSort(e.target.value as Sort)}
+                  >
+                    {Object.entries(sorts).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {topic && (
+                <button className="topic-reset" onClick={() => setTopic("")}>
+                  {topic}
+                  <X size={13} />
+                </button>
+              )}
+              {updating && (
+                <button className="job-progress" onClick={onShowJobs}>
+                  <RefreshCw className="spin" size={13} />
+                  翻译中 · 剩余 {jobs.intel.remaining +
+                    jobs.reading.queued +
+                    Number(jobs.reading.running)}{" "}
+                  篇
+                </button>
+              )}
+            </header>
+            <div className="feed-scroll" ref={list}>
+              {brief && !topic && !lower && folder === "all" && !source && (
+                <button className="brief-link" onClick={() => setDialog("brief")}>
+                  <img className="engraving" src="/observatory.png" alt="" />
+                  <span className="brief-cover">
+                    <time>
+                      {new Date(brief.generatedAt).toLocaleDateString("zh-CN", {
+                        month: "long",
+                        day: "numeric",
+                        weekday: "short",
+                      })}
+                    </time>
+                    <strong>
+                      本期简报
+                      <ArrowUpRight size={16} />
+                    </strong>
+                  </span>
+                </button>
+              )}
+              {!data && !message && <div className="subtle-state">正在载入资讯…</div>}
+              {visible.map((item) => (
+                <button
+                  key={item.id}
+                  className="feed-item"
+                  aria-current={current?.id === item.id}
+                  onClick={() => choose(item)}
+                  onDoubleClick={() => void open(item)}
+                >
+                  <strong>
+                    {!item.openedAt && <i className="unread" aria-label="未读" />}
+                    {display(item.title)}
+                  </strong>
+                  <span className="teaser">
+                    {display(item.digestBullets[0] || item.rawExcerpt || item.whyItMatters)}
+                  </span>
+                  <span className="feed-meta">
+                    <span className="source-name">{shortSource(item.portalName)}</span>
+                    <span>·</span>
+                    <time>{day(item.publishedAt || item.fetchedAt)}</time>
+                    {isSaved(item) && <Bookmark size={13} fill="currentColor" />}
+                  </span>
+                </button>
+              ))}
+              {data && !visible.length && (
+                <div className="subtle-state empty-collection">
+                  <strong role="status">
+                    {lower
+                      ? "没有匹配的资讯"
+                      : folder === "starred"
+                        ? "还没有稍后读的资讯"
+                        : "这里暂无资讯"}
+                  </strong>
+                  <span>
+                    {scopedSearch
+                      ? "可以保留关键词，去掉当前筛选再找一次。"
+                      : lower
+                        ? "试试换个关键词，或清除搜索。"
+                        : folder === "starred"
+                          ? "点击文章上方的书签，就能在这里找到它。"
+                          : "可以切换分类，或调整信息源。"}
+                  </span>
+                  <div className="row wrap">
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        if (scopedSearch || !lower) move("all");
+                        else onClearSearch();
+                      }}
+                    >
+                      {scopedSearch ? "在全部资讯中搜索" : lower ? "清除搜索" : "查看全部"}
+                    </button>
+                    {scopedSearch && (
+                      <button className="btn btn-ghost" onClick={onClearSearch}>
+                        清除搜索
+                      </button>
+                    )}
+                    {!lower && (
+                      <button className="btn btn-ghost" onClick={() => setDialog("portals")}>
+                        管理信息源
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              {!data && message && (
+                <button className="btn" onClick={() => void load()}>
+                  重新载入
+                </button>
+              )}
+            </div>
+          </section>
+          {current && (
+            <section className="feed-detail" aria-label="资讯详情">
+              <div className="detail-tools">
+                <button
+                  className="icon-btn back-feed"
+                  aria-label="返回资讯列表"
+                  onClick={() => setMobileDetail(false)}
+                >
+                  <ArrowLeft size={18} />
+                </button>
+                <span className="item-position">
+                  {index + 1} / {visible.length}
+                </span>
+                <button
+                  className="icon-btn"
+                  aria-label="上一条"
+                  title="上一条 (K)"
+                  disabled={index === 0}
+                  onClick={() => choose(visible[index - 1]!)}
+                >
+                  <ArrowUp size={16} />
+                </button>
+                <button
+                  className="icon-btn"
+                  aria-label="下一条"
+                  title="下一条 (J)"
+                  disabled={index + 1 >= visible.length}
+                  onClick={() => choose(visible[index + 1]!)}
+                >
+                  <ArrowDown size={16} />
+                </button>
+                <span className="spacer" />
+                <button
+                  className="icon-btn"
+                  title={isSaved(current) ? "移出稍后读 (S)" : "稍后读 (S)"}
+                  aria-label="稍后读"
+                  aria-pressed={isSaved(current)}
+                  onClick={() => star(current)}
+                >
+                  <Bookmark size={17} fill={isSaved(current) ? "currentColor" : "none"} />
+                </button>
+                <button
+                  className="icon-btn"
+                  title={current.openedAt ? "标为未读" : "标为已读"}
+                  aria-label={current.openedAt ? "标为未读" : "标为已读"}
+                  onClick={() =>
+                    void change(current, current.openedAt ? { markUnread: true } : { markOpened: true })
+                  }
+                >
+                  {current.openedAt ? <Mail size={17} /> : <MailOpen size={17} />}
+                </button>
+                {!current.filteredOut && (
+                  <button
+                    className="icon-btn"
+                    aria-label={current.dismissed ? "恢复资讯" : "忽略资讯"}
+                    title={current.dismissed ? "恢复资讯" : "忽略资讯"}
+                    onClick={() => void change(current, { dismissed: !current.dismissed })}
+                  >
+                    {current.dismissed ? <RotateCcw size={17} /> : <Archive size={17} />}
+                  </button>
+                )}
+                <span className="tool-divider" />
+                <button
+                  className="btn btn-ghost"
+                  onClick={() =>
+                    onRequestHandoff({
+                      entryId: current.savedEntryId ?? undefined,
+                      title: current.title,
+                      prompt: `请阅读这篇资料，整理核心结论、证据与可复现步骤。${current.url ? "\n" + current.url : ""}`,
+                    })
+                  }
+                >
+                  <Send size={15} />
+                  交给助手
+                </button>
+              </div>
+              <article className="story-scroll" ref={detail}>
+                <div className="story">
+                  <div className="story-byline">
+                    <span className="story-kind">{labels[current.category]}</span>
+                    <strong>{current.portalName}</strong>
+                    <time>{day(current.publishedAt || current.fetchedAt, true)}</time>
+                  </div>
+                  <h2>{display(current.title)}</h2>
+                  {current.originalTitle && current.originalTitle !== current.title && (
+                    <p className="original-title" lang="en">
+                      {display(current.originalTitle)}
+                    </p>
+                  )}
+                  {current.author && (
+                    <p className="by-author" title={current.author}>
+                      {display(current.author)}
+                    </p>
+                  )}
+                  <div className="story-actions">
+                    <button className="read-action" disabled={!!opening} onClick={() => void open(current)}>
+                      <BookOpen size={16} strokeWidth={1.6} />
+                      {opening === current.id
+                        ? "正在打开…"
+                        : current.savedEntryId
+                          ? "打开精读"
+                          : "收进书库并精读"}
+                    </button>
+                    {current.url && /^https?:\/\//i.test(current.url) && (
+                      <a
+                        className="source-action"
+                        target="_blank"
+                        rel="noreferrer"
+                        href={current.url}
+                        onClick={() => {
+                          if (!current.openedAt) void change(current, { markOpened: true });
+                        }}
+                      >
+                        查看原文
+                        <ArrowUpRight size={15} />
+                      </a>
+                    )}
+                    {!isChinese(current) && (
+                      <button className="source-action" onClick={() => void translate(current)}>
+                        {jobs?.intel.paused ? "翻译已暂停" : "翻译此篇"}
+                      </button>
+                    )}
+                  </div>
+                  {current.digestBullets.length > 0 && (
+                    <section className="story-overview" aria-label="内容提要">
+                      {current.digestBullets.map((bullet, i) => (
+                        <p key={i}>{display(bullet)}</p>
+                      ))}
+                    </section>
+                  )}
+                  {!listingOnly && current.whyItMatters && (
+                    <aside className="story-why">
+                      <h3>关注理由</h3>
+                      <p>{display(current.whyItMatters)}</p>
+                    </aside>
+                  )}
+                  <div className="story-tags">
+                    {current.matchedFocus.some(focusLabel) && <span>关注主题</span>}
+                    {[...new Set(current.matchedFocus.map(focusLabel).filter(Boolean))]
+                      .slice(0, 5)
+                      .map((t) => (
+                        <button
+                          key={t}
+                          onClick={() => {
+                            move("all");
+                            setTopic(t);
+                          }}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                  </div>
+                  {(excerpt || current.originalTitle) && (
+                    <details
+                      className="story-excerpt"
+                      open={!current.digestBullets.length}
+                      key={current.id}
+                    >
+                      <summary>{listingOnly ? "来源信息" : "原文摘录"}</summary>
+                      {current.originalTitle && <strong>{display(current.originalTitle)}</strong>}
+                      {excerpt && <p>{excerpt}</p>}
+                    </details>
+                  )}
+                  {current.filteredOut && (
+                    <p className="help-text">{current.filterReason || "已按采编偏好过滤"}</p>
+                  )}
+                </div>
+              </article>
+            </section>
+          )}
+        </>
+      )}
+      {message && (
+        <div className="feed-toast">
+          <Notice {...message} onDismiss={() => setMessage(null)} />
+        </div>
+      )}
+      {dialog === "director" && data && (
+        <Director
+          data={data}
+          preferredProvider={preferredProvider}
+          reload={load}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "portals" && data && (
+        <PortalManager data={data} reload={load} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "brief" && brief && (
+        <Dialog title="本期简报" wide onClose={() => setDialog(null)}>
+          <div className="dialog-body brief-body">
+            <div className="issue-masthead">
+              <img className="engraving" src="/observatory.png" alt="" />
+              <time>{day(brief.generatedAt, true)}</time>
+              <h3>{issue.length ? `本期收录 ${issue.length} 篇` : "本期导读"}</h3>
+              {!!issue.length && (
+                <small>
+                  {readyCount === issue.length ? "按关注度排序" : `${readyCount} 篇已有中文提要`}
+                </small>
+              )}
+            </div>
+            {issue.length ? (
+              <ol className="issue-articles">
+                {issue.map((item, i) => (
+                  <li key={item.id}>
+                    <button
+                      onClick={() => {
+                        focusAfterIssue.current = true;
+                        setDialog(null);
+                        choose(item);
+                      }}
+                    >
+                      <span className="issue-number">{String(i + 1).padStart(2, "0")}</span>
+                      <span className="issue-copy">
+                        <strong>{display(item.title).replace(/^\[[^\]]+\]\s*/u, "")}</strong>
+                        {isChinese(item) ? (
+                          <span>{display(item.digestBullets[0]!)}</span>
+                        ) : (
+                          <small>{shortSource(item.portalName)} · 中文待整理</small>
+                        )}
+                      </span>
+                      <ArrowUpRight size={16} strokeWidth={1.6} />
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <>
+                {brief.overviewBullets.length ? (
+                  brief.overviewBullets.map((line, i) => (
+                    <p key={i}>{display(line).replace(/^\[[^\]]+\]\s*/u, "")}</p>
+                  ))
+                ) : (
+                  <p>本期暂无可浏览的文章。</p>
+                )}
+                <button
+                  className="btn"
+                  onClick={() => {
+                    setDialog(null);
+                    move("all");
+                    setSort("newest");
+                  }}
+                >
+                  查看最新资讯
+                </button>
+              </>
+            )}
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}

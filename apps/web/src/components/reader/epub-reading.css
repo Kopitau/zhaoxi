@@ -1,0 +1,216 @@
+.dr-book-figure {
+  display: block;
+  margin: 16px auto;
+  text-indent: 0;
+  text-align: center;
+}
+.dr-root .dr-book-art {
+  position: relative;
+  display: block;
+  margin-inline: auto;
+  max-width: 100%;
+  padding: 0;
+  background: #fff;
+  cursor: zoom-in;
+}
+.dr-root .dr-book-art:disabled {
+  opacity: 1;
+  width: 100%;
+  height: clamp(140px, 32vh, 335px);
+  background: color-mix(in srgb, var(--soft) 40%, transparent);
+}
+.dr-book-art img,
+.dr-book-magnify img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.dr-book-art svg {
+  position: absolute;
+  bottom: 7px;
+  right: 7px;
+  color: #273b35;
+  background: #fffe;
+  border-radius: 4px;
+  padding: 4px;
+  width: 27px;
+  height: 27px;
+  opacity: 0;
+}
+.dr-book-art:is(:hover, :focus-visible) svg {
+  opacity: 1;
+}
+.dr-book-caption {
+  display: block;
+  color: var(--subtle);
+  margin: 9px auto 0;
+  font: 0.83em/1.65 var(--prose-font);
+  text-wrap: balance;
+}
+.dr-root .dr-book-missing {
+  padding: 14px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font: 13px/1.4 var(--font-sans);
+  color: var(--subtle);
+}
+.dr-root .dr-book-missing:hover {
+  color: var(--brand);
+}
+.dr-dialog:has(.dr-book-image-view) {
+  max-width: min(1140px, calc(100vw - 24px));
+  padding: 12px;
+}
+.dr-dialog:has(.dr-book-image-view) header {
+  margin: 0 0 10px;
+}
+.dr-dialog:has(.dr-book-image-view) h2 {
+  font-size: 14px;
+  padding-left: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: calc(100% - 150px);
+}
+.dr-book-zoom {
+  position: absolute;
+  top: 12px;
+  right: 52px;
+  font-size: 12px;
+}
+.dr-book-image-view {
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+  height: min(78dvh, 1120px);
+  background: var(--desk);
+}
+.dr-root .dr-book-magnify {
+  display: block;
+  flex: none;
+  margin: auto;
+  background: white;
+  padding: 0;
+}
+.torto-scroll.has-chapters {
+  padding-bottom: max(44px, 10vh);
+}
+.dr-book-navigation {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  max-width: 680px;
+  margin: 44px auto 0;
+  border-top: 1px solid var(--rule);
+  padding-top: 17px;
+  font: 13px/1.4 var(--font-sans);
+  color: var(--subtle);
+}
+.dr-root .dr-book-navigation button {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 5px;
+  min-height: 36px;
+  color: var(--brand);
+  white-space: nowrap;
+}
+.dr-root .dr-book-navigation button:last-child {
+  justify-self: end;
+}
+.dr-root .dr-book-navigation button:not(:disabled):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (hover: none) {
+  .dr-book-art svg {
+    opacity: 0.85;
+  }
+}
+@media (max-width: 400px) {
+  .dr-book-navigation {
+    font-size: 12px;
+  }
+  .dr-root .dr-book-navigation button {
+    gap: 1px;
+  }
+}
+
+.torto-unit[data-contents] {
+  margin-block: 0;
+  padding-block: 0;
+}
+.torto-unit[data-contents]:has(.dr-book-link[data-chapter]) {
+  margin-top: 18px;
+  border-top: 1px solid var(--rule);
+}
+.dr-root .dr-book-link {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 0 5px 1.2em;
+  text-align: left;
+  text-indent: 0;
+  font: 0.93em/1.6 var(--prose-font);
+  color: var(--ink);
+}
+.dr-root .dr-book-link[data-chapter] {
+  min-height: 44px;
+  padding: 10px 0;
+  font-size: 1em;
+  font-weight: 600;
+}
+.dr-book-unlinked {
+  display: block;
+  padding: 5px 0 5px 1.2em;
+  color: var(--subtle);
+  font-size: 0.93em;
+  line-height: 1.6;
+}
+.dr-book-link > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.dr-book-link small,
+.dr-contents-volume {
+  color: var(--subtle);
+  font: 12px/1.5 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dr-book-link svg {
+  align-self: center;
+  color: var(--subtle);
+  opacity: 0.45;
+  flex: none;
+}
+.dr-root .dr-book-link:is(:hover, :focus-visible),
+.dr-root .dr-book-link:is(:hover, :focus-visible) svg {
+  color: var(--brand);
+  opacity: 1;
+}
+.dr-root .dr-book-link:is(:hover, :focus-visible) span {
+  text-decoration: underline;
+  text-underline-offset: 0.21em;
+}
+.dr-root .dr-zsections button:focus-visible {
+  outline-offset: -2px;
+}
+@media (hover: none) {
+  .dr-root .dr-book-link {
+    min-height: 44px;
+  }
+}
+@media (max-width: 480px) {
+  .dr-book-link small {
+    display: none;
+  }
+  .dr-root .dr-book-link {
+    padding-left: 0.55em;
+  }
+}

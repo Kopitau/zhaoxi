@@ -1,0 +1,502 @@
+import { portableWindows, windows, shortcut } from "../platform.ts";
+import { useEffect, useState } from "react";
+import { ArrowDown, ArrowUp, Check, Copy, Pause, Play, RefreshCw } from "lucide-react";
+import { wagentApi, type ModelSettings, type JobStatus } from "../api.ts";
+import { Dialog, Notice, errorText } from "./Dialog.tsx";
+
+const pages = { general: "外观与快捷键", jobs: "收集与翻译", models: "模型服务", mcp: "连接助手" };
+export type SettingsPage = keyof typeof pages;
+interface Props {
+  page: SettingsPage;
+  onPage: (next: SettingsPage) => void;
+  theme: string;
+  onTheme: (next: string) => void;
+  models: ModelSettings | null;
+  onModels: (data: ModelSettings) => void;
+  jobs: JobStatus | null;
+  onJobs: (data: JobStatus) => void;
+  onClose: () => void;
+}
+const shortcuts = [
+  ["切换资讯、书库和学习", shortcut("1 / 2 / 3")],
+  ["搜索当前页面", shortcut("K")],
+  ["上一条 / 下一条资讯", "K / J"],
+  ["切换稍后读", "S"],
+  ["打开精读", "Enter"],
+  ["打开偏好设置", shortcut(",")],
+  ["退出弹窗", "Esc"],
+];
+
+function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
+  const [time, setTime] = useState(jobs?.dailyTime || "08:00");
+  const [daily, setDaily] = useState(Boolean(jobs?.dailyTime));
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  async function change(patch: Parameters<typeof wagentApi.jobs>[0], text: string) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await wagentApi.jobs(patch);
+      onJobs(result);
+      setConfirm(false);
+      setMessage({ text });
+    } catch (e) {
+      setMessage({ text: errorText(e), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!jobs) return <p>正在读取后台任务…</p>;
+  const { intel, reading } = jobs;
+  const errors = [jobs.lastError, intel.lastError, reading.lastError].filter(Boolean);
+  return (
+    <div className="form-stack">
+      <div className="row">
+        <h3 className="group-heading">自动翻译</h3>
+        <span className="spacer" />
+        <button
+          className="btn"
+          disabled={busy}
+          onClick={() =>
+            void change(
+              { paused: !intel.paused },
+              intel.paused ? "已恢复队列。" : "已暂停，等待处理的任务会保留。",
+            )
+          }
+        >
+          {intel.paused ? <Play size={14} /> : <Pause size={14} />}
+          {intel.paused ? "继续翻译" : "暂停翻译"}
+        </button>
+      </div>
+      <p className="help-text">
+        新资讯先整理中文标题和摘要，再提取并翻译全文。打开资料时可以随时阅读已有译文。暂停会同时暂停每日收集。
+      </p>
+      <div className="status-grid">
+        {[
+          ["资讯整理", intel.remaining, intel.completed, intel.failed],
+          ["全文翻译", reading.queued + Number(reading.running), reading.completed, reading.failed],
+        ].map(([name, n, done, failed]) => (
+          <div key={name}>
+            <strong>{name}</strong>
+            <span>
+              等待 {n} · 本次完成 {done} · 失败 {failed}
+            </span>
+          </div>
+        ))}
+      </div>
+      {reading.activeTitle && <p className="help-text">正在处理 · {reading.activeTitle}</p>}
+      {!!errors.length && <Notice error text={errors.join(" · ")} />}
+      <div className="row wrap">
+        <button
+          className="btn"
+          disabled={busy || intel.paused || intel.failed + reading.failed === 0}
+          onClick={() => void change({ retry: true }, "已重新排队。")}
+        >
+          <RefreshCw size={14} />
+          重试失败项
+        </button>
+        <button className="btn" disabled={busy || intel.paused} onClick={() => setConfirm(!confirm)}>
+          补齐历史译文
+        </button>
+      </div>
+      {confirm && (
+        <div className="confirm-box">
+          <p>
+            这会从历史资讯获取缺失的正文，并调用选择的模型翻译未完成的段落，可能产生较多用量。手动译文会保留。
+          </p>
+          <div className="row">
+            <button
+              className="btn btn-primary"
+              onClick={() => void change({ backfill: true }, "已开始整理历史资讯。")}
+              disabled={busy}
+            >
+              开始补译
+            </button>
+            <button className="btn" onClick={() => setConfirm(false)}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="rule" />
+      <label className="check-label">
+        <input
+          type="checkbox"
+          className="switch"
+          checked={jobs.translateFiles}
+          disabled={busy}
+          onChange={(e) =>
+            void change(
+              { translateFiles: e.target.checked },
+              e.target.checked
+                ? "之后导入的 PDF 和 EPUB 将加入翻译队列。"
+                : "之后导入的本地文件不会自动送给模型。",
+            )
+          }
+        />
+        自动翻译新导入的 PDF 和 EPUB
+      </label>
+      <p className="help-text">
+        开启后会将文件正文发给所选模型，长篇书籍可能消耗较多用量。关闭时仍可在阅读器里选择“翻译全文”。
+      </p>
+      <div className="rule" />
+      <div className="row wrap">
+        <label className="check-label">
+          <input
+            type="checkbox"
+            className="switch"
+            checked={daily}
+            onChange={(e) => setDaily(e.target.checked)}
+          />
+          每日自动收集
+        </label>
+        <span className="spacer" />
+        <input
+          aria-label="每日收集时间"
+          className="input time-field"
+          type="time"
+          value={time}
+          disabled={!daily}
+          onChange={(e) => setTime(e.target.value)}
+        />
+        <button
+          className="btn"
+          disabled={busy || (daily && !time) || (daily ? time : "") === jobs.dailyTime}
+          onClick={() => void change({ dailyTime: daily ? time : "" }, "收集时间已保存。")}
+        >
+          保存
+        </button>
+      </div>
+      <p className="help-text">
+        {windows
+          ? "按这台电脑的本地时间执行。关闭窗口后，Wagent 会留在系统托盘。右键单击托盘图标可退出。"
+          : "按这台电脑的本地时间执行。关闭窗口后服务会留在菜单栏，退出应用后停止。"}
+        {jobs.lastRun && `最近运行于 ${jobs.lastRun}。`}
+      </p>
+      {message && <Notice {...message} onDismiss={() => setMessage(null)} />}
+    </div>
+  );
+}
+
+function Models({ models, onModels }: { models: ModelSettings; onModels: Props["onModels"] }) {
+  const [id, setId] = useState(models.defaultProvider);
+  const [model, setModel] = useState(models.defaultModel);
+  const [order, setOrder] = useState(models.failoverOrder);
+  const [api, setApi] = useState("");
+  const [key, setKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [apiModel, setApiModel] = useState("");
+  const [clearKey, setClearKey] = useState(false);
+  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const all = models.providers;
+  const selected = all.find((p) => p.id === id);
+  const editApi = (next: string) => {
+    setApi(next);
+    setKey("");
+    setMessage(null);
+    setClearKey(false);
+    setBaseUrl(models.api[next]?.baseUrl ?? "");
+    setApiModel(models.api[next]?.defaultModel ?? "");
+  };
+  async function save() {
+    setBusy(true);
+    try {
+      const saved = await wagentApi.models({
+        defaultProvider: id,
+        defaultModel: model,
+        failoverOrder: order,
+        ...(api ? { apiProvider: api, apiKey: key, clearKey, baseUrl, apiModel } : {}),
+      });
+      onModels(saved);
+      setKey("");
+      setClearKey(false);
+      setMessage({ text: "已保存，下次调用时生效。" });
+    } catch (e) {
+      setMessage({ error: true, text: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+  function move(i: number, step: number) {
+    const next = [...order];
+    next.splice(i + step, 0, next.splice(i, 1)[0]!);
+    setOrder(next);
+  }
+  return (
+    <div className="form-stack">
+      <div className="field-pair">
+        <label className="field">
+          首选服务
+          <select
+            className="select"
+            value={id}
+            onChange={(e) => {
+              setId(e.target.value);
+              setModel("");
+            }}
+          >
+            <option value="">自动选择</option>
+            {all.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+                {p.available ? "" : " · 未配置"}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          指定模型
+          <input
+            className="input"
+            value={model}
+            list="availableModels"
+            placeholder={selected?.defaultModel || "随服务选择"}
+            disabled={!id}
+            onChange={(e) => setModel(e.target.value)}
+          />
+          <datalist id="availableModels">
+            {selected?.models.map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+        </label>
+      </div>
+      <details className="config-section">
+        <summary>故障切换顺序 · 已选 {order.length} 项</summary>
+        <p className="help-text">
+          首选服务失败后，只按顺序调用勾选且可用的服务。命令行工具使用本机登录状态。
+        </p>
+        {[...order, ...all.map((p) => p.id).filter((item) => !order.includes(item))].map((provider, i) => {
+          const info = all.find((p) => p.id === provider);
+          if (!info) return null;
+          const enabled = order.includes(provider);
+          return (
+            <div className="source-row" key={provider}>
+              <label className="check-label">
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={() =>
+                    setOrder(enabled ? order.filter((p) => p !== provider) : [...order, provider])
+                  }
+                />
+                {info.label}
+              </label>
+              <span className="spacer" />
+              <span className="help-text">{info.available ? "已检测到" : "未配置"}</span>
+              {enabled && (
+                <>
+                  <button
+                    className="icon-btn"
+                    aria-label={`上移 ${info.label}`}
+                    disabled={!i}
+                    onClick={() => move(i, -1)}
+                  >
+                    <ArrowUp size={15} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    aria-label={`下移 ${info.label}`}
+                    disabled={i === order.length - 1}
+                    onClick={() => move(i, 1)}
+                  >
+                    <ArrowDown size={15} />
+                  </button>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </details>
+      <label className="field">
+        设置直连 API
+        <select className="select" value={api} onChange={(e) => editApi(e.target.value)}>
+          <option value="">选择服务以编辑连接</option>
+          {all
+            .filter((p) => p.kind === "api")
+            .map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+                {p.available ? " · 已配置" : ""}
+              </option>
+            ))}
+        </select>
+      </label>
+      {api && (
+        <>
+          <label className="field">
+            API 地址
+            <input
+              className="input"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder={all.find((p) => p.id === api)?.endpoint || "服务默认地址"}
+            />
+          </label>
+          <div className="field-pair">
+            <label className="field">
+              密钥
+              <input
+                type="password"
+                autoComplete="off"
+                value={key}
+                disabled={clearKey}
+                onChange={(e) => setKey(e.target.value)}
+                className="input"
+                placeholder={models.api[api]?.hasKey ? "已保存，留空沿用" : "填写服务密钥"}
+              />
+            </label>
+            <label className="field">
+              默认模型
+              <input
+                className="input"
+                value={apiModel}
+                onChange={(e) => setApiModel(e.target.value)}
+                placeholder="默认模型名"
+              />
+            </label>
+          </div>
+          {models.api[api]?.hasKey && (
+            <label className="check-label">
+              <input type="checkbox" checked={clearKey} onChange={(e) => setClearKey(e.target.checked)} />
+              本次保存时清除密钥
+            </label>
+          )}
+        </>
+      )}
+      {message && <Notice {...message} />}
+      <div className="dialog-actions">
+        <button className="btn btn-primary" disabled={busy} onClick={() => void save()}>
+          保存模型设置
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Connections() {
+  const [copied, setCopied] = useState("");
+  const [failure, setFailure] = useState("");
+  const [local, setLocal] = useState<{ command: string; script: string } | null>(null);
+  useEffect(() => {
+    if (!portableWindows) return;
+    let mounted = true;
+    void wagentApi
+      .getStdioCommand()
+      .then((settings) => {
+        if (mounted && settings.command && settings.script) setLocal(settings);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+  const endpoints = [
+    ["本机 HTTP", `${location.origin}/mcp`],
+    ...(local
+      ? [
+          ["stdio 命令", local.command],
+          ["stdio 参数", local.script],
+        ]
+      : windows
+        ? []
+        : [["标准输入输出 · stdio", "wagent-mcp"]]),
+  ];
+  return (
+    <div className="form-stack">
+      <p className="help-text">
+        在 T3 Code、Orca 或其他编程助手中添加
+        Wagent，就可以按条目读取原文、译文和笔记，并将调研结论写回书库。
+      </p>
+      {endpoints.map(([label, value]) => (
+        <div key={label} className="field">
+          {label}
+          <div className="row">
+            <input
+              className="input mono"
+              readOnly
+              value={value}
+              onFocus={(e) => e.target.select()}
+              aria-label={label}
+            />
+            <button
+              className="btn"
+              onClick={() =>
+                navigator.clipboard
+                  .writeText(value!)
+                  .then(() => {
+                    setCopied(label!);
+                    setFailure("");
+                  })
+                  .catch(() => setFailure(`请选中地址，按 ${shortcut("C")} 复制。`))
+              }
+            >
+              {copied === label ? <Check size={15} /> : <Copy size={15} />}
+              {copied === label ? "已复制" : "复制"}
+            </button>
+          </div>
+        </div>
+      ))}
+      {failure && <Notice text={failure} error />}
+      <p className="help-text">
+        HTTP 连接需要 Wagent 正在运行。使用 stdio 的助手可以独立访问本机资料。
+        {windows && "移动便携文件夹后，请在助手中更新命令和参数的路径。"}
+      </p>
+    </div>
+  );
+}
+
+export function SettingsDialog(props: Props) {
+  const { page, onPage, theme, onTheme, models, onClose } = props;
+  return (
+    <Dialog title="偏好设置" wide onClose={onClose}>
+      <div className="dialog-body">
+        <nav className="segmented">
+          {Object.entries(pages).map(([key, label]) => (
+            <button key={key} aria-pressed={page === key} onClick={() => onPage(key as SettingsPage)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+        {page === "general" && (
+          <>
+            <h3 className="group-heading">界面外观</h3>
+            <div className="theme-options">
+              {[
+                ["light", "浅色"],
+                ["dark", "深色"],
+                ["system", "跟随系统"],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  aria-pressed={theme === id}
+                  className={`theme-choice ${id}`}
+                  onClick={() => onTheme(id!)}
+                >
+                  <i />
+                  {label}
+                  {theme === id && <Check size={14} />}
+                </button>
+              ))}
+            </div>
+            <h3 className="group-heading">常用快捷键</h3>
+            <div>
+              {shortcuts.map(([label, shortcut]) => (
+                <div className="shortcut" key={label}>
+                  <span>{label}</span>
+                  <kbd>{shortcut}</kbd>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+        {page === "models" &&
+          (models ? <Models models={models} onModels={props.onModels} /> : <p>正在读取模型服务…</p>)}
+        {page === "jobs" && <JobSettings {...props} />}
+        {page === "mcp" && <Connections />}
+      </div>
+    </Dialog>
+  );
+}

@@ -1,0 +1,664 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { ModelRouter, type CliSpawner } from "@wagent/model-router";
+import { openLibraryDatabase, type FetchWebArticleOptions } from "@wagent/research-library/server";
+import { IntelEngine } from "./intelEngine.ts";
+import { ReadingEngine } from "../reading/readingEngine.ts";
+
+const model: CliSpawner = async (input) => {
+  const prompt = input.stdinText!;
+  const rows = JSON.parse(prompt.split("\n").at(-1)!) as Array<{ index: number; idx: number }>;
+  const data = prompt.includes('"translations"')
+    ? { translations: rows.map(({ idx }) => ({ idx, translation: "这是一段完整译文。" })) }
+    : {
+        items: rows.map(({ index }) => ({
+          index,
+          title: "中文标题 " + index,
+          digestBullets: ["内容摘要"],
+          whyItMatters: "有关研究进展",
+          relevanceScore: 0.85,
+        })),
+      };
+  return { exitCode: 0, stdout: JSON.stringify({ result: JSON.stringify(data) }), stderr: "" };
+};
+
+function fixture(requestHop: FetchWebArticleOptions["requestHop"], spawner: CliSpawner = model) {
+  const libraryDir = fs.mkdtempSync(path.join(os.tmpdir(), "wagent-intel-"));
+  const db = openLibraryDatabase({ dbPath: path.join(libraryDir, "library.sqlite") });
+  const modelRouter = new ModelRouter({
+    env: {},
+    config: { failoverOrder: ["agy"] },
+    binaryLocator: (name) => (name === "agy" ? "/mock/agy" : null),
+    spawner,
+  });
+  const fetchOptions: FetchWebArticleOptions = {
+    dnsResolver: async () => [{ address: "93.184.216.34", family: 4 }],
+    requestHop,
+  };
+  const reading = new ReadingEngine({ db, modelRouter, libraryDir, fetchOptions });
+  const intel = new IntelEngine({
+    db,
+    modelRouter,
+    fetchOptions,
+    onItemsRefreshed: (items) => {
+      void reading.warmupIntelItems(items);
+    },
+  });
+  db.ensureIntelSeeded();
+  for (const portal of db.listIntelPortals()) db.toggleIntelPortal(portal.id, false);
+  const source = intel.upsertPortal({
+    category: "blog",
+    adapter: "rss",
+    target: "https://example.org/rss",
+    name: "测试订阅",
+    maxItems: 50,
+  });
+  return {
+    intel,
+    db,
+    reading,
+    source,
+    modelRouter,
+    fetchOptions,
+    close: () => {
+      intel.close();
+      reading.close();
+      db.close();
+      fs.rmSync(libraryDir, { recursive: true, force: true });
+    },
+  };
+}
+
+function response(text: string, type = "text/plain") {
+  return { statusCode: 200, headers: { "content-type": type }, body: Buffer.from(text) };
+}
+
+describe("automatic Chinese curation and document queue", () => {
+  it("covers all 303 migrated items, including Chinese summaries without bodies and a legacy excerpt", async () => {
+    const urls = new Set<string>();
+    const f = fixture(async ({ url }) => {
+      urls.add(url.pathname);
+      return response(
+        "The paper presents the complete experimental results and evaluates reproducible baselines.",
+      );
+    });
+    try {
+      const source = f.source;
+      const items = f.db.upsertIntelItems(
+        Array.from({ length: 303 }, (_, i) => {
+          const url = "https://example.org/article/" + i;
+          return {
+            portalId: source.id,
+            portalName: source.name,
+            category: source.category,
+            dedupeKey: url,
+            url,
+            title: i < 114 ? "已翻译研究标题 " + i : "Original study " + i,
+            author: null,
+            publishedAt: null,
+            fetchedAt: "2026-01-01T00:00:00.000Z",
+            rawExcerpt: "Original source material",
+            digestBullets: i < 114 ? ["这是一条中文摘要。"] : [],
+            whyItMatters: "相关研究",
+            relevanceScore: 80,
+            matchedFocus: [],
+            filteredOut: false,
+            filterReason: null,
+          };
+        }),
+      );
+      for (const item of items.slice(0, 33)) {
+        const entry = f.db.saveEntry({
+          kind: "web",
+          url: item.url,
+          title: item.title,
+          note: "保留手工笔记",
+          body: item === items[0] ? "## 原文摘录\n\nlegacy" : "A previously imported complete article.",
+        });
+        f.db.updateIntelItemState({ id: item.id, markOpened: true, savedEntryId: entry.id });
+      }
+      f.intel.setBackgroundPaused(true);
+      f.reading.setBackgroundPaused(true);
+      await f.intel.backfillUntranslatedItems();
+      expect(f.intel.getBackgroundStatus().remaining).toBe(189);
+      expect(f.reading.getBackgroundStatus().queued).toBe(114);
+      expect(urls.size).toBe(0);
+      f.intel.setBackgroundPaused(false);
+      f.reading.setBackgroundPaused(false);
+      await vi.waitFor(
+        () => {
+          expect(f.intel.getBackgroundStatus().remaining).toBe(0);
+          expect(f.reading.getBackgroundStatus().completed).toBe(303);
+        },
+        { timeout: 15_000 },
+      );
+      expect(f.reading.getBackgroundStatus().failed).toBe(0);
+      expect(urls.size).toBe(271);
+      const saved = items.map((it) => f.db.getIntelItem(it.id)!);
+      expect(saved.filter((item) => item.openedAt)).toHaveLength(33);
+      for (const item of saved) {
+        expect(item.title).toMatch(/[\u4e00-\u9fff]/u);
+        expect(item.rawExcerpt).toBe("Original source material");
+        expect(f.reading.getDocumentView(item.savedEntryId!)!.translatedCount).toBe(1);
+      }
+      expect(saved[254]?.originalTitle).toBe("Original study 254");
+      expect(f.db.getEntry(saved[0]!.savedEntryId!)?.note).toBe("保留手工笔记");
+      f.intel.updateItemState({ id: items[0]!.id, markUnread: true });
+      expect(f.db.getIntelItem(items[0]!.id)?.openedAt).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+
+  it("keeps all portal results, retries failures without overwriting translations or reading state", async () => {
+    let fail = true;
+    const feed = Array.from(
+      { length: 30 },
+      (_, i) =>
+        "<item><title>Study " +
+        i +
+        "</title><link>https://example.org/" +
+        i +
+        "</link><description>New observation from the study.</description></item>",
+    ).join("");
+    const f = fixture(
+      async ({ url }) =>
+        url.pathname === "/rss"
+          ? response("<rss>" + feed + "</rss>", "application/xml")
+          : response("This is the full research article."),
+      async (input) => {
+        if (fail) throw new Error("模拟模型暂不可用");
+        return model(input);
+      },
+    );
+    try {
+      const result = await f.intel.refresh();
+      expect(result.fetchedCount).toBe(30);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().failed).toBe(30));
+      fail = false;
+      f.intel.retryFailed();
+      await vi.waitFor(() => expect(f.reading.getBackgroundStatus().completed).toBe(30));
+      const item = f.db.listIntelItems()[0]!;
+      expect(item.relevanceScore).toBe(85);
+      expect(item.title).toContain("中文标题");
+      expect(item.savedEntryId).toBeTruthy();
+      expect(item.openedAt).toBeNull();
+      const opened = await f.reading.openIntelInDeepRead(item.id);
+      expect(opened.item.openedAt).toBeTruthy();
+      fail = true;
+      await f.intel.refresh();
+      expect(f.db.getIntelItem(item.id)?.title).toBe(item.title);
+      expect(f.db.getIntelItem(item.id)?.openedAt).toBe(opened.item.openedAt);
+      expect(f.db.listEntries().total).toBe(30);
+      expect(f.intel.getBackgroundStatus().failed).toBe(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("suspends an active translation, then resumes the same item", async () => {
+    let first = true;
+    let aborted = false;
+    const f = fixture(
+      async ({ url }) =>
+        url.pathname === "/rss"
+          ? response(
+              "<rss><item><title>A study</title><link>https://example.org/article</link></item></rss>",
+            )
+          : response("The actual paper body goes here."),
+      async (input) => {
+        if (!first) return model(input);
+        first = false;
+        return new Promise((_, reject) =>
+          input.signal!.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              reject(input.signal!.reason);
+            },
+            { once: true },
+          ),
+        );
+      },
+    );
+    try {
+      await f.intel.refresh();
+      expect(f.intel.getBackgroundStatus().running).toBe(true);
+      f.intel.setBackgroundPaused(true);
+      expect(aborted).toBe(true);
+      expect(f.intel.getBackgroundStatus().remaining).toBe(1);
+      f.intel.setBackgroundPaused(false);
+      await vi.waitFor(() => expect(f.reading.getBackgroundStatus().completed).toBe(1));
+      expect(f.intel.getBackgroundStatus()).toMatchObject({ failed: 0, remaining: 0, completed: 1 });
+    } finally {
+      f.close();
+    }
+  });
+
+  it("deduplicates legacy feed aliases before translation or refresh without resetting read state or resurrecting deleted material", async () => {
+    let downloads = 0;
+    const calls = vi.fn<CliSpawner>(model);
+    const f = fixture(async ({ url }) => {
+      if (url.pathname === "/rss") {
+        return response(
+          "<rss><item><title>Original research paper</title><link>https://example.org/doc/?utm_source=mail#top</link></item></rss>",
+        );
+      }
+      downloads++;
+      return response("A new full research article.");
+    }, calls);
+    try {
+      const common = {
+        portalId: f.source.id,
+        portalName: f.source.name,
+        category: f.source.category,
+        author: null,
+        publishedAt: null,
+        fetchedAt: "2026-01-01T00:00:00.000Z",
+        rawExcerpt: "Original abstract",
+        whyItMatters: "相关研究",
+        relevanceScore: 80,
+        matchedFocus: [],
+        filteredOut: false,
+        filterReason: null,
+      };
+      const [raw, translated] = f.db.upsertIntelItems([
+        {
+          ...common,
+          title: "Original research paper",
+          digestBullets: [],
+          dedupeKey: "legacy",
+          url: "https://example.org/doc?utm_campaign=monthly",
+        },
+        {
+          ...common,
+          title: "中文研究论文",
+          digestBullets: ["中文摘要"],
+          dedupeKey: "translated",
+          url: "https://example.org/doc",
+        },
+      ]);
+      const linked = f.db.saveEntry({
+        title: "Original research paper",
+        body: "本论文已有正文。",
+        kind: "web",
+        url: raw!.url,
+      });
+      f.db.updateIntelItemState({ id: raw!.id, savedEntryId: linked.id, markOpened: true });
+      expect(f.intel.listDistinctItems({ limit: 100, offset: 0 })).toMatchObject([
+        { id: translated!.id, openedAt: expect.any(String), savedEntryId: linked.id },
+      ]);
+      await f.intel.backfillUntranslatedItems();
+      await vi.waitFor(() => expect(f.reading.getBackgroundStatus().completed).toBe(1));
+      await f.intel.refresh();
+      expect(f.db.listIntelItems()).toHaveLength(2);
+      expect(f.db.getIntelItem(raw!.id)?.openedAt).toBeTruthy();
+      expect(f.db.getIntelItem(translated!.id)?.openedAt).toBeNull();
+      expect(f.db.getIntelItem(translated!.id)?.title).toBe("中文研究论文");
+      expect(calls).not.toHaveBeenCalled();
+      f.db.deleteEntry({ id: linked.id, expectedRevision: linked.revision });
+      await f.intel.backfillUntranslatedItems();
+      await f.intel.refresh();
+      expect(f.db.listEntries().total).toBe(0);
+      expect(f.reading.getBackgroundStatus().queued).toBe(0);
+      expect(downloads).toBe(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("explicitly retries one failed document when the title and abstract are already Chinese", async () => {
+    let requests = 0;
+    const calls = vi.fn<CliSpawner>(async (input) => {
+      if (++requests === 1) return { exitCode: 1, stdout: "", stderr: "quota exceeded" };
+      return model(input);
+    });
+    const f = fixture(async () => response("This is a full source document for the retry test."), calls);
+    try {
+      const [item] = f.db.upsertIntelItems([
+        {
+          portalId: f.source.id,
+          portalName: f.source.name,
+          category: f.source.category,
+          dedupeKey: "retry-one",
+          url: "https://example.org/retry-one",
+          title: "中文文章",
+          originalTitle: "Test article",
+          author: null,
+          publishedAt: null,
+          fetchedAt: "2026-12-12T00:00:00Z",
+          rawExcerpt: "Excerpt",
+          digestBullets: ["中文摘要"],
+          whyItMatters: "值得关注",
+          relevanceScore: 1,
+          matchedFocus: [],
+          filteredOut: false,
+          filterReason: null,
+        },
+      ]);
+      f.intel.enqueueItem(item!.id);
+      await vi.waitFor(() => expect(f.reading.getBackgroundStatus().failed).toBe(1));
+      f.reading.setBackgroundPaused(true);
+      f.intel.enqueueItem(item!.id);
+      await vi.waitFor(() => expect(f.reading.getBackgroundStatus().queued).toBe(1));
+      expect(calls).toHaveBeenCalledTimes(1);
+      f.reading.setBackgroundPaused(false);
+      await vi.waitFor(() =>
+        expect(f.reading.getBackgroundStatus()).toMatchObject({ completed: 1, failed: 0 }),
+      );
+      f.intel.enqueueItem(item!.id);
+      expect(f.reading.getBackgroundStatus().queued).toBe(0);
+      expect(calls).toHaveBeenCalledTimes(2);
+      expect(f.db.getIntelItem(item!.id)?.openedAt).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+
+  it("never publishes a manual translation as a brief or replaces a legacy issue during backfill", async () => {
+    const f = fixture(async () => response("A full article."));
+    let reopened: ReturnType<typeof openLibraryDatabase> | undefined;
+    let restored: IntelEngine | undefined;
+    try {
+      f.reading.setBackgroundPaused(true);
+      const items = f.db.upsertIntelItems(
+        Array.from({ length: 5 }, (_, i) => ({
+          portalId: f.source.id,
+          portalName: f.source.name,
+          category: f.source.category,
+          dedupeKey: "old-" + i,
+          url: "https://example.org/old/" + i,
+          title: "Historical item " + i,
+          author: null,
+          publishedAt: null,
+          fetchedAt: "2026-01-01T00:00:00Z",
+          rawExcerpt: "Historical notes",
+          digestBullets: [],
+          whyItMatters: "",
+          relevanceScore: 21,
+          matchedFocus: [],
+          filteredOut: false,
+          filterReason: null,
+        })),
+      );
+      f.intel.enqueueItem(items[0]!.id);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().completed).toBe(1));
+      expect(f.db.getLatestIntelBrief()).toBeNull();
+      const legacy = f.db.saveIntelBrief({
+        headline: "用户保留的整期简报",
+        overviewBullets: ["原始摘要"],
+        profileRevision: 1,
+        itemIds: [items[3]!.id, items[1]!.id, items[2]!.id],
+        filteredCount: 1,
+        modelId: "old",
+      });
+      f.intel.close();
+      f.reading.close();
+      f.db.close();
+      reopened = openLibraryDatabase({ dbPath: f.db.dbPath });
+      restored = new IntelEngine({ db: reopened, modelRouter: f.modelRouter });
+      restored.restoreBackgroundJobs();
+      restored.enqueueItem(items[1]!.id);
+      await vi.waitFor(() => expect(restored!.getBackgroundStatus().completed).toBe(1));
+      expect(reopened.getLatestIntelBrief()).toEqual(legacy);
+      await restored.backfillUntranslatedItems();
+      expect(reopened.getLatestIntelBrief()).toEqual(legacy);
+      expect(reopened.getIntelItem(items[3]!.id)?.title).toContain("中文标题");
+    } finally {
+      restored?.close();
+      reopened?.close();
+      f.close();
+    }
+  });
+
+  it("retains the complete collection over restart, then updates one issue in relevance order", async () => {
+    const feed = Array.from(
+      { length: 5 },
+      (_, i) =>
+        "<item><title>Study " +
+        i +
+        "</title><link>https://example.org/rank/" +
+        i +
+        "</link><description>A finding.</description></item>",
+    ).join("");
+    let prompt = "";
+    const f = fixture(
+      async () => response("<rss>" + feed + "</rss>", "application/xml"),
+      async (input) => {
+        prompt = input.stdinText!;
+        const rows = JSON.parse(prompt.split("\n").at(-1)!) as Array<{ title: string; index: number }>;
+        const items = rows.map(({ title, index }) => {
+          const i = Number(title.split(" ").at(-1));
+          return {
+            index,
+            title: "研究结果 " + i,
+            digestBullets: ["发现 " + i],
+            whyItMatters: "研究关注点",
+            relevanceScore: [31, 95, 95, 18, 100][i],
+            filteredOut: i === 4,
+            matchedFocus: i === 2 ? ["focus-agent-eval"] : [],
+          };
+        });
+        return { stdout: JSON.stringify({ items }), exitCode: 0, stderr: "" };
+      },
+    );
+    let reopened: ReturnType<typeof openLibraryDatabase> | undefined;
+    let restored: IntelEngine | undefined;
+    try {
+      f.intel.setBackgroundPaused(true);
+      f.reading.setBackgroundPaused(true);
+      f.db.applyIntelProfilePatch({
+        baseRevision: f.db.getIntelProfile().revision,
+        patch: { summary: "仅展示前两项", digestFormatPatch: { maxItemsPerRun: 2 } },
+      });
+      const [ready] = f.db.upsertIntelItems([
+        {
+          portalId: f.source.id,
+          portalName: f.source.name,
+          category: f.source.category,
+          dedupeKey: "old-ready",
+          url: "https://example.org/rank/3",
+          title: "已有中文标题",
+          originalTitle: "Study 3",
+          rawExcerpt: "A finding.",
+          author: null,
+          publishedAt: null,
+          fetchedAt: "2026-01-01T00:00:00Z",
+          digestBullets: ["已有摘要"],
+          whyItMatters: "相关背景",
+          relevanceScore: 18,
+          matchedFocus: [],
+          filteredOut: false,
+          filterReason: null,
+        },
+      ]);
+      const { brief } = await f.intel.refresh();
+      expect(brief?.itemIds).toHaveLength(2);
+      expect(brief?.itemIds[0]).toBe(ready!.id);
+      expect(f.intel.getBackgroundStatus().remaining).toBe(4);
+      f.intel.close();
+      f.reading.close();
+      f.db.close();
+      reopened = openLibraryDatabase({ dbPath: f.db.dbPath });
+      restored = new IntelEngine({ db: reopened, modelRouter: f.modelRouter });
+      restored.restoreBackgroundJobs();
+      await vi.waitFor(() => expect(reopened!.getLatestIntelBrief()?.headline).toBe("研究结果 2"));
+      const latest = reopened.getLatestIntelBrief()!;
+      expect(latest).toMatchObject({ id: brief!.id, generatedAt: brief!.generatedAt, filteredCount: 1 });
+      expect(latest.itemIds.map((id) => reopened!.getIntelItem(id)?.title)).toEqual([
+        "研究结果 2",
+        "研究结果 1",
+      ]);
+      expect(latest.overviewBullets).toEqual(["发现 2", "研究结果 1 · 发现 1"]);
+      expect(prompt).toContain("首条提要直说发现或问题");
+      expect(prompt).toContain("不得推断性能");
+      await restored.backfillUntranslatedItems();
+      expect(reopened.getLatestIntelBrief()).toEqual(latest);
+    } finally {
+      restored?.close();
+      reopened?.close();
+      f.close();
+    }
+  });
+
+  it("only refreshes materially changed titles and excerpts and keeps saved files and annotations intact", async () => {
+    const before = {
+      title: "Language Models for Evidence Retrieval",
+      rawExcerpt:
+        "Our research measures reliable citation extraction and compares retrieval errors across multiple languages.",
+    };
+    const after = {
+      title: "Robot Control With Visual Feedback",
+      rawExcerpt:
+        "This work studies how real time vision guides a robotic arm toward moving targets in unfamiliar environments.",
+    };
+    const url = "https://example.org/index";
+    let feed = { ...before };
+    let unavailable = true;
+    let otherDownloads = 0;
+    const calls = vi.fn<CliSpawner>(async (input) => {
+      if (unavailable) return { exitCode: 1, stdout: "", stderr: "quota exceeded" };
+      return model(input);
+    });
+    const fixtureState = fixture(async ({ url: requested }) => {
+      if (requested.pathname !== "/rss") otherDownloads++;
+      return response(
+        "<rss><item><title>" +
+          feed.title +
+          "</title><link>" +
+          url +
+          "</link><description><![CDATA[" +
+          feed.rawExcerpt +
+          "]]></description></item></rss>",
+        "application/xml",
+      );
+    }, calls);
+    const { db, source, intel, reading, modelRouter, fetchOptions } = fixtureState;
+    let restored: IntelEngine | undefined;
+    let reopened: ReturnType<typeof openLibraryDatabase> | undefined;
+    try {
+      const [item] = db.upsertIntelItems([
+        {
+          portalId: source.id,
+          portalName: source.name,
+          category: source.category,
+          url,
+          dedupeKey: "index",
+          title: "中文旧标题",
+          originalTitle: before.title,
+          rawExcerpt: before.rawExcerpt,
+          author: null,
+          publishedAt: null,
+          fetchedAt: "2026-01-01T00:00:00Z",
+          digestBullets: ["旧摘要"],
+          whyItMatters: "已有关注理由",
+          relevanceScore: 70,
+          matchedFocus: [],
+          filteredOut: false,
+          filterReason: null,
+        },
+      ]);
+      const entry = db.saveEntry({
+        kind: "web",
+        url,
+        title: "我的标题",
+        note: "我的笔记",
+        body: "A saved original document.",
+      });
+      const paragraph = reading.getDocumentView(entry.id)!.paragraphs[0]!;
+      db.upsertReadingParagraph({
+        entryId: entry.id,
+        physicalPage: 1,
+        anchor: paragraph.anchor,
+        quote: paragraph.original,
+        note: "个人重点",
+        analysisPatch: { edited: true, translation: "手改译文" },
+      });
+      const previous = db.updateIntelItemState({ id: item!.id, savedEntryId: entry.id, markOpened: true });
+      for (feed of [
+        {
+          title: before.title.toUpperCase() + "   2026-12-12 · 128 Likes",
+          rawExcerpt: "<p>" + before.rawExcerpt + "</p> Downloads: 2.8M. Likes: 80. Updated 2026-12-12",
+        },
+        { title: after.title, rawExcerpt: before.rawExcerpt + " 点赞 245 下载 1,032" },
+        { title: before.title, rawExcerpt: after.rawExcerpt },
+        { title: after.title, rawExcerpt: "Short teaser." },
+      ])
+        await intel.refresh();
+      expect(calls).not.toHaveBeenCalled();
+      expect(db.getIntelItem(item!.id)).toEqual(previous);
+      feed = { ...after };
+      await intel.refresh();
+      await vi.waitFor(() => expect(intel.getBackgroundStatus().failed).toBe(1));
+      expect(db.getIntelItem(item!.id)).toEqual(previous);
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(calls.mock.calls[0]![0].stdinText).toContain(after.rawExcerpt);
+      feed = { ...before };
+      await intel.refresh();
+      intel.retryFailed();
+      expect(intel.getBackgroundStatus().failed).toBe(0);
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(db.getIntelItem(item!.id)).toEqual(previous);
+      feed = { ...after };
+      await intel.refresh();
+      await vi.waitFor(() => expect(intel.getBackgroundStatus().failed).toBe(1));
+      intel.close();
+      reading.close();
+      db.close();
+      unavailable = false;
+      reopened = openLibraryDatabase({ dbPath: db.dbPath });
+      restored = new IntelEngine({ db: reopened, modelRouter, fetchOptions });
+      restored.restoreBackgroundJobs();
+      restored.retryFailed();
+      await vi.waitFor(() => expect(restored!.getBackgroundStatus().completed).toBe(1));
+      const updated = reopened.getIntelItem(item!.id)!;
+      expect(updated).toMatchObject({
+        id: item!.id,
+        title: "中文标题 0",
+        originalTitle: after.title,
+        rawExcerpt: after.rawExcerpt,
+        savedEntryId: entry.id,
+        openedAt: previous.openedAt,
+        digestBullets: ["内容摘要"],
+      });
+      await restored.refresh();
+      for (const mustExclude of [["robot"], []]) {
+        reopened.applyIntelProfilePatch({
+          baseRevision: reopened.getIntelProfile().revision,
+          patch: {
+            summary: "调整分类规则",
+            upsertCategoryRules: [
+              {
+                category: source.category,
+                mustInclude: [],
+                mustExclude,
+                customInstruction: "",
+              },
+            ],
+          },
+        });
+        await restored.refresh();
+        expect(reopened.getIntelItem(item!.id)).toMatchObject({
+          title: updated.title,
+          originalTitle: after.title,
+          rawExcerpt: after.rawExcerpt,
+          digestBullets: updated.digestBullets,
+          openedAt: previous.openedAt,
+          filteredOut: Boolean(mustExclude.length),
+        });
+      }
+      expect(calls).toHaveBeenCalledTimes(3);
+      expect(otherDownloads).toBe(0);
+      expect(reopened.getEntry(entry.id)).toEqual(entry);
+      expect(reopened.getReadingState(entry.id).paragraphs[0]).toMatchObject({ note: "个人重点" });
+      expect(reopened.getReadingState(entry.id).paragraphs[0]?.analysisJson).toContain("手改译文");
+      expect(reopened.listIntelItems()).toHaveLength(1);
+    } finally {
+      restored?.close();
+      reopened?.close();
+      fixtureState.close();
+    }
+  });
+});

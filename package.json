@@ -1,0 +1,30 @@
+{
+  "name": "wagent-desktop",
+  "private": true,
+  "version": "0.3.1",
+  "type": "module",
+  "description": "Standalone lightweight personal research, Timely Intel, DeepRead, and bidirectional MCP workspace",
+  "scripts": {
+    "dev:server": "pnpm --filter @wagent/server dev",
+    "dev:web": "pnpm --filter @wagent/web dev",
+    "build:web": "pnpm --filter @wagent/web build",
+    "start:server": "pnpm --filter @wagent/server start",
+    "mcp:stdio": "pnpm --filter @wagent/server mcp:stdio",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "test:windows-ui": "pnpm build:web && tsx scripts/windows-ui-smoke.mts",
+    "test:ui": "pnpm build:web && tsx scripts/browser-smoke.mts",
+    "import:t3": "node scripts/import-from-t3.mjs",
+    "build:windows": "pnpm build:web && node scripts/package-windows.mjs",
+    "build:desktop": "pnpm build:web && node scripts/bundle-service.mjs && cd apps/desktop && cargo tauri build --bundles app"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@types/node": "^22.15.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

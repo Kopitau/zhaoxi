@@ -1,0 +1,709 @@
+export interface ProviderInfo {
+  readonly id: string;
+  readonly kind: "cli" | "api";
+  readonly label: string;
+  readonly available: boolean;
+  readonly defaultModel: string;
+  readonly models: readonly string[];
+  readonly binaryPath?: string;
+  readonly endpoint?: string;
+  readonly reason?: string;
+}
+
+export interface CodingHarnessInfo {
+  readonly id: "t3code" | "orca" | "claude" | "codex" | "agy";
+  readonly label: string;
+  readonly available: boolean;
+  readonly binaryPath?: string;
+  readonly description: string;
+}
+
+export interface IntelFocusTopic {
+  readonly id: string;
+  readonly label: string;
+  readonly weight: number;
+  readonly expiresAt?: string | null;
+  readonly notes?: string;
+}
+
+export interface IntelPortal {
+  readonly id: string;
+  readonly name: string;
+  readonly category: "x" | "paper" | "hf" | "blog" | "custom";
+  readonly adapter: string;
+  readonly target: string;
+  readonly enabled: boolean;
+  readonly lastStatus: string;
+  readonly lastError: string | null;
+  readonly lastFetchedCount: number;
+  readonly maxItems: number;
+}
+
+export interface IntelBrief {
+  readonly id: string;
+  readonly generatedAt: string;
+  readonly profileRevision: number;
+  readonly headline: string;
+  readonly overviewBullets: readonly string[];
+  readonly itemIds: readonly string[];
+  readonly filteredCount: number;
+  readonly modelId: string;
+}
+
+export interface IntelItem {
+  readonly id: string;
+  readonly portalName: string;
+  readonly portalId: string;
+  readonly originalTitle?: string | null;
+  readonly openedAt?: string | null;
+  readonly publishedAt: string | null;
+  readonly fetchedAt: string;
+  readonly rawExcerpt: string;
+  readonly filterReason?: string | null;
+  readonly category: "x" | "paper" | "hf" | "blog" | "custom";
+  readonly title: string;
+  readonly url: string | null;
+  readonly author: string | null;
+  readonly digestBullets: readonly string[];
+  readonly whyItMatters: string;
+  readonly relevanceScore: number;
+  readonly matchedFocus: readonly string[];
+  readonly filteredOut: boolean;
+  readonly dismissed: boolean;
+  readonly savedEntryId: string | null;
+}
+
+export interface IntelDirectorMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant";
+  readonly content: string;
+  readonly proposedPatch: { readonly summary: string; readonly [key: string]: unknown } | null;
+  readonly patchStatus: "none" | "pending" | "applied" | "ignored";
+  readonly createdAt: string;
+}
+
+export interface IntelBootstrap {
+  readonly more?: boolean;
+  readonly revisions: readonly { revision: number; summaryNote: string; updatedAt: string }[];
+  readonly profile: {
+    readonly revision: number;
+    readonly currentFocus: readonly IntelFocusTopic[];
+    readonly categoryRules: readonly {
+      category: string;
+      mustInclude: string[];
+      mustExclude: string[];
+      customInstruction: string;
+    }[];
+    readonly digestFormat: {
+      style: string;
+      language: string;
+      includeWhyItMatters: boolean;
+      maxItemsPerRun: number;
+    };
+  };
+  readonly portals: readonly IntelPortal[];
+  readonly latestBrief: IntelBrief | null;
+  readonly items: readonly IntelItem[];
+  readonly directorMessages: readonly IntelDirectorMessage[];
+  readonly syncing: boolean;
+  readonly lastError: string | null;
+}
+
+export interface LibrarySummary {
+  readonly sendToPhone?: {
+    confirmation: string;
+    host: string;
+    progressPct: number;
+    physicalPage: number;
+    remotePct: number;
+  };
+  readonly syncResume?: { physicalPage: number; progressPct: number };
+  readonly hasLocalPdf: boolean;
+  readonly lastReadAt?: string | null;
+  readonly lastReadPage?: number | null;
+  readonly lastChapterTitle?: string;
+  readonly contentsPreview?: string;
+  readonly readingProgress?: number | null;
+  readonly annotationCount?: number;
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly url: string | null;
+  readonly tags: readonly string[];
+  readonly snippet: string;
+  readonly note?: string;
+  readonly notePreview?: string;
+  readonly chinesePreview?: string;
+  readonly revision?: number;
+  readonly createdAt?: string;
+  readonly pageCount: number;
+  readonly updatedAt: string;
+}
+
+export type ParagraphRole =
+  | "background"
+  | "gap"
+  | "prior"
+  | "contribution"
+  | "method"
+  | "result"
+  | "limitation";
+
+export interface DocumentParagraph {
+  readonly isAuthor?: boolean;
+  readonly frontMatter?: "title" | "title-part" | "affiliation" | "resources";
+  readonly index: number;
+  readonly anchor: string;
+  readonly physicalPage: number;
+  readonly section: string | null;
+  readonly kind: "paragraph" | "formula" | "heading";
+  readonly original: string;
+  readonly translation: string;
+  readonly edited: boolean;
+  readonly translatable?: boolean;
+  readonly role: ParagraphRole;
+  readonly importance: number;
+  readonly summary: string;
+  readonly points: readonly string[];
+  readonly explanation: string;
+  readonly keySentence: string;
+  readonly highlighted: boolean;
+  readonly highlightColor: string;
+  readonly marked: boolean;
+  readonly note: string;
+}
+
+export interface DocumentSection {
+  readonly id: string;
+  readonly index: number;
+  readonly title: string;
+  readonly startPage: number;
+  readonly endPage: number;
+  readonly estimatedMinutes: number;
+  readonly startParagraph: number;
+}
+
+export interface DocumentFigure {
+  readonly id: string;
+  readonly kind: "figure" | "table";
+  readonly number: string;
+  readonly label: string;
+  readonly caption: string;
+  readonly physicalPage: number;
+  readonly paragraphKey: string;
+}
+
+export interface DocumentReference {
+  readonly index: number | null;
+  readonly key: string;
+  readonly rawText: string;
+  readonly authors: string;
+  readonly year: string | null;
+  readonly title: string | null;
+  readonly doi: string | null;
+  readonly physicalPage: number;
+}
+
+export interface DeepReadSkim5 {
+  readonly problem: string;
+  readonly method: string;
+  readonly findings: string;
+  readonly evidence: string;
+  readonly limitations: string;
+}
+
+export interface DeepReadQuizItem {
+  readonly question: string;
+  readonly answer: string;
+  readonly physicalPage: number;
+  readonly quote: string;
+}
+
+export interface DeepReadFigureGuide {
+  readonly label: string;
+  readonly title: string;
+  readonly physicalPage: number;
+  readonly steps: readonly string[];
+  readonly takeaway: string;
+}
+
+export interface GlossaryTerm {
+  readonly source: string;
+  readonly target: string;
+  readonly note?: string;
+}
+
+export interface AnswerSource {
+  physicalPage: number;
+  anchor: string;
+  quote: string;
+}
+
+export interface DocumentView {
+  readonly authors?: readonly string[];
+  readonly legacyPageTranslations?: readonly {
+    physicalPage: number;
+    anchor: string;
+    translation: string;
+    edited: boolean;
+    note: string;
+  }[];
+  readonly locationJson?: string | null;
+  readonly translationError?: string | null;
+  readonly translatableCount?: number;
+  readonly truncatedPages?: number;
+  readonly questions?: readonly {
+    id: string;
+    question: string;
+    answer: string;
+    physicalPage: number;
+    anchor: string | null;
+    sourcesJson?: string | null;
+    createdAt: string;
+  }[];
+  readonly entry: {
+    readonly id: string;
+    readonly kind: string;
+    readonly title: string;
+    readonly url: string | null;
+    readonly note: string;
+    readonly revision?: number;
+    readonly tags: readonly string[];
+  };
+  readonly hasPdf: boolean;
+  readonly pdfUrl: string | null;
+  readonly physicalPage: number;
+  readonly totalPages: number;
+  readonly estimatedMinutes: number;
+  readonly sections: readonly DocumentSection[];
+  readonly figures: readonly DocumentFigure[];
+  readonly references: readonly DocumentReference[];
+  readonly paragraphs: readonly DocumentParagraph[];
+  readonly translatedCount: number;
+  readonly analyzedCount: number;
+  readonly totalParagraphs: number;
+  readonly insights: {
+    readonly skim5: DeepReadSkim5 | null;
+    readonly quiz5: readonly DeepReadQuizItem[];
+    readonly figureGuides: readonly DeepReadFigureGuide[];
+  };
+  readonly glossary: readonly GlossaryTerm[];
+  readonly pretranslating: boolean;
+  readonly analyzing: boolean;
+}
+
+export interface VpsSyncStatus {
+  readonly transfer?:{action:"upload"|"download"|"check"|"translations";index:number;total:number;percent?:number};
+  readonly pairing?:{session:string;vpsUrl:string;workerId:string;code:string};
+  readonly phase: "connecting" | "intel" | "library" | "bilingual" | null;
+  readonly lastSuccessAt: string | null;
+  readonly viaSsh?: boolean;
+  readonly config: {
+    readonly enabled: boolean;
+    readonly vpsUrl: string;
+    readonly hasDeviceToken: boolean;
+    readonly workerId: string;
+    readonly syncMode: "push_and_pull" | "pull_only" | "push_only";
+    readonly syncIntel: boolean;
+    readonly syncLibrary: boolean;
+    readonly syncNotes: boolean;
+    readonly syncProgress: boolean;
+    readonly syncOriginals: boolean;
+    readonly pollIntervalMs: number;
+    readonly wkbMcpUrl: string;
+  };
+  readonly connected: boolean;
+  readonly deviceRole: "desktop" | "mobile" | null;
+  readonly lastSyncAt: string | null;
+  readonly lastError: string | null;
+  readonly lastIntelPushed: number;
+  readonly lastIntelPulled: number;
+  readonly lastLibraryPulled: number;
+  readonly lastLibraryChangeAt: string | null;
+  readonly lastNotesPulled: number;
+  readonly lastBilingualPushed: number;
+}
+
+export interface VpsSyncDevice {
+  readonly id: string;
+  readonly name: string;
+  readonly code: string;
+  readonly status: "pending" | "active" | "denied" | "revoked";
+  readonly role: "desktop" | "mobile";
+  readonly lastSeenAt: string | null;
+}
+
+export interface ModelSettings {
+  providers: ProviderInfo[];
+  defaultProvider: string;
+  defaultModel: string;
+  failoverOrder: string[];
+  api: Record<string, { hasKey: boolean; defaultModel: string; baseUrl: string }>;
+}
+
+export interface JobStatus {
+  dailyTime: string;
+  translateFiles: boolean;
+  lastRun: string | null;
+  lastError: string | null;
+  intel: {
+    paused: boolean;
+    running: boolean;
+    remaining: number;
+    completed: number;
+    failed: number;
+    lastError: string | null;
+  };
+  reading: {
+    paused: boolean;
+    running: boolean;
+    queued: number;
+    completed: number;
+    failed: number;
+    lastError: string | null;
+    activeTitle: string | null;
+  };
+}
+
+const API_BASE = "";
+
+export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      "content-type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  if (!res.ok) {
+    throw new Error(String(data.error ?? data.message ?? `HTTP ${res.status}`));
+  }
+  return data as T;
+}
+
+export const wagentApi = {
+  getProviders: () => requestJson<{ providers: ProviderInfo[] }>("/api/providers"),
+  getStdioCommand: () => requestJson<{ command: string; script: string }>("/api/mcp/stdio-command"),
+  getHandoffTargets: () => requestJson<{ targets: CodingHarnessInfo[] }>("/api/handoff/targets"),
+  sendHandoff: (
+    body: {
+      target: CodingHarnessInfo["id"];
+      title: string;
+      prompt: string;
+      entryId?: string;
+      dryRun?: boolean;
+      workdir?: string;
+    },
+    signal?: AbortSignal,
+  ) =>
+    requestJson<{ ok: boolean; fullPrompt: string; message: string; dispatched: boolean }>(
+      "/api/handoff/send",
+      { method: "POST", body: JSON.stringify(body), signal },
+    ),
+
+  async getIntelBootstrap(category = "all"): Promise<IntelBootstrap> {
+    const get = (offset: number) =>
+      requestJson<IntelBootstrap>(
+        `/api/intel/bootstrap?category=${encodeURIComponent(category)}&offset=${offset}`,
+      );
+    const first = await get(0);
+    const items = new Map(first.items.map((item) => [item.id, item]));
+    let page = first;
+    let offset = page.items.length;
+    while (page.more && page.items.length) {
+      page = await get(offset);
+      offset += page.items.length;
+      for (const item of page.items) items.set(item.id, item);
+    }
+    return { ...first, items: [...items.values()] };
+  },
+  updateIntelItem: (
+    id: string,
+    patch: { dismissed?: boolean; markOpened?: boolean; markUnread?: boolean },
+  ) =>
+    requestJson<{ item: IntelItem }>(`/api/intel/items/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  ignoreProposal: (messageId: string) =>
+    requestJson("/api/intel/profile/ignore", { method: "POST", body: JSON.stringify({ messageId }) }),
+  rollbackProfile: (targetRevision: number) =>
+    requestJson("/api/intel/profile/rollback", {
+      method: "POST",
+      body: JSON.stringify({ targetRevision }),
+    }),
+  jobs: (
+    input?: Partial<{
+      paused: boolean;
+      dailyTime: string;
+      retry: boolean;
+      backfill: boolean;
+      translateFiles: boolean;
+    }>,
+  ) =>
+    requestJson<JobStatus>(
+      "/api/jobs",
+      input ? { method: "PATCH", body: JSON.stringify(input) } : undefined,
+    ),
+  models: (input?: Record<string, unknown>) =>
+    requestJson<ModelSettings>(
+      "/api/preferences/models",
+      input ? { method: "PUT", body: JSON.stringify(input) } : undefined,
+    ),
+  refreshIntel: (category?: string, provider?: string) =>
+    requestJson<{ ok: boolean; keptCount: number; warnings: string[]; modelUsed: string }>(
+      "/api/intel/refresh",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...(category && category !== "all" ? { category } : {}),
+          ...(provider ? { provider } : {}),
+        }),
+      },
+    ),
+  sendDirector: (message: string, autoApply = false, provider?: string) =>
+    requestJson<{
+      assistantMessage: IntelDirectorMessage;
+      appliedRevision: number | null;
+    }>("/api/intel/director", {
+      method: "POST",
+      body: JSON.stringify({ message, autoApply, provider }),
+    }),
+  applyProfilePatch: (baseRevision: number, patch: unknown, messageId?: string) =>
+    requestJson("/api/intel/profile/apply", {
+      method: "POST",
+      body: JSON.stringify({ baseRevision, patch, messageId }),
+    }),
+  upsertPortal: (portal: {
+    id?: string;
+    enabled?: boolean;
+    maxItems?: number;
+    name: string;
+    category: "x" | "paper" | "hf" | "blog" | "custom";
+    adapter:
+      | "rss"
+      | "arxiv"
+      | "hf_daily_papers"
+      | "hf_trending"
+      | "github_releases"
+      | "x_watchlist"
+      | "web_index";
+    target: string;
+  }) => requestJson("/api/intel/portals", { method: "POST", body: JSON.stringify(portal) }),
+  togglePortal: (id: string, enabled: boolean) =>
+    requestJson(`/api/intel/portals/${encodeURIComponent(id)}/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  deletePortal: (id: string) =>
+    requestJson(`/api/intel/portals/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  openIntelInDeepRead: (id: string) =>
+    requestJson<{ entry: { id: string } }>(`/api/intel/items/${encodeURIComponent(id)}/open`, {
+      method: "POST",
+      body: "{}",
+    }),
+  dismissIntelItem: (id: string) =>
+    requestJson(`/api/intel/items/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ dismissed: true }),
+    }),
+
+  listLibrary: (query?: string, offset = 0) =>
+    requestJson<{ items: LibrarySummary[]; total: number }>(
+      query?.trim()
+        ? `/api/library/entries?query=${encodeURIComponent(query.trim())}&limit=60&offset=${offset}`
+        : `/api/library/entries?limit=60&offset=${offset}`,
+    ),
+  sendPositionToPhone: (id: string, confirmation: string) =>
+    requestJson<{ ok: boolean }>(`/api/library/entries/${encodeURIComponent(id)}/send-position`, {
+      method: "POST",
+      body: JSON.stringify({ confirmation }),
+    }),
+  getDocumentView: (id: string, fromSync = false) =>
+    requestJson<DocumentView>(
+      `/api/library/entries/${encodeURIComponent(id)}/view${fromSync ? "?resume=sync" : ""}`,
+    ),
+  pretranslateEntry: (id: string, provider?: string) =>
+    requestJson<{ translatedCount: number; totalParagraphs: number }>(
+      `/api/library/entries/${encodeURIComponent(id)}/pretranslate`,
+      { method: "POST", body: JSON.stringify(provider ? { provider } : {}) },
+    ),
+  analyzeDeepRead: (id: string, provider?: string) =>
+    requestJson<{
+      entryId: string;
+      analyzedParagraphs: number;
+      hasSkim: boolean;
+      quizCount: number;
+      modelUsed: string;
+    }>(`/api/library/entries/${encodeURIComponent(id)}/deepread`, {
+      method: "POST",
+      body: JSON.stringify(provider ? { provider } : {}),
+    }),
+  saveReadingPosition: (id: string, physicalPage: number, locationJson?: string) =>
+    requestJson<{ physicalPage: number }>(`/api/library/entries/${encodeURIComponent(id)}/position`, {
+      method: "POST",
+      body: JSON.stringify({ physicalPage, locationJson }),
+    }),
+  deleteEntry: (id: string, expectedRevision?: number) =>
+    requestJson(
+      `/api/library/entries/${encodeURIComponent(id)}${expectedRevision ? "?revision=" + expectedRevision : ""}`,
+      { method: "DELETE" },
+    ),
+  updateEntry: (
+    id: string,
+    patch: { title: string; tags: string[]; note?: string; expectedRevision?: number },
+  ) =>
+    requestJson<{ entry: LibrarySummary }>(`/api/library/entries/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  uploadEpubFile: (file: File) =>
+    requestJson<{ entry: { id: string; title: string } }>(
+      `/api/library/upload-epub?filename=${encodeURIComponent(file.name)}`,
+      { method: "POST", headers: { "content-type": "application/epub+zip" }, body: file },
+    ),
+  uploadPdfFile: async (file: File): Promise<{ entry: { id: string; title: string } }> => {
+    const res = await fetch(`/api/library/upload-pdf?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      headers: { "content-type": "application/pdf" },
+      body: file,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error ?? `Upload failed (${res.status})`);
+    return data;
+  },
+  saveParagraphEdit: (
+    entryId: string,
+    payload: {
+      physicalPage: number;
+      anchor: string;
+      quote: string;
+      translation?: string;
+      note?: string;
+      highlighted?: boolean;
+      highlightColor?: string;
+      marked?: boolean;
+    },
+  ) =>
+    requestJson(`/api/library/entries/${encodeURIComponent(entryId)}/paragraph`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  saveUrl: (url: string, title?: string) =>
+    requestJson<{ entry: { id: string }; deduplicated: boolean }>("/api/library/save-url", {
+      method: "POST",
+      body: JSON.stringify({ url, ...(title ? { title } : {}) }),
+    }),
+  importMarkdown: (title: string, body: string) =>
+    requestJson<{ entry: { id: string } }>("/api/library/import-markdown", {
+      method: "POST",
+      body: JSON.stringify({ title, body }),
+    }),
+  saveGlossary: (terms: readonly GlossaryTerm[]) =>
+    requestJson<{ terms: GlossaryTerm[] }>("/api/reading/glossary", {
+      method: "PUT",
+      body: JSON.stringify({ terms }),
+    }),
+
+  getVpsStatus: () => requestJson<VpsSyncStatus>("/api/vps/status"),
+  updateVpsConfig: (cfg: Record<string, unknown>) =>
+    requestJson<VpsSyncStatus>("/api/vps/config", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  requestComputer: (vpsUrl:string,workerId:string)=>requestJson<NonNullable<VpsSyncStatus["pairing"]>>("/api/vps/pair-computer",{
+    method:"POST",body:JSON.stringify({vpsUrl,workerId}),
+  }),
+  finishComputer: (session:string)=>requestJson<VpsSyncStatus>("/api/vps/pair-computer",{
+    method:"POST",body:JSON.stringify({session}),
+  }),
+  testVps: (body: { vpsUrl?: string; deviceToken?: string }) =>
+    requestJson<{ ok: boolean; message: string }>("/api/vps/test", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  syncVpsNow: () =>
+    requestJson<{
+      ok: boolean;
+      intelPushed: number;
+      intelPulled: number;
+      notesPushed: number;
+      originalsPushed: number;
+      bilingualPulled: number;
+      bilingualPushed: number;
+      libraryPulled: number;
+      notesPulled: number;
+      positionsPulled: number;
+      positionsPushed:number;
+      warnings: string[];
+    }>("/api/vps/sync-now", { method: "POST", body: "{}" }),
+  listVpsDevices: () => requestJson<{ devices: VpsSyncDevice[] }>("/api/vps/devices"),
+  manageVpsDevice: (deviceId: string, action: "approve" | "deny" | "revoke", role?: "desktop" | "mobile") =>
+    requestJson<{ device: VpsSyncDevice }>(`/api/vps/devices/${encodeURIComponent(deviceId)}/manage`, {
+      method: "POST",
+      body: JSON.stringify({ action, ...(role ? { role } : {}) }),
+    }),
+
+  async streamPaperAsk(
+    entryId: string,
+    payload: {
+      question: string;
+      selectedQuote?: string;
+      chapterPage?: number;
+      history?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
+      provider?: string;
+    },
+    onDelta: (delta: string) => void,
+    signal?: AbortSignal,
+  ): Promise<{ provider?: string; model?: string; text: string; sources?: readonly AnswerSource[] }> {
+    const res = await fetch(`/api/library/entries/${encodeURIComponent(entryId)}/ask-stream`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`Ask stream failed (HTTP ${res.status})`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let eventName = "message";
+    let fullText = "";
+    let completed = false;
+    let meta: { provider?: string; model?: string; sources?: readonly AnswerSource[] } = {};
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/u);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          const data = JSON.parse(line.slice(5).trim()) as Record<string, unknown>;
+          if (eventName === "delta" && typeof data.delta === "string") {
+            fullText += data.delta;
+            onDelta(data.delta);
+          } else if (eventName === "done") {
+            completed = true;
+            if (typeof data.text === "string") fullText = data.text;
+            meta = {
+              sources: Array.isArray(data.sources) ? (data.sources as AnswerSource[]) : [],
+              provider: typeof data.provider === "string" ? data.provider : undefined,
+              model: typeof data.model === "string" ? data.model : undefined,
+            };
+          } else if (eventName === "error") {
+            throw new Error(String(data.message ?? "Streaming failed"));
+          }
+        }
+      }
+    }
+    if (!completed) throw new Error("回答连接中断，请重试。");
+    return { ...meta, text: fullText };
+  },
+};

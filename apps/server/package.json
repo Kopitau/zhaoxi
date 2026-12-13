@@ -1,0 +1,23 @@
+{
+  "name": "@wagent/server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "wagent-server": "./src/main.ts",
+    "wagent-mcp": "./src/mcp/stdio.ts"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "mcp:stdio": "tsx src/mcp/stdio.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@wagent/model-router": "workspace:*",
+    "@wagent/research-library": "workspace:*",
+    "undici": "^7.30.5",
+    "zod": "^3.24.2"
+  }
+}

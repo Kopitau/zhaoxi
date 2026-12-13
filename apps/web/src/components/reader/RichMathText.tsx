@@ -1,0 +1,305 @@
+import katex from "katex";
+import "katex/dist/katex.min.css";
+import { createPortal } from "react-dom";
+import { memo, useEffect, useMemo, useState } from "react";
+
+import type { DocumentFigure, DocumentReference, ParagraphRole } from "../../api.ts";
+
+export interface RoleVisualStyle {
+  readonly labelZh: string;
+  readonly accent: string;
+  readonly badgeBg: string;
+  readonly badgeText: string;
+}
+
+/** Semantic colors shared by the margin and paragraph controls. */
+export const DEEPREAD_ROLE_STYLES: Readonly<Record<ParagraphRole, RoleVisualStyle>> = {
+  background: {
+    labelZh: "背景",
+    accent: "#64748b",
+    badgeBg: "rgba(100, 116, 139, 0.22)",
+    badgeText: "#cbd5e1",
+  },
+  gap: {
+    labelZh: "空白",
+    accent: "#ea580c",
+    badgeBg: "rgba(234, 88, 12, 0.22)",
+    badgeText: "#fdba74",
+  },
+  prior: {
+    labelZh: "已有工作",
+    accent: "#ca8a04",
+    badgeBg: "rgba(202, 138, 4, 0.22)",
+    badgeText: "#fde047",
+  },
+  contribution: {
+    labelZh: "贡献",
+    accent: "#9333ea",
+    badgeBg: "rgba(147, 51, 234, 0.24)",
+    badgeText: "#d8b4fe",
+  },
+  method: {
+    labelZh: "方法",
+    accent: "#2563eb",
+    badgeBg: "rgba(37, 99, 235, 0.24)",
+    badgeText: "#93c5fd",
+  },
+  result: {
+    labelZh: "结果",
+    accent: "#059669",
+    badgeBg: "rgba(5, 150, 105, 0.24)",
+    badgeText: "#6ee7b7",
+  },
+  limitation: {
+    labelZh: "局限",
+    accent: "#e11d48",
+    badgeBg: "rgba(225, 29, 72, 0.24)",
+    badgeText: "#fda4af",
+  },
+};
+
+export interface HighlightColorSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly bg: string;
+  readonly border: string;
+  readonly dot: string;
+}
+
+export const HIGHLIGHT_PALETTE: readonly HighlightColorSpec[] = [
+  { id: "yellow", label: "黄", bg: "rgba(250, 204, 21, 0.14)", border: "#facc15", dot: "#facc15" },
+  { id: "blue", label: "蓝", bg: "rgba(59, 130, 246, 0.16)", border: "#60a5fa", dot: "#60a5fa" },
+  { id: "green", label: "绿", bg: "rgba(34, 197, 94, 0.15)", border: "#4ade80", dot: "#4ade80" },
+  { id: "pink", label: "红", bg: "rgba(244, 63, 94, 0.15)", border: "#fb7185", dot: "#fb7185" },
+  { id: "purple", label: "紫", bg: "rgba(168, 85, 247, 0.16)", border: "#c084fc", dot: "#c084fc" },
+];
+
+export function getHighlightSpec(color?: string): HighlightColorSpec {
+  return HIGHLIGHT_PALETTE.find((c) => c.id === color) ?? HIGHLIGHT_PALETTE[0]!;
+}
+
+/** Torto `3` key: clean sentence splitter for English & Chinese academic prose */
+export function splitIntoSentences(text: string): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  const raw = clean.split(/(?<=[.!?。！？])\s+(?=[A-Z\u4e00-\u9fff"“(\[])|(?<=[。！？])(?=[^\s”’）)】])/u);
+  const merged: string[] = [];
+  for (const part of raw) {
+    const s = part.trim();
+    if (!s) continue;
+    if (
+      merged.length > 0 &&
+      /\b(?:et al\.|e\.g\.|i\.e\.|Fig\.|Tab\.|Eq\.|vs\.)$/iu.test(merged[merged.length - 1]!)
+    ) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]!} ${s}`;
+    } else {
+      merged.push(s);
+    }
+  }
+  return merged.length > 0 ? merged : [clean];
+}
+
+export const MathExpression = memo(function MathExpression({
+  expression,
+  block,
+  preview,
+}: {
+  expression: string;
+  block?: boolean;
+  preview?: (expression: string) => void;
+}) {
+  const html = useMemo(() => {
+    try {
+      return katex.renderToString(expression.trim(), {
+        displayMode: block,
+        throwOnError: false,
+        strict: false,
+        maxSize: 20,
+      });
+    } catch {
+      return null;
+    }
+  }, [expression, block]);
+
+  if (!html) return <code>{expression}</code>;
+  return (
+    <span
+      role={preview ? "button" : undefined}
+      tabIndex={preview ? 0 : undefined}
+      className={block ? "dr-math-block" : "dr-math-inline"}
+      title={preview ? "放大查看公式" : undefined}
+      onClick={(event) => {
+        event.stopPropagation();
+        preview?.(expression);
+      }}
+      onKeyDown={(event) => {
+        if (preview && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          event.stopPropagation();
+          preview(expression);
+        }
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+});
+
+function Citation({
+  text,
+  page,
+  description,
+  jump,
+}: {
+  text: string;
+  page: number;
+  description: string;
+  jump: (page: number) => void;
+}) {
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  useEffect(() => {
+    if (!rect) return;
+    const close = () => setRect(null);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [rect]);
+  return (
+    <>
+      <button
+        type="button"
+        className="dr-verify-chip"
+        aria-label={`${text}，跳到第 ${page} 页`}
+        onMouseEnter={(event) => setRect(event.currentTarget.getBoundingClientRect())}
+        onMouseLeave={() => setRect(null)}
+        onFocus={(event) => setRect(event.currentTarget.getBoundingClientRect())}
+        onBlur={() => setRect(null)}
+        onClick={(event) => {
+          event.stopPropagation();
+          setRect(null);
+          jump(page);
+        }}
+      >
+        {text}
+      </button>
+      {rect &&
+        createPortal(
+          <span
+            role="tooltip"
+            className="dr-citation-preview"
+            style={{
+              left: Math.max(10, Math.min(rect.left, window.innerWidth - 330)),
+              ...(rect.top > window.innerHeight / 2
+                ? { bottom: window.innerHeight - rect.top + 6 }
+                : { top: rect.bottom + 6 }),
+            }}
+          >
+            <strong>第 {page} 页</strong>
+            {description}
+          </span>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+const richTokens =
+  /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]{1,600}?\$|\\\([^\n]{1,600}?\\\)|`[^`\n]+?`|\*\*[^*\n]+?\*\*|\[\d{1,4}(?:\s*[,，–-]\s*\d{1,4})*\]|(?:\b(?:Fig(?:ure)?\.?|Table|Tab\.?)|图|表)\s*\d+[a-z]?|[（([]?p\.\s*\d{1,5}[\])）]?|第\s*\d{1,5}\s*页)/giu;
+
+export const RichMathText = memo(function RichMathText({
+  text,
+  references = [],
+  figures = [],
+  onJumpToPage,
+  onPreviewFormula,
+}: {
+  readonly text: string;
+  readonly references?: readonly DocumentReference[];
+  readonly figures?: readonly DocumentFigure[];
+  readonly onJumpToPage?: (page: number, anchor?: string) => void;
+  readonly onPreviewFormula?: (latex: string) => void;
+}) {
+  const parts = useMemo(
+    () =>
+      text
+        .replace(/\s*(?:\(opens in a new window\)|（在新窗口中打开）)/giu, "")
+        .replace(/\[\s+(\d+(?:\s*,\s*\d+)*)\s+\]/gu, "[$1]")
+        .replace(/(?<=[\u4e00-\u9fff\]）])\s*\n\s*(?=[。，、！？])/gu, "")
+        .split(richTokens),
+    [text],
+  );
+  return (
+    <>
+      {parts.map((token, index) => {
+        if (index % 2 === 0) return token;
+        if (token.startsWith("$") || token.startsWith("\\")) {
+          const block = token.startsWith("$$") || token.startsWith("\\[");
+          const trim = block || token.startsWith("\\") ? 2 : 1;
+          return (
+            <MathExpression
+              key={index}
+              expression={token.slice(trim, -trim)}
+              block={block}
+              preview={onPreviewFormula}
+            />
+          );
+        }
+        if (token.startsWith("`"))
+          return (
+            <code key={index} className="dr-inline-code">
+              {token.slice(1, -1)}
+            </code>
+          );
+        if (token.startsWith("**")) return <strong key={index}>{token.slice(2, -2)}</strong>;
+        if (!onJumpToPage) return token;
+        if (/p\.|^第/iu.test(token)) {
+          const page = Number(token.match(/\d+/u)?.[0]);
+          return (
+            <Citation key={index} text={token} page={page} description="定位到原文" jump={onJumpToPage} />
+          );
+        }
+        if (token.startsWith("[")) {
+          return (
+            <span key={index}>
+              {token.split(/(\d+)/gu).map((part, n) => {
+                if (n % 2 === 0) return part;
+                const ref = references.find((item) => item.index === Number(part));
+                return ref ? (
+                  <Citation
+                    key={n}
+                    text={part}
+                    page={ref.physicalPage}
+                    description={
+                      ref.title
+                        ? [ref.title, ref.authors, ref.year].filter(Boolean).join(" · ")
+                        : ref.rawText
+                    }
+                    jump={(page) => onJumpToPage(page, ref.rawText)}
+                  />
+                ) : (
+                  part
+                );
+              })}
+            </span>
+          );
+        }
+        const kind = /^(?:Tab|表)/iu.test(token) ? "table" : "figure";
+        const number = token.match(/\d+[a-z]?/iu)?.[0]?.toLowerCase();
+        const figure = figures.find((item) => item.kind === kind && item.number.toLowerCase() === number);
+        return figure ? (
+          <Citation
+            key={index}
+            text={token}
+            page={figure.physicalPage}
+            description={figure.caption || figure.label}
+            jump={(page) => onJumpToPage(page, figure.paragraphKey)}
+          />
+        ) : (
+          token
+        );
+      })}
+    </>
+  );
+});

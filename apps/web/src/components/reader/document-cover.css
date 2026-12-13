@@ -1,0 +1,150 @@
+.document-cover {
+  display: inline-block;
+  position: relative;
+  width: 49px;
+  height: 64px;
+  flex: none;
+  overflow: hidden;
+  container-type: inline-size;
+  vertical-align: middle;
+  border-radius: 1px 3px 3px 1px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px #342d221c,
+    0 2px 3px #342d2214,
+    1px 4px 7px #342d220c;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.document-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top center;
+}
+
+.document-cover .cover-letterpress {
+  --binding: #ece6d6;
+  --print: #493d30;
+  box-sizing: border-box;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  padding: 14cqi 10cqi 10cqi 15cqi;
+  overflow: hidden;
+  text-align: start;
+  color: var(--print);
+  background:
+    linear-gradient(90deg, #342d2221 0%, #342d220d 4%, #fff6 6%, #342d2226 8%, transparent 10%),
+    linear-gradient(110deg, #fff3, transparent 55%, #342d2209), var(--binding);
+}
+
+.document-cover[data-kind="epub"] .cover-letterpress {
+  --binding: #3e5047;
+  --print: #f8f2dd;
+}
+.document-cover[data-kind="note"] .cover-letterpress,
+.document-cover[data-kind="file"] .cover-letterpress {
+  --binding: #e2e7e4;
+  --print: #354741;
+}
+.document-cover[data-kind="pdf"] .cover-letterpress {
+  --binding: #ede7e1;
+  --print: #583934;
+}
+.document-cover .cover-book-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  font:
+    650 13.5cqi/1.26 "Baskerville",
+    "Songti SC",
+    "STSong",
+    Georgia,
+    serif;
+  letter-spacing: 0.008em;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.document-cover .cover-book-title:lang(en) {
+  font-size: 11.7cqi;
+  line-height: 1.32;
+  hyphens: auto;
+}
+.document-cover .cover-imprint {
+  display: block;
+  border-top: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+  padding-top: 4cqi;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 550 9.5cqi/1.2 var(--font-sans, sans-serif);
+}
+
+.document-cover[data-kind="epub"] img {
+  object-fit: cover;
+  object-position: center;
+}
+
+.document-cover[data-cloth="1"] .cover-letterpress {
+  --binding: #6c3931;
+}
+.document-cover[data-cloth="2"] .cover-letterpress {
+  --binding: #254657;
+}
+.document-cover[data-cloth="3"] .cover-letterpress {
+  --binding: #d6c295;
+  --print: #48361d;
+}
+.document-cover[data-cloth="4"] .cover-letterpress {
+  --binding: #c6d5d1;
+  --print: #243f3f;
+}
+.document-cover[data-cloth="5"] .cover-letterpress {
+  --binding: #584956;
+}
+.document-cover[data-cloth="6"] .cover-letterpress {
+  --binding: #324849;
+}
+.document-cover[data-cloth="7"] .cover-letterpress {
+  --binding: #dfb3a0;
+  --print: #4a2b27;
+}
+.document-cover[data-cloth="8"] .cover-letterpress {
+  --binding: #8a622f;
+}
+.document-cover[data-cloth] .cover-letterpress {
+  display: flex;
+  align-items: center;
+  text-align: center;
+  justify-content: flex-start;
+  padding: 19cqi 10cqi 10cqi 16cqi;
+}
+.document-cover[data-cloth] .cover-letterpress:after {
+  content: "";
+  position: absolute;
+  inset: 8cqi 6cqi 8cqi 12cqi;
+  border: 1px solid color-mix(in srgb, currentColor 37%, transparent);
+  opacity: 0.72;
+}
+.document-cover[data-cloth] .cover-book-title {
+  font-size: 14cqi;
+  line-height: 1.33;
+  font-weight: 700;
+}
+.document-cover[data-cloth] .cover-imprint {
+  margin-top: auto;
+  padding: 0 0 2cqi;
+  border: 0;
+  font:
+    700 12cqi/1.25 Baskerville,
+    Georgia,
+    serif;
+}

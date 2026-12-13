@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "build/service/": null,
+      "build/service-win-x64/": "service/"
+    }
+  }
+}

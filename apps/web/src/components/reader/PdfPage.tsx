@@ -1,0 +1,176 @@
+import * as pdfjs from "pdfjs-dist";
+import { memo, useEffect, useRef, useState } from "react";
+
+import type { DocumentParagraph } from "../../api.ts";
+import { mapPdfText } from "./pdfText.ts";
+import { getHighlightSpec } from "./RichMathText.tsx";
+
+interface PageProps {
+  document: pdfjs.PDFDocumentProxy;
+  number: number;
+  width: number;
+  defaultRatio: number;
+  paragraphs: readonly DocumentParagraph[];
+  active: string | null;
+  hover: string | null;
+  onReady: (page: number) => void;
+}
+
+export const PdfPage = memo(function PdfPage({
+  document: pdf,
+  number,
+  width,
+  defaultRatio,
+  paragraphs,
+  active,
+  hover,
+  onReady,
+}: PageProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const layer = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [ratio, setRatio] = useState(defaultRatio);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [mapping, setMapping] = useState<Map<string, HTMLElement[]> | null>(null);
+  const currentParagraphs = useRef(paragraphs);
+  currentParagraphs.current = paragraphs;
+
+  // Keep space for the whole document, but only hold nearby canvases and selectable text in memory.
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting), {
+      root: host.current?.closest(".dr-pdf-scroll"),
+      rootMargin: "680px 0px",
+    });
+    observer.observe(host.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!visible || !canvas.current || !layer.current) return;
+    const surface = canvas.current;
+    const textContainer = layer.current;
+    let cancelled = false;
+    let task: pdfjs.RenderTask | undefined;
+    let textLayer: pdfjs.TextLayer | undefined;
+    setError("");
+    setMapping(null);
+
+    const render = async () => {
+      const page = await pdf.getPage(number);
+      if (cancelled) return;
+      const viewport = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width });
+      setRatio(viewport.height / viewport.width);
+      const dpr = Math.min(
+        window.devicePixelRatio || 1,
+        2,
+        Math.sqrt(12_000_000 / (viewport.width * viewport.height)),
+      );
+      surface.width = Math.floor(viewport.width * dpr);
+      surface.height = Math.floor(viewport.height * dpr);
+      task = page.render({ canvas: surface, viewport, transform: [dpr, 0, 0, dpr, 0, 0] });
+      await task.promise;
+      if (cancelled) return;
+      textContainer.style.setProperty("--total-scale-factor", String(viewport.scale * viewport.userUnit));
+      const content = await page.getTextContent();
+      if (cancelled) return;
+      textLayer = new pdfjs.TextLayer({
+        container: textContainer,
+        textContentSource: content,
+        viewport,
+      });
+      try {
+        await textLayer.render();
+      } catch {
+        // Scans and malformed text layers can still be read as rendered PDF pages.
+        return;
+      }
+      if (cancelled) return;
+      // WKWebView can shape the fallback font differently in canvas and DOM.
+      // Compare against the actual horizontal PDF run and batch all writes so
+      // the selection and highlights end where the printed text ends.
+      if (page.rotate === 0 && content.items.length === textLayer.textDivs.length) {
+        const corrections: Array<[HTMLElement, number]> = [];
+        for (const [i, span] of textLayer.textDivs.entries()) {
+          const run = content.items[i]!;
+          if (
+            !("str" in run) ||
+            !run.str ||
+            run.str.length < 2 ||
+            !run.width ||
+            span.style.getPropertyValue("--rotate") ||
+            run.dir === "ttb"
+          )
+            continue;
+          const target = run.width * viewport.scale * viewport.userUnit;
+          const rendered = span.getBoundingClientRect().width;
+          if (!rendered || Math.abs(rendered - target) < 1 || Math.abs(target / rendered - 1) < 0.005)
+            continue;
+          const scale = (Number(span.style.getPropertyValue("--scale-x") || 1) * target) / rendered;
+          if (Number.isFinite(scale) && scale > 0) corrections.push([span, scale]);
+        }
+        for (const [span, scale] of corrections) span.style.setProperty("--scale-x", String(scale));
+      }
+      setMapping(mapPdfText(textLayer.textDivs, currentParagraphs.current));
+      onReady(number);
+    };
+
+    void render().catch((cause: unknown) => {
+      if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
+    });
+
+    return () => {
+      cancelled = true;
+      task?.cancel();
+      textLayer?.cancel();
+      textContainer.replaceChildren();
+      surface.width = 0;
+      surface.height = 0;
+      setMapping(null);
+    };
+  }, [pdf, visible, width, number, attempt, onReady]);
+
+  useEffect(() => {
+    if (!mapping) return;
+    for (const paragraph of paragraphs) {
+      const highlight = paragraph.highlighted ? getHighlightSpec(paragraph.highlightColor).bg : "";
+      for (const span of mapping.get(paragraph.anchor) ?? []) {
+        span.style.setProperty("--dr-highlight", highlight);
+        span.classList.toggle("dr-text-active", active === paragraph.anchor);
+        span.classList.toggle("dr-text-hover", hover === paragraph.anchor);
+      }
+    }
+  }, [active, hover, mapping, paragraphs]);
+
+  return (
+    <div
+      className="dr-pdf-sheet"
+      role="group"
+      data-pdf-page={number}
+      ref={host}
+      aria-label={`PDF 第 ${number} 页`}
+      style={{ width, height: Math.round(width * ratio) }}
+    >
+      {visible && (
+        <>
+          <canvas ref={canvas} aria-hidden="true" className="dr-pdf-canvas" />
+          <div ref={layer} className="dr-pdf-text" />
+          {error && (
+            <div className="dr-page-error" role="alert">
+              第 {number} 页渲染失败
+              <button
+                type="button"
+                className="btn"
+                title={error}
+                onClick={() => setAttempt((current) => current + 1)}
+              >
+                重试
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+});

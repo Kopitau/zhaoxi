@@ -1,0 +1,347 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::{
+    env,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{mpsc, Mutex},
+    time::Duration,
+};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    webview::NewWindowResponse,
+    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+
+struct Service(Mutex<Option<Child>>);
+
+fn runtime_command(path: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // A GUI application has no console to inherit. Hide only the child console.
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn service_paths(root: &Path, home: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![
+        home.join(".local/bin"),
+        home.join(".local/share/vite-plus/bin"),
+    ];
+    #[cfg(windows)]
+    {
+        paths.insert(0, root.join("runtime"));
+        if let Some(roaming) = env::var_os("APPDATA") {
+            paths.push(PathBuf::from(roaming).join("npm"));
+        }
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            paths.push(PathBuf::from(&local).join("Microsoft/WinGet/Links"));
+            paths.push(PathBuf::from(local).join("Programs/nodejs"));
+        }
+        if let Some(program) = env::var_os("ProgramFiles") {
+            paths.push(PathBuf::from(program).join("nodejs"));
+        }
+        paths.push(home.join("scoop/shims"));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        paths.push(PathBuf::from("/opt/homebrew/bin"));
+        paths.push(PathBuf::from("/usr/local/bin"));
+    }
+    paths.extend(
+        env::split_paths(&env::var_os("PATH").unwrap_or_default()).filter(|p| p.is_absolute()),
+    );
+    paths
+}
+
+#[cfg(windows)]
+fn window_size(app: &AppHandle) -> (f64, f64) {
+    let Some(monitor) = app.primary_monitor().ok().flatten() else {
+        return (1110., 690.);
+    };
+    let available = monitor
+        .work_area()
+        .size
+        .to_logical::<f64>(monitor.scale_factor());
+    (
+        (available.width - 36.).clamp(680., 1370.),
+        (available.height - 84.).clamp(430., 896.),
+    )
+}
+
+impl Service {
+    fn stop(&self) {
+        if let Some(mut child) = self.0.lock().unwrap().take() {
+            drop(child.stdin.take());
+            for _ in 0..30 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn launch(&self, app: &AppHandle) -> Result<Url, Box<dyn std::error::Error>> {
+        self.stop();
+        let root = app.path().resource_dir()?.join("service");
+        let home = app.path().home_dir()?;
+        let paths = service_paths(&root, &home);
+        let search_path = env::join_paths(&paths)?;
+        // The portable edition uses its verified sibling runtime, never a Node
+        // executable from the working directory of a research project.
+        #[cfg(windows)]
+        let candidates = vec![root.join("runtime/node.exe")];
+        #[cfg(not(windows))]
+        let candidates = [
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ]
+        .iter()
+        .chain(paths.iter())
+        .map(|p| p.join("node"))
+        .collect::<Vec<_>>();
+        let node = candidates
+            .into_iter()
+            .find(|candidate| {
+                if !candidate.is_file() {
+                    return false;
+                }
+                let check = "require('node:sqlite'); if(!process.getBuiltinModule)process.exit(1)";
+                runtime_command(candidate)
+                    .args(["-e", check])
+                    .env("PATH", &search_path)
+                    .stderr(Stdio::null())
+                    .stdout(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
+            .ok_or("No supported Node.js runtime")?;
+        let mut child = runtime_command(&node)
+            .arg(root.join("server.mjs"))
+            .current_dir(&home)
+            .env("PATH", search_path)
+            .env("WAGENT_HOST", "127.0.0.1")
+            .env("WAGENT_WEB_DIST", root.join("web"))
+            .env("WAGENT_DESKTOP", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let stdout = child.stdout.take().ok_or("Server did not create stdout")?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(ready) = line.strip_prefix("[wagent-server] listening on ") {
+                    let _ = tx.send(ready.to_string());
+                }
+            }
+        });
+        *self.0.lock().unwrap() = Some(child);
+        let url = Url::parse(&rx.recv_timeout(Duration::from_secs(30))?)?;
+        if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") {
+            return Err("Invalid local service address".into());
+        }
+        Ok(url)
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn reveal(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn external(url: &Url) {
+    if matches!(url.scheme(), "http" | "https") {
+        let _ = open::that_detached(url.as_str());
+    }
+}
+
+#[cfg(windows)]
+fn check_webview() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_YESNO,
+    };
+    if tauri::webview_version().is_ok_and(|version| !version.trim().is_empty()) {
+        return true;
+    }
+    // Run before creating the service. Machines without WebView2 cannot render
+    // the HTML fallback and must not be left with an invisible background task.
+    let title: Vec<u16> = "Wagent · 需要 WebView2\0".encode_utf16().collect();
+    let message: Vec<u16> = concat!(
+        "未检测到 Microsoft Edge WebView2 运行时。请安装 Evergreen x64 后，重新打开 Wagent。\n\n",
+        "是否打开微软官方下载页？\0"
+    )
+    .encode_utf16()
+    .collect();
+    // SAFETY: Both strings are NUL-terminated UTF-16 and outlive the synchronous dialog.
+    let answer = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
+        )
+    };
+    if answer == IDYES {
+        let _ = open::that_detached(
+            "https://developer.microsoft.com/microsoft-edge/webview2/#download-section",
+        );
+    }
+    false
+}
+
+fn main() {
+    #[cfg(windows)]
+    if !check_webview() {
+        return;
+    }
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| reveal(app)))
+        .manage(Service(Mutex::new(None)))
+        .setup(|app| {
+            let show = MenuItem::with_id(app, "show", "打开 Wagent", true, None::<&str>)?;
+            let restart =
+                MenuItem::with_id(app, "restart", "重新启动本地服务", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出 Wagent", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &restart, &quit])?;
+            let tray = TrayIconBuilder::new().tooltip("Wagent");
+            #[cfg(target_os = "macos")]
+            let tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/tray.png"
+            ))?);
+            #[cfg(not(target_os = "macos"))]
+            let tray = tray
+                .icon(tauri::image::Image::from_bytes(include_bytes!(
+                    "../icons/icon.png"
+                ))?)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        reveal(tray.app_handle());
+                    }
+                });
+            tray.menu(&menu)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "show" => reveal(app),
+                    "restart" => {
+                        app.state::<Service>().stop();
+                        app.restart()
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            let service = app.state::<Service>();
+            let ready = service
+                .launch(app.handle())
+                .map_err(|err| {
+                    eprintln!("Wagent service failed: {err}");
+                    service.stop();
+                })
+                .ok();
+            let page = ready
+                .clone()
+                .map(WebviewUrl::External)
+                .unwrap_or_else(|| WebviewUrl::App("index.html".into()));
+            // The local page only needs window dragging and double-click zoom.
+            // Never grant shell or filesystem access to the webview.
+            #[cfg(target_os = "macos")]
+            if let Some(url) = &ready {
+                app.add_capability(
+                    tauri::ipc::CapabilityBuilder::new("mac-titlebar")
+                        .window("main")
+                        .remote(format!("{}/*", url.origin().ascii_serialization()))
+                        .permission("core:window:allow-start-dragging")
+                        .permission("core:window:allow-internal-toggle-maximize"),
+                )?;
+            }
+            let builder = WebviewWindowBuilder::new(app, "main", page).title("Wagent");
+            #[cfg(target_os = "macos")]
+            let builder = builder
+                .hidden_title(true)
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .traffic_light_position(tauri::LogicalPosition::new(16.0, 24.0))
+                .initialization_script(
+                    "Object.defineProperty(window, '__WAGENT_MAC__', {value:true})",
+                );
+            #[cfg(windows)]
+            let builder = builder
+                .initialization_script(
+                    "Object.defineProperty(window,'__WAGENT_WINDOWS__',{value:true})",
+                )
+                .decorations(true)
+                .zoom_hotkeys_enabled(true);
+            #[cfg(windows)]
+            let size = window_size(app.handle());
+            #[cfg(not(windows))]
+            let size = (1370., 896.);
+            let window = builder
+                .background_color(tauri::window::Color(254, 253, 249, 255))
+                .inner_size(size.0, size.1)
+                .min_inner_size(680.0, 430.0)
+                .center()
+                .disable_drag_drop_handler()
+                .on_navigation(move |url| {
+                    if ready
+                        .as_ref()
+                        .is_some_and(|base| base.origin() == url.origin())
+                        || (ready.is_none()
+                            && (url.scheme() == "tauri"
+                                || (cfg!(windows)
+                                    && matches!(url.scheme(), "http" | "https")
+                                    && url.host_str() == Some("tauri.localhost")
+                                    && url.port().is_none())))
+                        || url.as_str() == "about:blank"
+                    {
+                        return true;
+                    }
+                    external(url);
+                    false
+                })
+                .on_new_window(|url, _| {
+                    external(&url);
+                    NewWindowResponse::Deny
+                })
+                .build()?;
+            let handle = window.clone();
+            window.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = handle.hide();
+                }
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("Wagent could not start");
+    app.run(|app, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => reveal(app),
+        RunEvent::Exit => app.state::<Service>().stop(),
+        _ => {}
+    });
+}
