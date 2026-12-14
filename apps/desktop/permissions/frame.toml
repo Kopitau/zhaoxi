@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-sync-frame"
+description = "Match the native Windows frame to the reader or application theme."
+commands.allow = ["sync_frame"]

@@ -33,23 +33,23 @@
 }
 html[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #141b1a;
-  --bg-elev: #1b2322;
-  --bg-card: #1e2826;
-  --bg-soft: #283432;
-  --rail: #161e1d;
-  --border: #34413e;
-  --rule: #2a3533;
-  --text: #e5edeb;
-  --text-body: #cedbd7;
-  --text-muted: #a2b4ae;
-  --accent: #8ad7bd;
-  --accent-hover: #a2e2cc;
-  --accent-soft: #22483e;
-  --tint: #203a32;
-  --button-ink: #0c3027;
+  --bg: #17181a;
+  --bg-elev: #1d1e21;
+  --bg-card: #222326;
+  --bg-soft: #2b2c30;
+  --rail: #191a1d;
+  --border: #3b3d42;
+  --rule: #303136;
+  --text: #e9e9eb;
+  --text-body: #d4d5d8;
+  --text-muted: #abadb4;
+  --accent: #abc7ed;
+  --accent-hover: #c7dcf7;
+  --accent-soft: #303d51;
+  --tint: #272f3b;
+  --button-ink: #132337;
   --signal: #ec936e;
-  --active-paper: #2a3530;
+  --active-paper: #2b3039;
   --success: #72ceab;
   --warning: #e8b871;
   --danger: #ffada3;
@@ -659,11 +659,11 @@ input.switch:checked:after {
   border: 1px solid #c3cfca;
 }
 .theme-choice.dark i {
-  background: #1c2926;
+  background: #1d1e21;
   border-color: #32443e;
 }
 .theme-choice.system i {
-  background: linear-gradient(110deg, #fff 48%, #1c2926 48%);
+  background: linear-gradient(110deg, #fff 48%, #1d1e21 48%);
 }
 .shortcut,
 .source-row {

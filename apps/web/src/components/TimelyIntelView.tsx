@@ -187,7 +187,7 @@ interface Props {
   inactive: boolean;
   searchQuery: string;
   preferredProvider?: string;
-  onOpenEntryInDeepRead: (entryId: string) => void;
+  onOpenEntryInDeepRead: (entryId: string, original: boolean) => void;
   onRequestHandoff: (payload: HandoffPayload) => void;
   jobs: JobStatus | null;
   onJobs: (status: JobStatus) => void;
@@ -218,7 +218,7 @@ export function TimelyIntelView({
   const [sidebar, setSidebar] = useState(false);
   const [dialog, setDialog] = useState<"director" | "portals" | "brief" | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [opening, setOpening] = useState("");
+  const [opening, setOpening] = useState<{ id: string; original: boolean } | null>(null);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const generation = useRef(0);
   const list = useRef<HTMLDivElement>(null);
@@ -407,9 +407,9 @@ export function TimelyIntelView({
     setMobileDetail(true);
     if (!item.openedAt && folder !== "dismissed") void change(item, { markOpened: true });
   }
-  async function open(item: IntelItem) {
+  async function open(item: IntelItem, original = false) {
     if (opening || inactive) return;
-    setOpening(item.id);
+    setOpening({ id: item.id, original });
     setMessage(null);
     try {
       const result = await wagentApi.openIntelInDeepRead(item.id);
@@ -429,11 +429,11 @@ export function TimelyIntelView({
             ),
           },
       );
-      onOpenEntryInDeepRead(result.entry.id);
+      onOpenEntryInDeepRead(result.entry.id, original);
     } catch (e) {
       fail(e);
     } finally {
-      setOpening("");
+      setOpening(null);
     }
   }
   async function refresh() {
@@ -918,12 +918,25 @@ export function TimelyIntelView({
                   <div className="story-actions">
                     <button className="read-action" disabled={!!opening} onClick={() => void open(current)}>
                       <BookOpen size={16} strokeWidth={1.6} />
-                      {opening === current.id
+                      {opening?.id === current.id && !opening.original
                         ? "正在打开…"
                         : current.savedEntryId
                           ? "打开精读"
                           : "收进书库并精读"}
                     </button>
+                    {(current.savedEntryId || current.url || current.rawExcerpt?.trim()) && (
+                      <button
+                        className="source-action"
+                        disabled={!!opening}
+                        onClick={() => void open(current, true)}
+                      >
+                        {opening?.id === current.id && opening.original
+                          ? "正在打开…"
+                          : current.url || current.savedEntryId
+                            ? "查看原文"
+                            : "查看摘录"}
+                      </button>
+                    )}
                     {current.url && /^https?:\/\//i.test(current.url) && (
                       <a
                         className="source-action"
@@ -934,7 +947,7 @@ export function TimelyIntelView({
                           if (!current.openedAt) void change(current, { markOpened: true });
                         }}
                       >
-                        查看原文
+                        访问原站
                         <ArrowUpRight size={15} />
                       </a>
                     )}

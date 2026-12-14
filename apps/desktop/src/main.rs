@@ -208,12 +208,46 @@ fn check_webview() -> bool {
     false
 }
 
+#[cfg(windows)]
+#[tauri::command]
+fn sync_frame(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+    };
+    let (theme, color) = if dark {
+        (tauri::Theme::Dark, tauri::window::Color(29, 30, 33, 255))
+    } else {
+        (
+            tauri::Theme::Light,
+            tauri::window::Color(254, 253, 249, 255),
+        )
+    };
+    window.set_theme(Some(theme)).map_err(|e| e.to_string())?;
+    window
+        .set_background_color(Some(color))
+        .map_err(|e| e.to_string())?;
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    let rgb = u32::from_le_bytes([color.0, color.1, color.2, 0]);
+    // Windows 11 supports explicit caption and border colors. Older versions
+    // ignore unsupported attributes and retain the native theme above.
+    for attr in [DWMWA_CAPTION_COLOR, DWMWA_BORDER_COLOR] {
+        // SAFETY: the window owns the handle and DWM reads a COLORREF synchronously.
+        unsafe {
+            DwmSetWindowAttribute(hwnd.0, attr as u32, (&rgb as *const u32).cast(), 4);
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     #[cfg(windows)]
     if !check_webview() {
         return;
     }
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.invoke_handler(tauri::generate_handler![sync_frame]);
+    let app = builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| reveal(app)))
         .manage(Service(Mutex::new(None)))
         .setup(|app| {
@@ -267,7 +301,15 @@ fn main() {
                 .clone()
                 .map(WebviewUrl::External)
                 .unwrap_or_else(|| WebviewUrl::App("index.html".into()));
-            // The local page only needs window dragging and double-click zoom.
+            #[cfg(windows)]
+            if let Some(url) = &ready {
+                app.add_capability(
+                    tauri::ipc::CapabilityBuilder::new("windows-frame")
+                        .window("main")
+                        .remote(format!("{}/*", url.origin().ascii_serialization()))
+                        .permission("allow-sync-frame"),
+                )?;
+            }
             // Never grant shell or filesystem access to the webview.
             #[cfg(target_os = "macos")]
             if let Some(url) = &ready {

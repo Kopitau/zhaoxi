@@ -1,4 +1,4 @@
-import { shortcut } from "../platform.ts";
+import { shortcut, setPaperFrame } from "../platform.ts";
 import { bookHeadingTails } from "./reader/epubContents.ts";
 import { epubTextLabel } from "./reader/epubImages.ts";
 import { ArrowLeft, LoaderCircle, X } from "lucide-react";
@@ -42,6 +42,7 @@ import {
 } from "./reader/reading.ts";
 
 interface ReaderProps {
+  readonly original?: boolean;
   readonly returnLabel?: string;
   readonly preferredProvider?: string;
   readonly onRequestHandoff: (payload: HandoffPayload) => void;
@@ -294,6 +295,7 @@ interface SelectionPopup {
 
 function Reader({
   initial,
+  original,
   onBack,
   preferredProvider,
   onRequestHandoff,
@@ -301,7 +303,11 @@ function Reader({
 }: ReaderProps & { initial: DocumentView; onBack: () => void }) {
   const [doc, setDoc] = useState(initial);
   const id = doc.entry.id;
-  const [settings, changeSettings] = useReaderSettings();
+  const [settings, changeSettings] = useReaderSettings(original);
+  useLayoutEffect(() => {
+    setPaperFrame(settings.theme === "dark");
+    return () => setPaperFrame(undefined);
+  }, [settings.theme]);
   const [mode, setMode] = useState<ReadingMode>(doc.hasPdf && doc.pdfUrl ? "pdf_original" : "torto_focus");
   const [depth, setDepth] = useState<ReadingDepth>("full");
   const [point, setPoint] = useState(() => firstReadingPoint(initial));

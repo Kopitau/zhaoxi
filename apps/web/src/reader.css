@@ -31,15 +31,15 @@
 
 html[data-theme="dark"] .dr-root,
 .dr-reader-full.theme-dark {
-  --paper: #181e20;
-  --sheet: #202728;
-  --desk: #101516;
-  --ink: #e4e9e6;
-  --subtle: #a5b3ae;
-  --rule: #35403f;
-  --soft: #2a3334;
-  --tint: #1c4038;
-  --brand: #8cdbc1;
+  --paper: #1d1e21;
+  --sheet: #222326;
+  --desk: #141517;
+  --ink: #e7e7e9;
+  --subtle: #afb1b8;
+  --rule: #393b40;
+  --soft: #2b2c30;
+  --tint: #303d51;
+  --brand: #abc7ed;
   --negative: #ffaaa0;
   --shade: 0 12px 38px #0005, 0 3px 9px #0003;
   color-scheme: dark;
@@ -102,17 +102,17 @@ html[data-theme="dark"] .dr-root,
 }
 
 .dr-root .btn-primary {
-  color: #fff;
-  background: #254e42;
-  border-color: #254e42;
+  color: var(--button-ink);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 .dr-root .btn:hover:not(:disabled) {
   background: var(--soft);
   border-color: var(--subtle);
 }
 .dr-root .btn-primary:hover:not(:disabled) {
-  background: #153c32;
-  border-color: #153c32;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 .dr-root .btn.dr-destructive {
   background: #a83b30;
@@ -1184,7 +1184,7 @@ html[data-theme="dark"] .dr-root,
   height: 100%;
 }
 .theme-dark .dr-pdf-sheet {
-  background: #232828;
+  background: #232426;
 }
 .theme-dark .dr-pdf-canvas {
   filter: invert(0.9) hue-rotate(180deg) contrast(0.94);

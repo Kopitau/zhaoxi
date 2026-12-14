@@ -128,7 +128,8 @@ function readSettings(): ReaderSettings {
   };
 }
 
-export function useReaderSettings() {
+export function useReaderSettings(original = false) {
+  const [override, setOverride] = useState(original);
   const [settings, setSettings] = useState(readSettings);
   useEffect(() => {
     try {
@@ -138,8 +139,11 @@ export function useReaderSettings() {
     }
   }, [settings]);
   return [
-    settings,
-    (patch: Partial<ReaderSettings>) => setSettings((value) => ({ ...value, ...patch })),
+    override ? { ...settings, language: "original" as const } : settings,
+    (patch: Partial<ReaderSettings>) => {
+      if (patch.language) setOverride(false);
+      setSettings((value) => ({ ...value, ...patch }));
+    },
   ] as const;
 }
 

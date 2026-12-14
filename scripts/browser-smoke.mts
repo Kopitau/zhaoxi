@@ -102,6 +102,18 @@ try {
       relevanceScore: 82,
     },
   ]);
+  const original = "A robot learns by comparing the outcomes of two actions.";
+  const translation = "机器人通过比较两个动作的结果来学习。";
+  const article = db.saveEntry({ kind: "web", title: other!.title, url: other!.url, body: original });
+  db.updateIntelItemState({ id: other!.id, savedEntryId: article.id });
+  const paragraph = runtime.reading.getDocumentView(article.id)!.paragraphs[0]!;
+  runtime.reading.saveManualTranslation({
+    entryId: article.id,
+    physicalPage: paragraph.physicalPage,
+    anchor: paragraph.anchor,
+    quote: original,
+    translation,
+  });
   db.saveIntelBrief({
     profileRevision: db.getIntelProfile().revision,
     headline: "旧版摘要",
@@ -132,6 +144,17 @@ try {
   await audit("Issue");
   await page.locator(".issue-articles button").last().click();
   assert.equal(await page.locator(".story h2").textContent(), other!.title);
+  assert.equal(await page.getByRole("link", { name: "访问原站" }).getAttribute("href"), other!.url);
+  await button("查看原文").click();
+  const prose = page.locator(".torto-unit .torto-prose").first();
+  await prose.waitFor();
+  assert((await prose.innerText()).includes(original));
+  assert.equal(context.pages().length, 1);
+  await button("返回资讯").click();
+  await button("打开精读").click();
+  await prose.waitFor();
+  assert((await prose.innerText()).includes(translation));
+  await button("返回资讯").click();
   const settings = button("偏好设置");
   await settings.focus();
   await page.keyboard.press("Enter");

@@ -150,6 +150,7 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
   await context.addInitScript({
     content: [
       'Object.defineProperty(window, "__WAGENT_WINDOWS__", { value: true });',
+      'window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => { if (cmd === "sync_frame") sessionStorage.setItem("frame-dark", String(args.dark)); } };',
       'Object.defineProperty(navigator, "platform", { value: "Win32" });',
       'Object.defineProperty(navigator, "clipboard", { value: {writeText: async (text) => sessionStorage.setItem("audit-copy", text)} });',
     ].join("\n"),
@@ -429,6 +430,7 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
     await click(button("外观与快捷键"));
     await click(button("深色"));
     await page.waitForSelector('html[data-theme="dark"]');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("frame-dark")), "true");
     await closeDialog();
     await capture("08-dark-story");
     await press("Control+2");
@@ -574,6 +576,7 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
     await click(button("浅色"));
     await closeDialog();
     await page.waitForSelector('html[data-theme="light"]');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("frame-dark")), "false");
     await press("Control+3");
     await page.locator(".study-item").first().waitFor();
     await capture("16-light-study");

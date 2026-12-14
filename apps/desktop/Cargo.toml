@@ -14,7 +14,7 @@ tauri-plugin-single-instance = "2"
 open = "5"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }
 
 [profile.release]
 strip = true

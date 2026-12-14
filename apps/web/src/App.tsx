@@ -1,4 +1,4 @@
-import { shortcut } from "./platform.ts";
+import { shortcut, syncFrame } from "./platform.ts";
 import { Cloud, Search, Settings2, X, Languages, Pause, AlertCircle } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { wagentApi, type JobStatus, type ModelSettings, type VpsSyncStatus } from "./api.ts";
@@ -26,6 +26,7 @@ export function App() {
   );
   const [queries, setQueries] = useState({ intel: "", library: "", study: "" });
   const [activeEntry, setActiveEntry] = useState<string | null>(null);
+  const [original, setOriginal] = useState(false);
   const [returnTo, setReturnTo] = useState<Page | null>(null);
   const [reading, setReading] = useState(false);
   const [models, setModels] = useState<ModelSettings | null>(null);
@@ -42,11 +43,13 @@ export function App() {
   const navigate = (next: Page, entry: string | null = null) => {
     setReading(false);
     setReturnTo(null);
+    setOriginal(false);
     setActiveEntry(entry);
     setPage(next);
     localStorage.setItem("wagent.page", next);
   };
-  const openEntry = (id: string) => {
+  const openEntry = (id: string, showOriginal = false) => {
+    setOriginal(showOriginal);
     setActiveEntry(id);
     setReturnTo(page);
     setPage("library");
@@ -65,6 +68,7 @@ export function App() {
       // Switch foreground, paper and controls in the same frame.
       root.dataset.changingTheme = "";
       root.dataset.theme = next;
+      syncFrame();
       void root.offsetWidth;
       delete root.dataset.changingTheme;
     };
@@ -277,6 +281,7 @@ export function App() {
           >
             <DeepReadView
               initialEntryId={activeEntry}
+              original={original}
               libraryChangedAt={sync?.lastLibraryChangeAt ?? null}
               searchQuery={query}
               preferredProvider={models?.defaultProvider || undefined}
