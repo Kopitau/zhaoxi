@@ -1,7 +1,7 @@
 {
   "name": "wagent-desktop",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "description": "Standalone lightweight personal research, Timely Intel, DeepRead, and bidirectional MCP workspace",
   "scripts": {

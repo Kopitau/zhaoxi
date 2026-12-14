@@ -191,7 +191,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.3.1",
+          version: "0.3.2",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",

@@ -81,3 +81,5 @@ for (const name of ["react", "react-dom", "lucide-react", "katex"]) {
   if (file) fs.copyFileSync(path.join(dir, file), path.join(notices, name + "-license.txt"));
 }
 fs.cpSync(path.join(root, "apps/web/dist"), path.join(output, "web"), { recursive: true });
+for (const file of ["updater.mjs", "update.pub"])
+  fs.copyFileSync(path.join(root, "apps/desktop", file), path.join(output, file));

@@ -1,3 +1,4 @@
+import { DesktopUpdate } from "./DesktopUpdate.tsx";
 import { portableWindows, windows, shortcut } from "../platform.ts";
 import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Check, Copy, Pause, Play, RefreshCw } from "lucide-react";
@@ -481,6 +482,7 @@ export function SettingsDialog(props: Props) {
                 </button>
               ))}
             </div>
+            <DesktopUpdate />
             <h3 className="group-heading">常用快捷键</h3>
             <div>
               {shortcuts.map(([label, shortcut]) => (

@@ -1,3 +1,4 @@
+import { useAutomaticUpdates } from "./components/DesktopUpdate.tsx";
 import { shortcut, syncFrame } from "./platform.ts";
 import { Cloud, Search, Settings2, X, Languages, Pause, AlertCircle } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -21,6 +22,7 @@ const pages = [
 type Page = (typeof pages)[number]["id"];
 
 export function App() {
+  const updateAvailable = useAutomaticUpdates();
   const [page, setPage] = useState<Page>(
     () => pages.find((p) => p.id === localStorage.getItem("wagent.page"))?.id ?? "intel",
   );
@@ -250,6 +252,7 @@ export function App() {
               onClick={() => setSettings("general")}
             >
               <Settings2 size={18} />
+              {updateAvailable && <span className="status-dot" title="有软件更新" />}
             </button>
           </div>
         </header>

@@ -150,7 +150,7 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
   await context.addInitScript({
     content: [
       'Object.defineProperty(window, "__WAGENT_WINDOWS__", { value: true });',
-      'window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => { if (cmd === "sync_frame") sessionStorage.setItem("frame-dark", String(args.dark)); } };',
+      'window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => { if (cmd === "desktop_update") return args.action === "version" ? "0.3.2" : "latest"; if (cmd === "sync_frame") sessionStorage.setItem("frame-dark", String(args.dark)); } };',
       'Object.defineProperty(navigator, "platform", { value: "Win32" });',
       'Object.defineProperty(navigator, "clipboard", { value: {writeText: async (text) => sessionStorage.setItem("audit-copy", text)} });',
     ].join("\n"),

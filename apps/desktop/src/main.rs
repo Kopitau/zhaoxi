@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
 use std::{
     env,
     io::{BufRead, BufReader},
@@ -126,6 +127,7 @@ impl Service {
                     .is_ok_and(|s| s.success())
             })
             .ok_or("No supported Node.js runtime")?;
+        *app.state::<update::Updates>().node.lock().unwrap() = Some(node.clone());
         let mut child = runtime_command(&node)
             .arg(root.join("server.mjs"))
             .current_dir(&home)
@@ -246,9 +248,13 @@ fn main() {
     }
     let builder = tauri::Builder::default();
     #[cfg(windows)]
-    let builder = builder.invoke_handler(tauri::generate_handler![sync_frame]);
+    let builder =
+        builder.invoke_handler(tauri::generate_handler![sync_frame, update::desktop_update]);
+    #[cfg(not(windows))]
+    let builder = builder.invoke_handler(tauri::generate_handler![update::desktop_update]);
     let app = builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| reveal(app)))
+        .manage(update::Updates::default())
         .manage(Service(Mutex::new(None)))
         .setup(|app| {
             let show = MenuItem::with_id(app, "show", "打开 zhaoxi", true, None::<&str>)?;
@@ -307,6 +313,7 @@ fn main() {
                     tauri::ipc::CapabilityBuilder::new("windows-frame")
                         .window("main")
                         .remote(format!("{}/*", url.origin().ascii_serialization()))
+                        .permission("allow-desktop-update")
                         .permission("allow-sync-frame"),
                 )?;
             }
@@ -317,6 +324,7 @@ fn main() {
                     tauri::ipc::CapabilityBuilder::new("mac-titlebar")
                         .window("main")
                         .remote(format!("{}/*", url.origin().ascii_serialization()))
+                        .permission("allow-desktop-update")
                         .permission("core:window:allow-start-dragging")
                         .permission("core:window:allow-internal-toggle-maximize"),
                 )?;
@@ -383,7 +391,10 @@ fn main() {
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => reveal(app),
-        RunEvent::Exit => app.state::<Service>().stop(),
+        RunEvent::Exit => {
+            app.state::<Service>().stop();
+            update::on_exit(app);
+        }
         _ => {}
     });
 }

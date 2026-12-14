@@ -2,3 +2,8 @@
 identifier = "allow-sync-frame"
 description = "Match the native Windows frame to the reader or application theme."
 commands.allow = ["sync_frame"]
+
+[[permission]]
+identifier = "allow-desktop-update"
+description = "Check for and apply signed zhaoxi releases."
+commands.allow = ["desktop_update"]
