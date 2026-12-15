@@ -470,6 +470,14 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
     await page.waitForFunction(
       () => document.querySelector<HTMLInputElement>('[aria-label="跳转页码"]')?.value === "2",
     );
+    await click(button("返回上一阅读位置"));
+    await page.waitForFunction(
+      () => document.querySelector<HTMLInputElement>('[aria-label="跳转页码"]')?.value === "1",
+    );
+    await click(button("下一页"));
+    await page.waitForFunction(
+      () => document.querySelector<HTMLInputElement>('[aria-label="跳转页码"]')?.value === "2",
+    );
     await pageNumber.fill("1");
     await pageNumber.press("Enter");
     await page.waitForFunction(

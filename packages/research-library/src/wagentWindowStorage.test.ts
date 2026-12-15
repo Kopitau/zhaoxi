@@ -827,3 +827,28 @@ describe("wagent window storage & EPUB extraction", () => {
     }
   });
 });
+
+it("upgrades a v9 queue without dropping failures or granting explicit retries", async () => {
+  const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "zx-v9-"));
+  const dbPath = NodePath.join(dir, "library.sqlite");
+  try {
+    const original = openLibraryDatabase({ dbPath });
+    const { id } = original.saveEntry({ kind: "note", title: "Existing", body: "Original body" });
+    original.jobs.claim("entry", id);
+    original.jobs.fail("entry", id, "Pending review");
+    original.close();
+    const legacy = new NodeSqlite.DatabaseSync(dbPath);
+    legacy.exec("ALTER TABLE background_jobs DROP COLUMN explicit_retry; PRAGMA user_version = 9;");
+    legacy.close();
+    const upgraded = openLibraryDatabase({ dbPath });
+    try {
+      expect(upgraded.jobs.restore("entry")).toMatchObject([
+        { target_id: id, state: "failed", error: "Pending review", explicit_retry: 0 },
+      ]);
+    } finally {
+      upgraded.close();
+    }
+  } finally {
+    await NodeFSP.rm(dir, { recursive: true, force: true });
+  }
+});

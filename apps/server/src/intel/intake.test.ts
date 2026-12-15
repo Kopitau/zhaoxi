@@ -27,23 +27,53 @@ it("groups versions and tracking aliases without collapsing unrelated papers", (
   expect(key("https://a.test/p?id=3")).not.toBe(key("https://a.test/p?id=4"));
 });
 it("reads decisions from the conference and rejects a broken index", () => {
+  const sourceurl = "https://openreview.net/group?id=ICLR.cc/2026/Conference";
+  const session = {
+    sourceurl,
+    name: "Policy training ",
+    decision: "Accept (Oral)",
+    virtualsite_url: "/virtual/2026/oral/1",
+  };
   const rows = parseCatalog(
     "https://iclr.cc/static/virtual/data/iclr-2026-orals-posters.json",
     JSON.stringify({
       results: [
         {
+          sourceurl,
           decision: "Accept (Oral)",
           name: "Policy training",
           paper_url: "https://openreview.net/forum?id=abc",
           topic: "RL",
         },
-        { decision: "Reject", name: "Other", paper_url: "https://openreview.net/forum?id=b" },
+        session,
+        { sourceurl, decision: "Reject", name: "Other", paper_url: "https://openreview.net/forum?id=b" },
+        ...["ICLR.cc/2026/BlogPosts", "ICLR.cc/2025/Conference", "ICLR.cc/2026/Conference/Workshop"].map(
+          (id) => ({ ...session, name: id, sourceurl: "https://openreview.net/group?id=" + id }),
+        ),
+        { ...session, name: "TMLR", sourceurl: "2026-TMLR-J2C-Spreadsheet" },
+        { ...session, name: "Unknown", sourceurl: undefined },
       ],
     }),
   );
   expect(rows).toHaveLength(1);
   expect(rows[0]?.rawExcerpt).toContain("Oral");
+  expect(rows[0]?.url).toBe("https://openreview.net/forum?id=abc");
   expect(() => parseCatalog("https://proceedings.mlr.press/v306/", "invalid")).toThrow();
+});
+
+it("accepts legacy 2021 ICLR OpenReview forums without trusting unverified modern sessions", () => {
+  const row = {
+    name: "Learning Energy-Based Models by Diffusion Recovery Likelihood",
+    decision: "Poster",
+    sourceurl: null,
+    paper_pdf_url: "https://openreview.net/forum?id=v_1Soh8QUNc",
+  };
+  const body = JSON.stringify({
+    results: [row, { ...row, decision: "Workshop", paper_pdf_url: "https://openreview.net/forum?id=other" }],
+  });
+  const target = "https://iclr.cc/static/virtual/data/iclr-2021-orals-posters.json";
+  expect(parseCatalog(target, body).map((r) => r.url)).toEqual([row.paper_pdf_url]);
+  expect(() => parseCatalog(target.replace("2021", "2027"), body)).toThrow();
 });
 
 import { collectEditions, editions } from "./catalog.ts";
@@ -80,6 +110,7 @@ it("keeps published ICLR papers until the new programme has accepted papers, and
               {
                 name: "Test " + year,
                 decision: "Accept: poster",
+                sourceurl: "https://openreview.net/group?id=ICLR.cc/" + year + "/Conference",
                 paper_url: "https://openreview.net/forum?id=" + year,
               },
             ],

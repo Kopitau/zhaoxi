@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ModelRouter, type CliSpawner } from "@wagent/model-router";
+import { ModelRouter, ModelUnavailableError, type CliSpawner } from "@wagent/model-router";
 import { buildMinimalEpubBuffer, openLibraryDatabase } from "@wagent/research-library/server";
 import { extractReferences } from "@wagent/research-library/reader";
 import { ReadingEngine, resolveReadingBlocks } from "./readingEngine.ts";
@@ -1184,4 +1184,259 @@ it("recovers missing rows at the final batch split without translating completed
     close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("translation recovery and note revisions", () => {
+  function fixture(spawner: CliSpawner = translate) {
+    const db = openLibraryDatabase({ dbPath: ":memory:" });
+    const router = new ModelRouter({
+      config: { failoverOrder: ["agy"] },
+      env: {},
+      binaryLocator: (name) => (name === "agy" ? "/mock/agy" : null),
+      spawner,
+    });
+    const reading = new ReadingEngine({ db, modelRouter: router });
+    const note = (body: string) => db.saveEntry({ kind: "note", title: "Notebook", body });
+    const close = () => {
+      reading.close();
+      db.close();
+    };
+    return { db, reading, router, note, close };
+  }
+
+  it("continues with the next document when two waves contain no usable translations", async () => {
+    const { db, reading, note, close } = fixture(async (input) => {
+      if (input.stdinText!.includes("The next document")) return translate(input);
+      return { stdout: '{"translations":[]}', stderr: "", exitCode: 0 };
+    });
+    try {
+      const bad = note(
+        Array.from({ length: 16 }, (_, n) => "Unsupported observation " + n + ".").join("\n\n"),
+      );
+      const good = note("The next document still needs its own translation.");
+      db.jobs.requestEntry(bad.id, "first");
+      db.jobs.requestEntry(good.id, "second");
+      reading.restoreBackgroundJobs();
+      await vi.waitFor(() => expect(reading.getBackgroundStatus().completed).toBe(1));
+      expect(reading.getBackgroundStatus()).toMatchObject({
+        failed: 1,
+        queued: 0,
+        resumeAt: null,
+        failures: [{ key: "entry:" + bad.id, error: expect.stringContaining("16 段") }],
+      });
+      expect(db.jobs.restore("entry")).toMatchObject([{ target_id: bad.id, state: "failed" }]);
+      expect(reading.getDocumentView(good.id)?.translatedCount).toBe(1);
+    } finally {
+      close();
+    }
+  });
+
+  it("keeps unattempted work pending during a provider outage and resumes after backoff", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const { db, reading, router, note, close } = fixture();
+    try {
+      const bad = note("The provider is temporarily unavailable.");
+      const good = note("The second document has yet to run.");
+      const request = vi
+        .spyOn(router, "generateJson")
+        .mockRejectedValueOnce(new ModelUnavailableError("offline"));
+      db.jobs.requestEntry(bad.id, "first");
+      db.jobs.requestEntry(good.id, "second");
+      const start = Date.now();
+      reading.restoreBackgroundJobs();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reading.getBackgroundStatus()).toMatchObject({ failed: 1, queued: 1, resumeAt: start + 60_000 });
+      expect(db.jobs.restore("entry")).toMatchObject([
+        { target_id: bad.id, state: "failed", error: "offline" },
+        { target_id: good.id, state: "pending", error: null },
+      ]);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(request).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(reading.getDocumentView(good.id)?.translatedCount).toBe(1);
+      expect(reading.getBackgroundStatus()).toMatchObject({ failed: 1, completed: 1, resumeAt: null });
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retains an off-topic failure on bulk retry but honors an explicit single-item retry", async () => {
+    const calls = vi.fn(translate);
+    const { db, reading, router, note, close } = fixture(calls);
+    try {
+      db.ensureIntelSeeded();
+      const portal = db.listIntelPortals()[0]!;
+      const saved = note("This paragraph is outside the current focus.");
+      const [item] = db.upsertIntelItems([
+        {
+          dedupeKey: "history",
+          portalId: portal.id,
+          portalName: portal.name,
+          category: portal.category,
+          title: "History",
+          url: "https://example.test/article",
+          author: null,
+          publishedAt: null,
+          fetchedAt: new Date().toISOString(),
+          rawExcerpt: saved.body,
+          digestBullets: [],
+          whyItMatters: "",
+          matchedFocus: [],
+          relevanceScore: 1,
+          filteredOut: false,
+          filterReason: null,
+        },
+      ]);
+      const id = item!.id;
+      db.updateIntelItemState({ id, savedEntryId: saved.id });
+      db.applyIntelProfilePatch({
+        baseRevision: db.getIntelProfile().revision,
+        patch: { summary: "Strict", digestFormatPatch: { strictFocus: true } },
+      });
+      expect(db.jobs.claim("intel", id, { hash: "previous" })).toBe(true);
+      db.jobs.fail("intel", id, "Old failure");
+      reading.restoreBackgroundJobs();
+      reading.retryFailed();
+      expect(calls).not.toHaveBeenCalled();
+      expect(db.jobs.restore("intel")).toMatchObject([{ target_id: id, state: "failed" }]);
+      expect(reading.getBackgroundStatus().failures).toMatchObject([
+        { key: "intel:" + id, error: "Old failure" },
+      ]);
+      reading.setBackgroundPaused(true);
+      expect(reading.retryFailed("intel:" + id)).toBe(true);
+      expect(db.jobs.restore("intel")).toMatchObject([
+        { target_id: id, state: "pending", explicit_retry: 1 },
+      ]);
+      // Recreate the reading worker before it can run the explicitly requested job.
+      reading.close();
+      db.jobs.release();
+      const resumed = new ReadingEngine({ db, modelRouter: router });
+      try {
+        resumed.restoreBackgroundJobs();
+        await vi.waitFor(() => expect(resumed.getBackgroundStatus().completed).toBe(1));
+        expect(resumed.getDocumentView(saved.id)?.translatedCount).toBe(1);
+        expect(db.jobs.restore("intel")).toEqual([]);
+        expect(resumed.getBackgroundStatus().failed).toBe(0);
+        expect(calls).toHaveBeenCalledTimes(1);
+      } finally {
+        resumed.close();
+      }
+    } finally {
+      close();
+    }
+  });
+
+  it("keeps technical snippets intact while translating English sentences with API names and measurements", async () => {
+    const calls = vi.fn(translate);
+    const { reading, note, close } = fixture(calls);
+    try {
+      const prose = ["Use model.predict() to obtain the first result.", "x = 0.2 is the selected step size."];
+      const item = note(
+        [
+          "DeepSeek-V3.2",
+          "import numpy as np",
+          "torch.tensor([0,1])",
+          "API_KEY",
+          "python run.py --model foo",
+          '{"model":"English"}',
+          "for n in numbers:\n    print(n)",
+          '```python\nx = 1\n\nprint("Hello world")\n```',
+          ...prose,
+        ].join("\n\n"),
+      );
+      const view = reading.getDocumentView(item.id)!;
+      expect(view.paragraphs.filter((p) => p.translatable).map((p) => p.original)).toEqual(prose);
+      expect((await reading.pretranslateEntry(item.id)).translatedCount).toBe(2);
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(calls.mock.calls[0]![0].stdinText).not.toContain("API_KEY");
+    } finally {
+      close();
+    }
+  });
+
+  it("invalidates generated overviews only on body changes, preserving user notes and unrelated insights", () => {
+    const { db, note, close } = fixture();
+    try {
+      const entry = note("Initial body.");
+      for (const kind of ["skim5", "quiz5", "figure_guides", "legacy_excerpt"]) {
+        db.upsertReadingInsight({ entryId: entry.id, kind, payloadJson: "{}" });
+      }
+      const updated = db.updateEntry({
+        id: entry.id,
+        expectedRevision: entry.revision,
+        note: "Keep this note",
+      });
+      expect(db.getReadingState(entry.id).insights).toHaveLength(4);
+      db.updateEntry({ id: entry.id, expectedRevision: updated.revision, body: "Revised notes." });
+      expect(db.getReadingState(entry.id).insights.map((row) => row.kind)).toEqual(["legacy_excerpt"]);
+      expect(db.getEntry(entry.id)?.note).toBe("Keep this note");
+    } finally {
+      close();
+    }
+  });
+
+  it.each(["translation", "analysis", "question"])(
+    "rejects stale %s results if a note changes in flight",
+    async (operation) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let started!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const { db, reading, router, note, close } = fixture(async (input) => {
+        started();
+        await gate;
+        if (operation === "analysis") {
+          return { stdout: JSON.stringify({ skim5: { problem: "已过期" } }), stderr: "", exitCode: 0 };
+        }
+        return translate(input);
+      });
+      try {
+        const entry = note("The original paragraph provides evidence for our claim.");
+        if (operation === "question") {
+          vi.spyOn(router, "streamChat").mockImplementation(async () => {
+            started();
+            await gate;
+            return {
+              text: "Original answer (p.1)",
+              provider: "agy",
+              model: "example",
+              durationMs: 1,
+              attempts: [],
+            };
+          });
+        }
+        const task =
+          operation === "translation"
+            ? reading.pretranslateEntry(entry.id)
+            : operation === "analysis"
+              ? reading.analyzeDeepRead(entry.id)
+              : reading.streamPaperQuestion({
+                  entryId: entry.id,
+                  question: "What evidence?",
+                  onDelta: () => {},
+                });
+        await waiting;
+        db.updateEntry({
+          id: entry.id,
+          expectedRevision: entry.revision,
+          body: "This is now a completely different document.",
+        });
+        release();
+        await expect(task).rejects.toThrow("正文已更改");
+        const state = db.getReadingState(entry.id);
+        expect(state.insights).toHaveLength(0);
+        expect(state.questions).toHaveLength(0);
+        expect(state.paragraphs).toHaveLength(0);
+      } finally {
+        release();
+        close();
+      }
+    },
+  );
 });

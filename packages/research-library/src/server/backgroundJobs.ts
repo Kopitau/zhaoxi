@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 type Lane = "curate" | "intel" | "entry";
 interface JobRow {
+  readonly explicit_retry: number;
   readonly lane: Lane;
   readonly target_id: string;
   readonly state: "pending" | "failed" | "blocked" | "complete";
@@ -36,6 +37,14 @@ export function migrateBackgroundJobs(db: DatabaseSync): void {
       CASE WHEN json_valid(analysis_json) THEN json_extract(analysis_json, '$.sourceHash') END
     );
   `);
+  if (
+    !db
+      .prepare("PRAGMA table_info(background_jobs)")
+      .all()
+      .some((col) => col.name === "explicit_retry")
+  ) {
+    db.exec("ALTER TABLE background_jobs ADD COLUMN explicit_retry INTEGER NOT NULL DEFAULT 0");
+  }
 }
 
 // A desktop service and a stdio MCP client may use the same SQLite database.
@@ -44,10 +53,10 @@ export function createJobStore(db: DatabaseSync, transaction: <T>(fn: () => T) =
   const owner = randomUUID();
   const lookup = db.prepare("SELECT * FROM background_jobs WHERE lane=? AND target_id=?");
   const write = db.prepare(
-    "INSERT INTO background_jobs (lane,target_id,state,source_hash,provider,model,owner,pid) " +
-      "VALUES (?,?,'pending',?,?,?,?,?) ON CONFLICT(lane,target_id) DO UPDATE SET " +
+    "INSERT INTO background_jobs (lane,target_id,state,source_hash,provider,model,owner,pid,explicit_retry) " +
+      "VALUES (?,?,'pending',?,?,?,?,?,?) ON CONFLICT(lane,target_id) DO UPDATE SET " +
       "state='pending',source_hash=excluded.source_hash,provider=excluded.provider,model=excluded.model, " +
-      "owner=excluded.owner,pid=excluded.pid,error=NULL",
+      "owner=excluded.owner,pid=excluded.pid,error=NULL,explicit_retry=excluded.explicit_retry",
   );
   const requestEntry = db.prepare(`
     INSERT INTO background_jobs (lane, target_id, state, source_hash)
@@ -82,6 +91,7 @@ export function createJobStore(db: DatabaseSync, transaction: <T>(fn: () => T) =
       provider?: string;
       model?: string;
       retry?: boolean;
+      explicit?: boolean;
     } = {},
   ): boolean {
     return transaction(() => {
@@ -108,6 +118,7 @@ export function createJobStore(db: DatabaseSync, transaction: <T>(fn: () => T) =
         options.model ?? null,
         owner,
         process.pid,
+        Number(Boolean(options.explicit)),
       );
       return true;
     });
@@ -137,7 +148,7 @@ export function createJobStore(db: DatabaseSync, transaction: <T>(fn: () => T) =
           title: string;
         }[];
         for (const row of rows) {
-          write.run("entry", row.target_id, row.source_hash, null, null, owner, process.pid);
+          write.run("entry", row.target_id, row.source_hash, null, null, owner, process.pid, 0);
         }
         return rows;
       });

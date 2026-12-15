@@ -60,20 +60,44 @@ export function parseCatalog(target: string, body: string, edition?: Edition): L
     case "iclr.cc":
       const data = JSON.parse(body);
       if (data.count === 0 && Array.isArray(data.results) && data.results.length === 0) return [];
+      // Older programmes also list separate oral sessions for the same poster.
+      const papers = new Set<string>();
+      const sessions = new Map<string, Parameters<typeof add>>();
       for (const r of data.results) {
-        if (!/^Accept\b/i.test(r.decision)) continue;
-        const listed = /ICLR.cc\/(\d{4})\//.exec(r.sourceurl ?? "")?.[1];
-        if (listed && listed !== String(year)) continue;
-        add(
-          r.name,
-          r.paper_url || r.virtualsite_url,
+        if (typeof r.name !== "string") continue;
+        // The 2021 programme stored OpenReview forums in paper_pdf_url and had no group URL.
+        const legacy =
+          Number(year) === 2021 &&
+          r.sourceurl === null &&
+          /^(Poster|Oral|Spotlight)$/u.test(r.decision) &&
+          /^https:\/\/openreview\.net\/forum\?id=[\w-]+$/u.test(r.paper_pdf_url);
+        if (!legacy) {
+          if (!/^Accept\b/i.test(r.decision) || !URL.canParse(r.sourceurl)) continue;
+          const source = new URL(r.sourceurl);
+          if (
+            source.origin !== "https://openreview.net" ||
+            source.pathname !== "/group" ||
+            source.searchParams.get("id") !== `ICLR.cc/${year}/Conference`
+          )
+            continue;
+        }
+        const paper = legacy ? r.paper_pdf_url : r.paper_url;
+        const title = clean(r.name);
+        const entry: Parameters<typeof add> = [
+          title,
+          paper || r.virtualsite_url,
           "ICLR " + year + " · " + r.decision + " · " + (r.topic ?? ""),
           r.authors
             ?.slice(0, 4)
             .map((a: { fullname: string }) => a.fullname)
             .join(", "),
-        );
+        ];
+        if (paper) {
+          papers.add(title);
+          add(...entry);
+        } else if (r.virtualsite_url) sessions.set(title, entry);
       }
+      for (const [title, entry] of sessions) if (!papers.has(title)) add(...entry);
       break;
     case "proceedings.mlr.press":
       for (const row of body.split('<div class="paper">').slice(1)) {

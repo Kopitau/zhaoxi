@@ -1,3 +1,4 @@
+import { isTechnicalLiteral } from "./translationFilter.ts";
 import { focusReason } from "../../../../packages/research-library/src/intake.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -995,6 +996,7 @@ function translatedRows(value: unknown, size: number): Map<number, string> {
 }
 
 function needsChineseTranslation(text: string): boolean {
+  if (isTechnicalLiteral(text)) return false;
   if (text.startsWith("![") && text.includes("](epub-asset://")) return false;
   const prose = text.replace(/https?:\/\/\S+|\$[^$]*\$|\x60[^\x60]*\x60/gu, "");
   const words = prose.match(/[A-Za-z]{3,}/gu) ?? [];
@@ -1103,6 +1105,8 @@ interface TranslationOptions {
 }
 
 interface ReadingJob {
+  readonly explicit?: boolean;
+  readonly error?: string;
   readonly kind: "entry" | "intel";
   readonly hash?: string;
   readonly id: string;
@@ -1131,6 +1135,9 @@ export class ReadingEngine {
   private importTimer: ReturnType<typeof setInterval> | undefined;
   private backgroundTask: AbortController | null = null;
   private completed = 0;
+  private resumeTimer?: ReturnType<typeof setTimeout>;
+  private resumeAt: number | null = null;
+  private unavailableCount = 0;
   private lastError: string | null = null;
   private activeTitle: string | null = null;
   private readonly activeAnalyses = new Set<string>();
@@ -1171,6 +1178,7 @@ export class ReadingEngine {
 
   close(): void {
     clearInterval(this.importTimer);
+    clearTimeout(this.resumeTimer);
     this.shutdown.abort();
     this.backgroundTask?.abort();
     this.queued.clear();
@@ -1187,6 +1195,12 @@ export class ReadingEngine {
       queued: Math.max(0, this.queued.size - (this.backgroundTask && !this.paused ? 1 : 0)),
       completed: this.completed,
       failed: this.failed.size,
+      resumeAt: this.resumeAt,
+      failures: [...this.failed].map(([key, job]) => ({
+        key,
+        title: job.title,
+        error: job.error ?? "翻译未完成",
+      })),
       lastError: this.lastError,
       activeTitle: this.paused ? null : this.activeTitle,
     };
@@ -1207,12 +1221,18 @@ export class ReadingEngine {
         const target = kind === "intel" ? this.db.getIntelItem(id) : this.db.getEntry(id);
         if (!target) continue;
         const key = kind + ":" + id;
-        const job = { kind, id, title: target.title, hash: row.source_hash ?? undefined };
+        const job = {
+          kind,
+          id,
+          explicit: Boolean(row.explicit_retry),
+          title: target.title,
+          hash: row.source_hash ?? undefined,
+        };
         if (row.state === "failed") {
-          this.failed.set(key, job);
+          this.failed.set(key, { ...job, error: row.error ?? undefined });
           this.lastError = row.error;
           if (kind === "entry" && row.error) this.translationErrors.set(id, row.error);
-        } else if (this.db.jobs.claim(kind, id, { hash: job.hash })) {
+        } else if (this.db.jobs.claim(kind, id, { hash: job.hash, explicit: job.explicit })) {
           this.queued.set(key, job);
         }
       }
@@ -1257,13 +1277,27 @@ export class ReadingEngine {
     }
   }
 
-  retryFailed(): void {
+  retryFailed(only?: string): boolean {
+    let claimed = false;
     for (const [key, job] of this.failed) {
-      if (this.db.jobs.claim(job.kind, job.id, { hash: job.hash, retry: true })) this.queued.set(key, job);
+      if (only && key !== only) continue;
+      if (job.kind === "intel") {
+        const item = this.db.getIntelItem(job.id);
+        if (!item || item.dismissed || item.filteredOut) continue;
+        if (!only && focusReason(item, this.db.getIntelProfile())) continue;
+      }
+      if (!this.db.jobs.claim(job.kind, job.id, { hash: job.hash, retry: true, explicit: Boolean(only) }))
+        continue;
+      claimed = true;
+      this.queued.set(key, { ...job, explicit: Boolean(only) });
+      this.failed.delete(key);
     }
-    this.failed.clear();
-    this.lastError = null;
+    if (only && !claimed) return false;
+    this.lastError = [...this.failed.values()].at(-1)?.error ?? null;
+    clearTimeout(this.resumeTimer);
+    this.resumeAt = null;
     void this.runQueue();
+    return claimed;
   }
 
   private enqueueEntry(entry: LibraryEntry): void {
@@ -1293,7 +1327,7 @@ export class ReadingEngine {
 
   private async runQueue(): Promise<void> {
     if (this.worker) return this.worker;
-    if (this.paused || this.shutdown.signal.aborted || !this.queued.size) return;
+    if (this.paused || this.resumeAt || this.shutdown.signal.aborted || !this.queued.size) return;
     this.worker = this.drainQueue().finally(() => {
       this.worker = null;
       if (this.queued.size && !this.paused && !this.shutdown.signal.aborted) void this.runQueue();
@@ -1313,7 +1347,12 @@ export class ReadingEngine {
         let entry: LibraryEntry | null;
         if (job.kind === "intel") {
           const item = this.db.getIntelItem(job.id);
-          if (!item || item.dismissed || item.filteredOut || focusReason(item, this.db.getIntelProfile())) {
+          if (
+            !item ||
+            item.dismissed ||
+            item.filteredOut ||
+            (!job.explicit && focusReason(item, this.db.getIntelProfile()))
+          ) {
             this.db.jobs.remove(job.kind, job.id);
             continue;
           }
@@ -1327,20 +1366,24 @@ export class ReadingEngine {
         signal.throwIfAborted();
         if (job.kind === "entry" && !job.hash) this.db.jobs.remove(job.kind, job.id);
         else this.db.jobs.complete(job.kind, job.id);
+        this.unavailableCount = 0;
         this.completed++;
         if (this.failed.size === 0) this.lastError = null;
       } catch (error) {
         if (!signal.aborted && this.db.jobs.owns(job.kind, job.id)) {
-          this.failed.set(key, job);
           this.lastError = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+          this.failed.set(key, { ...job, error: this.lastError });
           this.db.jobs.fail(job.kind, job.id, this.lastError);
-          if (error instanceof ModelUnavailableError) {
-            for (const [pendingKey, pending] of this.queued) {
-              if (pendingKey === key || !this.db.jobs.owns(pending.kind, pending.id)) continue;
-              this.db.jobs.fail(pending.kind, pending.id, this.lastError);
-              this.failed.set(pendingKey, pending);
-            }
-            this.queued.clear();
+          if (error instanceof ModelUnavailableError && this.queued.size > 1) {
+            // No other job has run yet. Keep its durable pending state and owner.
+            const wait = Math.min(15, 2 ** this.unavailableCount++) * 60000;
+            this.resumeAt = Date.now() + wait;
+            this.resumeTimer = setTimeout(() => {
+              this.resumeAt = null;
+              void this.runQueue();
+            }, wait);
+            this.resumeTimer.unref();
+            return;
           }
         }
       } finally {
@@ -1576,7 +1619,18 @@ export class ReadingEngine {
     );
     let onCover = Boolean(cover);
     let visibleSection: string | null = null;
+    // Keep paragraph anchors stable even if a fenced block spans blank lines.
+    let fence = "";
     const paragraphs = blocks.map((block, idx) => {
+      const inCode = Boolean(fence);
+      if (entry.kind === "note") {
+        for (const line of block.text.split("\n")) {
+          const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+          if (!marker) continue;
+          if (!fence) fence = marker[1]!;
+          else if (marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = "";
+        }
+      }
       const { stored, anchor } = block;
       const analysis = extractStoredAnalysis(stored?.analysisJson);
       const role = cover?.roles.get(idx);
@@ -1609,6 +1663,7 @@ export class ReadingEngine {
           block.kind === "paragraph" &&
           !author &&
           !isTitle &&
+          !inCode &&
           needsChineseTranslation(block.text) &&
           !isBibliographicRecord(block.text, block.section, indexedReferences),
         translation: analysis?.translation ?? "",
@@ -2004,6 +2059,8 @@ export class ReadingEngine {
           if (!(error instanceof ModelResponseFormatError)) throw error;
         }
         signal.throwIfAborted();
+        if (view.entry.kind === "note" && this.db.getEntry(entryId)?.body !== view.entry.body)
+          throw Error("正文已更改，请重新翻译。");
         const missing: typeof pending = [];
         for (const [idx, target] of wave.entries()) {
           const translated = translations.get(idx);
@@ -2055,7 +2112,6 @@ export class ReadingEngine {
       }
       if (incomplete) {
         const message = "已保留译文，尚有 " + incomplete + " 段需重试。";
-        if (emptyWaves >= 2) throw new ModelUnavailableError(message);
         throw new Error(message);
       }
       return {
@@ -2171,6 +2227,10 @@ export class ReadingEngine {
         },
       });
 
+      const ensureFresh = () => {
+        if (this.db.getEntry(entryId)?.body !== view.entry.body) throw Error("正文已更改，请重新分析。");
+      };
+      ensureFresh();
       modelUsed = `${overviewRes.provider}/${overviewRes.model}`;
       if (overviewRes.data.skim5) {
         const s = overviewRes.data.skim5;
@@ -2297,6 +2357,7 @@ export class ReadingEngine {
           },
         });
 
+        ensureFresh();
         modelUsed = `${cardRes.provider}/${cardRes.model}`;
         const seen = new Set<number>();
         const cards = cardRes.data.cards ?? [];
@@ -2576,7 +2637,9 @@ export class ReadingEngine {
   }
 
   async streamPaperQuestion(input: QuestionInput & { readonly onDelta: (delta: string) => void }) {
+    const before = this.db.getEntry(input.entryId);
     const result = await this.answerQuestion(input, input.onDelta);
+    if (before?.body !== this.db.getEntry(input.entryId)?.body) throw Error("正文已更改，请重新提问。");
     const first = result.sources[0];
     this.db.upsertReadingQuestion({
       entryId: input.entryId,

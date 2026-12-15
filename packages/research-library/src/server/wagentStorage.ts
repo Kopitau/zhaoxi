@@ -1293,6 +1293,32 @@ export function createWagentStorageMethods(deps: {
     return row ? rowToDirectorMessage(row) : null;
   };
 
+  // Stored matches contain display names. Follow stable topic IDs on edits and rollback.
+  const renameMatches = (
+    before: readonly IntelFocusTopicRecord[],
+    after: readonly IntelFocusTopicRecord[],
+  ) => {
+    const normalized = (s: string) => s.trim().toLowerCase();
+    const labels = new Map<string, string>();
+    for (const old of before) {
+      const next = after.find((topic) => topic.id === old.id);
+      if (!next || old.label === next.label) continue;
+      if (before.some((topic) => topic.id !== old.id && normalized(topic.label) === normalized(old.label)))
+        continue;
+      labels.set(normalized(old.label), next.label);
+    }
+    if (!labels.size) return;
+    const update = db.prepare("UPDATE intel_items SET matched_focus_json=? WHERE id=?");
+    for (const row of db
+      .prepare("SELECT id, matched_focus_json FROM intel_items WHERE matched_focus_json <> '[]'")
+      .all()) {
+      const matches = parseJsonOr<unknown>(String(row.matched_focus_json), []);
+      if (!Array.isArray(matches) || matches.some((label) => typeof label !== "string")) continue;
+      const renamed = matches.map((label) => labels.get(normalized(label)) ?? label);
+      if (renamed.some((label, i) => label !== matches[i])) update.run(JSON.stringify(renamed), row.id!);
+    }
+  };
+
   const applyIntelProfilePatch = (input: {
     readonly baseRevision: number;
     readonly patch: IntelProfilePatchRecord;
@@ -1412,6 +1438,7 @@ export function createWagentStorageMethods(deps: {
         db.prepare("DELETE FROM intel_portals WHERE id = ?").run(delId);
       }
 
+      renameMatches(current.currentFocus, nextFocus);
       const nextRevision = current.revision + 1;
       const summaryNote = (input.patch.summary || "更新采编规则").slice(0, 500);
       db.prepare(
@@ -1469,6 +1496,7 @@ export function createWagentStorageMethods(deps: {
         throw new LibraryNotFoundError(`revision:${targetRevision}`);
       }
       const current = getIntelProfile();
+      renameMatches(current.currentFocus, rowToProfile(targetRow).currentFocus);
       const nextRevision = current.revision + 1;
       db.prepare(
         `INSERT INTO intel_profile_revisions (

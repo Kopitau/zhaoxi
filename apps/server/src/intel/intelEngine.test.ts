@@ -875,3 +875,43 @@ it("retries a legacy OpenReview abstract as a PDF on explicit open without delet
     f.close();
   }
 });
+
+it("keeps historical matches through a topic rename and rollback", () => {
+  const f = fixture(async () => response(""));
+  try {
+    const initial = f.db.getIntelProfile();
+    const topic = initial.currentFocus[0]!;
+    const common = {
+      portalId: f.source.id,
+      portalName: f.source.name,
+      category: f.source.category,
+      author: null,
+      publishedAt: null,
+      fetchedAt: "2026-01-01T00:00:00.000Z",
+      rawExcerpt: "Original abstract",
+      whyItMatters: "相关研究",
+      relevanceScore: 80,
+      matchedFocus: [topic.label, "unchanged"],
+      filteredOut: false,
+      filterReason: null,
+    };
+    const [item] = f.db.upsertIntelItems([
+      {
+        ...common,
+        title: "已整理",
+        digestBullets: ["摘要"],
+        dedupeKey: "renamed",
+        url: "https://example.org/rename",
+      },
+    ]);
+    f.db.applyIntelProfilePatch({
+      baseRevision: initial.revision,
+      patch: { summary: "关注主题改名", addFocus: [{ ...topic, label: "强化学习与后训练专题" }] },
+    });
+    expect(f.db.getIntelItem(item!.id)?.matchedFocus).toEqual(["强化学习与后训练专题", "unchanged"]);
+    f.db.rollbackIntelProfile(initial.revision);
+    expect(f.db.getIntelItem(item!.id)?.matchedFocus).toEqual([topic.label, "unchanged"]);
+  } finally {
+    f.close();
+  }
+});

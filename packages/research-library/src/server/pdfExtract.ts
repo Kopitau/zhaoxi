@@ -129,7 +129,10 @@ export function resolvePdfjsAssetLocations(options?: {
   );
 }
 
+type WordRun = { x: number; width: number; text: string };
+
 interface GeometricLine {
+  readonly tokens: WordRun[];
   readonly x: number;
   readonly y: number;
   readonly fontSize: number;
@@ -179,7 +182,62 @@ function joinLineWords(tokens: ReadonlyArray<{ x: number; width: number; text: s
   return out.replace(/[ \t]{2,}/gu, " ").trim();
 }
 
-function normalizePageText(items: ReadonlyArray<PdfjsTextItem>): string {
+// Some generators emit both columns one baseline at a time. Only reorder
+// consecutive pairs of prose lines with a stable gutter. Short table cells,
+// isolated captions and the usual column-major PDF stream keep their order.
+function orderColumns(lines: GeometricLine[]): GeometricLine[] {
+  const ordered: GeometricLine[] = [];
+  const pairs: { left: GeometricLine; right: GeometricLine; original: GeometricLine[] }[] = [];
+  function flush() {
+    if (pairs.length >= 4) {
+      for (const pair of pairs) ordered.push(pair.left);
+      for (const pair of pairs) ordered.push(pair.right);
+    } else {
+      for (const pair of pairs) ordered.push(...pair.original);
+    }
+    pairs.length = 0;
+  }
+  function prose(line: GeometricLine) {
+    return !FIGURE_CAPTION_RE.test(line.text) && (line.text.match(/[a-z]{2,}/giu)?.length ?? 0) >= 5;
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const next = lines[i + 1];
+    const size = line.fontSize;
+    const separate = next && Math.abs(next.y - line.y) < size * 0.3 && next.x > line.x + 14 * size;
+    const runs = separate ? line.tokens.concat(next.tokens) : line.tokens;
+    const split = runs.findIndex((r, j) => {
+      const prev = runs[j - 1];
+      return prev && prev.width > 0 && r.x - prev.x - prev.width >= 1.4 * size && r.x - line.x >= 14 * size;
+    });
+    if (split > 0 && (!separate || split === line.tokens.length)) {
+      const leftRuns = runs.slice(0, split);
+      const rightRuns = runs.slice(split);
+      const left = { ...line, tokens: leftRuns, text: joinLineWords(leftRuns) };
+      const right = { ...line, x: rightRuns[0]!.x, tokens: rightRuns, text: joinLineWords(rightRuns) };
+      if (prose(left) && prose(right)) {
+        const prior = pairs.at(-1);
+        if (
+          prior &&
+          (Math.abs(prior.left.x - left.x) > size * 1.6 ||
+            Math.abs(prior.right.x - right.x) > size * 1.6 ||
+            prior.left.y - left.y < size * 0.7 ||
+            prior.left.y - left.y > size * 2)
+        )
+          flush();
+        pairs.push({ left, right, original: separate ? [line, next] : [line] });
+        if (separate) i++;
+        continue;
+      }
+    }
+    flush();
+    ordered.push(line);
+  }
+  flush();
+  return ordered;
+}
+
+export function normalizePageText(items: ReadonlyArray<PdfjsTextItem>): string {
   const hasGeometry = items.some(
     (it) => Array.isArray(it.transform) && it.transform.length >= 6 && typeof it.str === "string",
   );
@@ -201,7 +259,7 @@ function normalizePageText(items: ReadonlyArray<PdfjsTextItem>): string {
   }
 
   // Group text runs into visual lines using PDF baseline Y coordinates
-  const lines: GeometricLine[] = [];
+  const rawLines: GeometricLine[] = [];
   let curTokens: Array<{ x: number; width: number; text: string }> = [];
   let curY: number | null = null;
   let curX = 0;
@@ -211,7 +269,8 @@ function normalizePageText(items: ReadonlyArray<PdfjsTextItem>): string {
     if (curTokens.length === 0 || curY === null) return;
     const text = joinLineWords(curTokens);
     if (text.length > 0) {
-      lines.push({
+      rawLines.push({
+        tokens: curTokens,
         x: curX,
         y: curY,
         fontSize: median(curFontSizes, 10),
@@ -262,6 +321,7 @@ function normalizePageText(items: ReadonlyArray<PdfjsTextItem>): string {
   }
   flushLine();
 
+  const lines = orderColumns(rawLines);
   if (lines.length === 0) return "";
 
   // Compute body font size and typical line step for paragraph/heading detection

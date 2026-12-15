@@ -375,6 +375,9 @@ function Reader({
   const lastRequest = useRef(0);
   const priorMode = useRef<ReadingMode>(mode);
   const queuedEdit = useRef<Promise<unknown>>(Promise.resolve());
+  const [history, setHistory] = useState<ReadingPoint[]>([]);
+  const position = useRef(point);
+  position.current = point;
   const currentAnchor = useRef(point.anchor);
   currentAnchor.current = point.anchor;
 
@@ -481,6 +484,16 @@ function Reader({
     [choosePoint],
   );
 
+  const returnPoint = () => {
+    const previous = history.at(-1);
+    if (!previous) return;
+    setHistory(history.slice(0, -1));
+    choosePoint(previous);
+    setDepth("full");
+    setTarget(previous);
+    setSelection(null);
+  };
+
   const jump = useCallback(
     (page: number, anchor?: string) => {
       if (!Number.isSafeInteger(page) || page < 1 || page > doc.totalPages) {
@@ -504,6 +517,9 @@ function Reader({
         paragraphs.find((p) => p.physicalPage === page && isReadingBody(p)) ||
         paragraphs.find((p) => p.physicalPage === page);
       const next = { page, anchor: paragraph?.anchor ?? null };
+      const previous = position.current;
+      if (previous.page !== next.page || previous.anchor !== next.anchor)
+        setHistory((old) => [...old.slice(-49), previous]);
       choosePoint(next);
       setDepth("full");
       setTarget(anchor || mode === "torto_focus" ? next : { page, anchor: null });
@@ -724,6 +740,11 @@ function Reader({
         setAltPeek(true);
         return;
       }
+      if (event.altKey && event.key === "ArrowLeft" && history.length) {
+        event.preventDefault();
+        returnPoint();
+        return;
+      }
       if (event.altKey) return;
       const key = event.key.toLowerCase();
       const interactive = node.closest("a,button,summary,[role=button]");
@@ -802,6 +823,7 @@ function Reader({
         onBack={onBack}
         onTranslate={translate}
         onAnalyze={analyze}
+        onReturnPoint={history.length ? returnPoint : undefined}
         onJump={jump}
         onLegacy={setLegacyPage}
         onJumpSection={(section) => jump(section.startPage, paragraphs[section.startParagraph]?.anchor)}

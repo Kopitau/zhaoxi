@@ -370,6 +370,8 @@ export interface JobStatus {
     completed: number;
     failed: number;
     lastError: string | null;
+    resumeAt?: number | null;
+    failures?: { key: string; title: string; error: string }[];
     activeTitle: string | null;
   };
 }
@@ -445,6 +447,7 @@ export const wagentApi = {
       paused: boolean;
       dailyTime: string;
       retry: boolean;
+      retryReading: string;
       backfill: boolean;
       translateFiles: boolean;
     }>,

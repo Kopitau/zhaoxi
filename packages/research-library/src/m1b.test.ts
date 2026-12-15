@@ -284,6 +284,34 @@ describe("M1b blobs, PDF extraction, SSRF web fetch, and MCP read", () => {
     expect(bounded.pages[2]?.extractionStatus).toBe("skipped");
   });
 
+  it("requires a full arXiv article and refuses conference session pages even after redirects", async () => {
+    const abs = "https://arxiv.org/abs/2612.12345";
+    const html = "https://arxiv.org/html/2612.12345";
+    const session = "https://iclr.cc/virtual/2023/oral/12695";
+    const text = "Policy learning via reinforcement learning and post-training. ".repeat(40);
+    const doc = (body: string) => ({
+      statusCode: 200,
+      headers: { "content-type": "text/html" },
+      body: Buffer.from(`<html><body><article><h1>Test</h1>${body}</article></body></html>`),
+    });
+    const dnsResolver = async () => [{ address: "93.184.216.34", family: 4 as const }];
+    const summary = { dnsResolver, requestHop: async () => doc(`<p>Abstract: ${text}</p>`) };
+    await expect(fetchWebArticle(abs, summary)).rejects.toThrow("全文");
+    await expect(fetchWebArticle(session, summary)).rejects.toThrow("ICLR");
+    const paper = doc(`<section class="ltx_section"><h2>Methods</h2><p>${text}</p></section>`);
+    const redirected = (location: string) => ({
+      dnsResolver,
+      requestHop: async ({ url }: { url: URL }) =>
+        url.href === location ? paper : { statusCode: 302, headers: { location }, body: Buffer.alloc(0) },
+    });
+    await expect(fetchWebArticle(abs, redirected(abs))).rejects.toThrow("全文");
+    await expect(fetchWebArticle("https://example.com/", redirected(session))).rejects.toThrow("ICLR");
+    await expect(fetchWebArticle(abs, redirected(html + "v2"))).resolves.toMatchObject({
+      finalUrl: html + "v2",
+      body: expect.stringContaining("Methods"),
+    });
+  });
+
   it("enforces hop-by-hop DNS-pinned SSRF protection and extracts web/WeChat HTML", async () => {
     expect(isGloballyRoutableAddress("127.0.0.1")).toBe(false);
     expect(isGloballyRoutableAddress("10.0.0.5")).toBe(false);

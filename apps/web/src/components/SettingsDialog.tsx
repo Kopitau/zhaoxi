@@ -87,12 +87,42 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
         ))}
       </div>
       {reading.activeTitle && <p className="help-text">正在处理 · {reading.activeTitle}</p>}
+      {reading.resumeAt && (
+        <p className="help-text">
+          模型暂不可用，剩余任务将在 {new Date(reading.resumeAt).toLocaleTimeString()} 后继续。
+        </p>
+      )}
+      {!!reading.failures?.length && (
+        <details>
+          <summary>查看全文翻译失败项（{reading.failed}）</summary>
+          <p className="help-text">
+            批量重试会跳过当前关注范围外的资讯。单篇重试可单独翻译该篇，保留已有译文。
+          </p>
+          <div className="form-stack" style={{ maxHeight: 280, overflowY: "auto" }}>
+            {reading.failures.map((f) => (
+              <div className="row" key={f.key}>
+                <div style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
+                  <strong>{f.title}</strong>
+                  <div className="help-text">{f.error}</div>
+                </div>
+                <button
+                  className="btn"
+                  disabled={busy || reading.paused}
+                  onClick={() => void change({ retryReading: f.key }, "已安排单篇重试。")}
+                >
+                  重试此篇
+                </button>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
       {!!errors.length && <Notice error text={errors.join(" · ")} />}
       <div className="row wrap">
         <button
           className="btn"
           disabled={busy || intel.paused || intel.failed + reading.failed === 0}
-          onClick={() => void change({ retry: true }, "已重新排队。")}
+          onClick={() => void change({ retry: true }, "已请求重试符合条件的任务。")}
         >
           <RefreshCw size={14} />
           重试失败项

@@ -885,6 +885,16 @@ function isTransientNetworkError(err: unknown): boolean {
   return /socket disconnected before secure TLS|ECONNRESET|ETIMEDOUT|socket hang up/iu.test(msg);
 }
 
+const arxivPaperUrl =
+  /^https?:\/\/(?:www\.)?arxiv\.org\/(abs|html)\/(\d{4}\.\d{4,5}(?:v\d+)?)\/?(?:[?#]|$)/iu;
+const missingPaper = "暂未取得论文全文，请稍后重试或导入 PDF。";
+
+function rejectConferenceSession(url: string): void {
+  if (/^https?:\/\/(?:www\.)?iclr\.cc\/virtual\/\d{4}\//iu.test(url)) {
+    throw new Error("ICLR 会议介绍页仅提供论文信息。" + missingPaper);
+  }
+}
+
 async function fetchArxivFullHtmlPaper(
   arxivId: string,
   originalUrl: string,
@@ -899,6 +909,11 @@ async function fetchArxivFullHtmlPaper(
       },
     );
     if (!htmlDoc.contentType.includes("text/html")) return null;
+    // arXiv may redirect an unavailable HTML version to a long abstract page.
+    const paper = arxivPaperUrl.exec(htmlDoc.finalUrl);
+    if (paper?.[1] !== "html" || !paper[2]) return null;
+    if (paper[2] !== arxivId && paper[2].replace(/v\d+$/u, "") !== arxivId) return null;
+    if (!/<section\b[^>]*class\s*=\s*["'][^"']*\bltx_section\b/iu.test(htmlDoc.text)) return null;
     // Strip the bibliography section so the full paper prose + math fits cleanly within LIBRARY_MAX_BODY_CHARS.
     const withoutBib = htmlDoc.text
       .replace(
@@ -913,7 +928,7 @@ async function fetchArxivFullHtmlPaper(
     if (extracted.body.length < 1_200) return null;
     const cleanTitle = extracted.title.replace(/^\[[\d.v]+\]\s*/u, "").trim();
     return {
-      finalUrl: originalUrl,
+      finalUrl: arxivPaperUrl.test(originalUrl) ? htmlDoc.finalUrl : originalUrl,
       kind: "web",
       title: cleanTitle || `arXiv:${arxivId}`,
       body: extracted.body,
@@ -1134,16 +1149,18 @@ export async function fetchWebArticle(
       return cleanPaper;
     }
   }
-  const arxivAbsMatch =
-    /^https?:\/\/(?:www\.)?arxiv\.org\/abs\/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)/iu.exec(trimmedUrl);
-  if (arxivAbsMatch?.[1] && !options.requestHop) {
-    const fullArxiv = await fetchArxivFullHtmlPaper(arxivAbsMatch[1], trimmedUrl, options);
-    if (fullArxiv) {
-      return fullArxiv;
-    }
+  const normalized = normalizeLibraryUrl(trimmedUrl) ?? trimmedUrl;
+  rejectConferenceSession(normalized);
+  const arxivId = arxivPaperUrl.exec(normalized)?.[2];
+  if (arxivId) {
+    const fullArxiv = await fetchArxivFullHtmlPaper(arxivId, normalized, options);
+    if (fullArxiv) return fullArxiv;
+    throw new Error(missingPaper);
   }
 
   const { finalUrl, contentType, text } = await fetchPublicTextDocument(rawUrl, options);
+  rejectConferenceSession(finalUrl);
+  if (arxivPaperUrl.exec(finalUrl)?.[1] === "abs") throw new Error(missingPaper);
   const currentUrl = new URL(finalUrl);
 
   const isHtml = contentType.includes("text/html") || contentType.includes("application/xhtml");

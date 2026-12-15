@@ -135,6 +135,9 @@ describe("standalone desktop service", () => {
     for (const body of [
       { backfill: "false" },
       { retry: 1 },
+      { retryReading: true },
+      { retryReading: "" },
+      { retryReading: "intel:" },
       { paused: "false" },
       { translateFiles: "false" },
       { dailyTime: "25:61" },

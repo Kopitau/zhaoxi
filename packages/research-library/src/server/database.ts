@@ -100,7 +100,7 @@ import {
   validateTextImportFile,
 } from "../validation.ts";
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 const MAX_QUERY_TERMS = 8;
 const MAX_MATCHED_PAGES_PER_SUMMARY = 8;
 const VALID_PAGE_STATUSES: ReadonlySet<string> = new Set(LIBRARY_PAGE_EXTRACTION_STATUSES);
@@ -1355,6 +1355,11 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
             }
           }
 
+          if (finalBody !== current.body) {
+            db.prepare(
+              "DELETE FROM reading_insights WHERE entry_id=? AND kind IN ('skim5','quiz5','figure_guides')",
+            ).run(id);
+          }
           const result = updateEntryStmt.run(
             finalTitle,
             finalUrl,

@@ -1387,6 +1387,120 @@ describe("zhaoxi relay contract", () => {
     expect(db.listEntries().total).toBe(2);
   });
 
+  it("retries an unconfirmed unread and restore across restarts and clears every remote alias", async () => {
+    let items: Json[] = ["article", "alias"].map((id) => ({
+      id,
+      title: "论文",
+      url,
+      openedAt: "2026-12-01",
+      dismissed: true,
+      custom: id,
+    }));
+    let confirmed = false;
+    const { engine, db, fetchFn, configPath, writes } = fixture(
+      (endpoint, init) => {
+        if (endpoint === "hub/intel") return Response.json({ items, profile_revision: 1 });
+        if (endpoint === "hub/mac/sync-intel") {
+          if (confirmed) items = JSON.parse(String(init.body)).items;
+          return Response.json({ items, profile_revision: 1 });
+        }
+      },
+      { syncLibrary: false },
+    );
+    await engine.syncNow();
+    const id = db.listIntelItems({ includeDismissed: true })[0]!.id;
+    expect(db.getIntelItem(id)?.openedAt).toBeTruthy();
+    db.updateIntelItemState({ id, markUnread: true, dismissed: false });
+    expect((await engine.syncNow()).ok).toBe(false);
+    confirmed = true;
+    const next = new VpsSyncEngine({ db, fetchFn, configPath });
+    expect((await next.syncNow()).ok).toBe(true);
+    for (const row of items) expect(row).toMatchObject({ openedAt: null, dismissed: false, custom: row.id });
+    await next.syncNow();
+    expect(writes).toHaveLength(2);
+    expect(db.getIntelItem(id)).toMatchObject({ openedAt: null, dismissed: false });
+  });
+
+  it("merges independent flag edits and allows a repeated dismissal after a remote restore", async () => {
+    let item: Json = { id: "i", title: "论文", url, openedAt: "2026-12-01", dismissed: false };
+    const { engine, db, writes } = fixture(
+      (endpoint, init) => {
+        if (endpoint === "hub/intel") return Response.json({ items: [item], profile_revision: 1 });
+        if (endpoint === "hub/mac/sync-intel") {
+          item = JSON.parse(String(init.body)).items[0];
+          return Response.json({ items: [item], profile_revision: 1 });
+        }
+      },
+      { syncLibrary: false },
+    );
+    await engine.syncNow();
+    const id = db.listIntelItems()[0]!.id;
+    item.openedAt = null;
+    db.updateIntelItemState({ id, dismissed: true });
+    await engine.syncNow();
+    expect(item).toMatchObject({ openedAt: null, dismissed: true });
+    expect(db.getIntelItem(id)).toMatchObject({ openedAt: null, dismissed: true });
+    item.dismissed = false;
+    await engine.syncNow();
+    expect(db.getIntelItem(id)?.dismissed).toBe(false);
+    expect(writes).toHaveLength(1);
+    db.updateIntelItemState({ id, dismissed: true });
+    await engine.syncNow();
+    expect(item.dismissed).toBe(true);
+    expect(writes).toHaveLength(2);
+  });
+
+  it("pulls explicit reversals in pull-only mode without pushing personal edits", async () => {
+    const item: Json = { id: "i", title: "论文", url, openedAt: "2026-12-01", dismissed: true };
+    const { engine, db, writes } = fixture(
+      (endpoint) =>
+        endpoint === "hub/intel" ? Response.json({ items: [item], profile_revision: 1 }) : undefined,
+      { syncLibrary: false, syncMode: "pull_only" },
+    );
+    await engine.syncNow();
+    const id = db.listIntelItems({ includeDismissed: true })[0]!.id;
+    item.openedAt = null;
+    item.dismissed = false;
+    await engine.syncNow();
+    expect(db.getIntelItem(id)).toMatchObject({ openedAt: null, dismissed: false });
+    const local = db.updateIntelItemState({ id, markOpened: true, dismissed: true });
+    await engine.syncNow();
+    expect(db.getIntelItem(id)).toEqual(local);
+    expect(writes).toHaveLength(0);
+    engine.updateConfig({ syncMode: "push_and_pull" });
+    await engine.syncNow();
+    expect(writes[0]?.body.items).toMatchObject([{ openedAt: local.openedAt, dismissed: true }]);
+  });
+
+  it("pushes restorations in push-only mode and leaves other remote edits alone", async () => {
+    let item: Json = { id: "i", title: "论文", url, openedAt: "2026-12-01", dismissed: true };
+    const { engine, db, writes } = fixture(
+      (endpoint, init) => {
+        if (endpoint === "hub/intel") return Response.json({ items: [item], profile_revision: 1 });
+        if (endpoint === "hub/mac/sync-intel") {
+          item = JSON.parse(String(init.body)).items[0];
+          return Response.json({ items: [item], profile_revision: 1 });
+        }
+      },
+      { syncLibrary: false },
+    );
+    await engine.syncNow();
+    engine.updateConfig({ syncMode: "push_only" });
+    const id = db.listIntelItems({ includeDismissed: true })[0]!.id;
+    db.updateIntelItemState({ id, markUnread: true, dismissed: false });
+    await engine.syncNow();
+    expect(item).toMatchObject({ openedAt: null, dismissed: false });
+    item.openedAt = "2026-12-05";
+    await engine.syncNow();
+    expect(db.getIntelItem(id)?.openedAt).toBeNull();
+    expect(item.openedAt).toBe("2026-12-05");
+    expect(writes).toHaveLength(1);
+    engine.updateConfig({ syncMode: "push_and_pull" });
+    await engine.syncNow();
+    expect(db.getIntelItem(id)?.openedAt).toBeTruthy();
+    expect(writes).toHaveLength(1);
+  });
+
   it("keeps personal reading state when another machine posts a new version of an Intel item", async () => {
     let remoteVersion = 1;
     const { engine, db, writes } = fixture(

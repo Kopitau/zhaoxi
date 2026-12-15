@@ -375,7 +375,14 @@ function verifyIntelSnapshot(snap: Row): asserts snap is Row & { items: Row[] } 
   for (const item of snap.items) {
     const row = asRow(item);
     const id = text(row.id);
-    if (!id || ids.has(id) || !text(row.title)) throw invalid();
+    if (
+      !id ||
+      ids.has(id) ||
+      !text(row.title) ||
+      (row.openedAt != null && typeof row.openedAt !== "string") ||
+      (row.dismissed !== undefined && typeof row.dismissed !== "boolean")
+    )
+      throw invalid();
     ids.add(id);
   }
   if (snap.brief != null) {
@@ -643,6 +650,26 @@ function intelKey(item: IntelItemRecord): string {
   return item.url ? "url:" + normalizeLookupUrl(item.url) : item.dedupeKey || "vps:" + fingerprint(item.id);
 }
 
+type IntelFlags = { openedAt: boolean; dismissed: boolean };
+
+function intelFlags(item: { openedAt?: unknown; dismissed?: unknown }): IntelFlags {
+  return { openedAt: Boolean(item.openedAt), dismissed: item.dismissed === true };
+}
+
+// Different IDs can represent the same URL. A changed alias takes precedence
+// over an untouched one, including when the edit clears a previous flag.
+function changedFlag(
+  aliases: { current: IntelFlags; previous: Row }[],
+  field: keyof IntelFlags,
+): boolean | undefined {
+  let cleared = false;
+  for (const { current, previous } of aliases) {
+    if (current[field] && !previous[field]) return true;
+    if (!current[field] && previous[field]) cleared = true;
+  }
+  return cleared ? false : undefined;
+}
+
 type IntelContent = Pick<IntelItemRecord, "title" | "digestBullets" | "fetchedAt">;
 
 function compareIntel(a: IntelContent, b: IntelContent): number {
@@ -769,12 +796,12 @@ class SyncRun {
     const timestamp = text(remote.updated_at) || "1970-01-01T00:00:00.000Z";
     const toImport: UpsertIntelItemRecordInput[] = [];
     const incoming = new Map<string, { row: Row; item: UpsertIntelItemRecordInput }>();
-    const remoteOpened = new Set<string>();
-    const remoteDismissed = new Set<string>();
+    const remoteAliases = new Map<string, Row[]>();
     const rows = remote.items.map((row) => ({ row, item: incomingItem(row, timestamp)! }));
     for (const { row, item } of rows) {
-      if (row.openedAt) remoteOpened.add(item.dedupeKey);
-      if (row.dismissed === true) remoteDismissed.add(item.dedupeKey);
+      const aliases = remoteAliases.get(item.dedupeKey) ?? [];
+      aliases.push(row);
+      remoteAliases.set(item.dedupeKey, aliases);
       const old = incoming.get(item.dedupeKey);
       if (!old || compareIntel(item, old.item) > 0) incoming.set(item.dedupeKey, { row, item });
     }
@@ -806,28 +833,88 @@ class SyncRun {
       byKey.set(key, saved);
       this.counts.intelPulled += 1;
     }
+    const localAliases = new Map<string, IntelItemRecord[]>();
     for (const item of local) {
       const key = intelKey(item);
       remoteIds.set(item.id, text(incoming.get(key)?.row.id) || byKey.get(key)!.id);
+      const aliases = localAliases.get(key) ?? [];
+      aliases.push(item);
+      localAliases.set(key, aliases);
     }
-    if (this.allowPull) {
-      for (const { row, item } of rows) {
-        const key = item.dedupeKey;
-        const saved = byKey.get(key);
-        if (!saved) continue;
-        localIds.set(text(row.id), saved.id);
-        const markOpened = Boolean(row.openedAt && !saved.openedAt);
-        const dismissed = row.dismissed === true && !saved.dismissed;
-        if (markOpened || dismissed) {
-          byKey.set(
-            key,
-            this.db.updateIntelItemState({
-              id: saved.id,
-              markOpened,
-              dismissed: saved.dismissed || dismissed,
-            }),
-          );
+    const stateKey = "intel-state:" + fingerprint(this.config.deviceToken);
+    const oldState = this.previous(stateKey);
+    const nextState: Row = {};
+    const saveState = () => {
+      if (fingerprint(oldState) !== fingerprint(nextState)) this.remember(stateKey, nextState);
+    };
+    let stateChanged = false;
+    for (const [key, aliases] of remoteAliases) {
+      const saved = byKey.get(key);
+      if (!saved) continue;
+      const locals = (localAliases.get(key) ?? [saved]).map((item) => {
+        const id = fingerprint(["local", key, item.id]);
+        return { id, item, current: intelFlags(item), previous: asRow(oldState[id]) };
+      });
+      const remotes = aliases.map((row) => {
+        if (this.allowPull) localIds.set(text(row.id), saved.id);
+        const id = fingerprint(["remote", key, row.id]);
+        const previous = asRow(oldState[id]);
+        const current = intelFlags(row);
+        // Legacy content-only snapshots do not express a restore or an unread action.
+        if (row.openedAt === undefined) current.openedAt = previous.openedAt === true;
+        if (row.dismissed === undefined) current.dismissed = previous.dismissed === true;
+        return { id, row, current, previous };
+      });
+      const resolve = (field: keyof IntelFlags) => {
+        const localEdit = this.allowPush ? changedFlag(locals, field) : undefined;
+        const remoteEdit = this.allowPull ? changedFlag(remotes, field) : undefined;
+        return localEdit ?? remoteEdit;
+      };
+      const opened = resolve("openedAt");
+      const dismissed = resolve("dismissed");
+      // A disabled direction may still have unsent edits. Only advance its
+      // baseline for fields actually reconciled by the other direction.
+      const baseline = (enabled: boolean, previous: Row, result: IntelFlags) => ({
+        openedAt: enabled || opened !== undefined ? result.openedAt : previous.openedAt,
+        dismissed: enabled || dismissed !== undefined ? result.dismissed : previous.dismissed,
+      });
+      for (const { id, item, current, previous } of locals) {
+        let result = item;
+        if (
+          this.allowPull &&
+          ((opened !== undefined && opened !== current.openedAt) ||
+            (dismissed !== undefined && dismissed !== current.dismissed))
+        ) {
+          result = this.db.updateIntelItemState({
+            id: item.id,
+            markOpened: opened === true,
+            markUnread: opened === false,
+            dismissed,
+          });
+          if (item.id === saved.id) byKey.set(key, result);
         }
+        nextState[id] = baseline(this.allowPush, previous, intelFlags(result));
+      }
+      // Preserve historical aliases on first import; an explicit reversal
+      // must clear every copy so a stale positive flag cannot reappear.
+      const pushOpened = opened && remotes.some((r) => r.current.openedAt) ? undefined : opened;
+      const pushDismissed = dismissed && remotes.some((r) => r.current.dismissed) ? undefined : dismissed;
+      const openedAt = locals.find(({ item }) => item.openedAt)?.item.openedAt;
+      for (const { id, row, current, previous } of remotes) {
+        const result = { ...current };
+        const updateOpened = pushOpened !== undefined && pushOpened !== current.openedAt;
+        const updateDismissed = pushDismissed !== undefined && pushDismissed !== current.dismissed;
+        if (this.allowPush && (updateOpened || updateDismissed)) {
+          merged.set(text(row.id), {
+            ...row,
+            ...(updateOpened ? { openedAt: pushOpened ? openedAt : null } : {}),
+            ...(updateDismissed ? { dismissed: pushDismissed } : {}),
+          });
+          if (updateOpened) result.openedAt = pushOpened;
+          if (updateDismissed) result.dismissed = pushDismissed;
+          stateChanged = true;
+        }
+        nextState[id] = baseline(this.allowPull, previous, result);
       }
     }
 
@@ -930,20 +1017,18 @@ class SyncRun {
         if (item.portalId.startsWith("vps-")) continue;
         if (merged.has(item.id)) throw new RelayError("同一资讯编号指向不同来源，已保留两端内容");
         merged.set(item.id, { ...item });
+        if (this.allowPush) {
+          nextState[fingerprint(["local", key, item.id])] = intelFlags(item);
+          nextState[fingerprint(["remote", key, item.id])] = intelFlags(item);
+        }
       } else {
-        const remoteItem = match.row;
-        const newer = compareIntel(item, match.item) > 0;
-        if (
-          !newer &&
-          !(item.openedAt && !remoteOpened.has(key)) &&
-          !(item.dismissed && !remoteDismissed.has(key))
-        )
-          continue;
-        const id = text(remoteItem.id);
+        if (compareIntel(item, match.item) <= 0) continue;
+        const id = text(match.row.id);
+        const remoteItem = merged.get(id)!;
         // Preserve any server-only metadata and the other desktop's links.
         merged.set(id, {
           ...remoteItem,
-          ...(newer ? item : {}),
+          ...item,
           id,
           portalId: remoteItem.portalId || item.portalId,
           dedupeKey: remoteItem.dedupeKey || item.dedupeKey,
@@ -951,17 +1036,17 @@ class SyncRun {
           savedEntryId: remoteItem.savedEntryId || item.savedEntryId,
           savedToModuleId: remoteItem.savedToModuleId || item.savedToModuleId,
           sentToT3At: remoteItem.sentToT3At || item.sentToT3At,
-          dismissed: item.dismissed || remoteItem.dismissed === true,
-          openedAt: text(remoteItem.openedAt) || item.openedAt || null,
+          dismissed: remoteItem.dismissed,
+          openedAt: remoteItem.openedAt,
         });
       }
       hasLocalChange = true;
     }
     if (
       !this.allowPush ||
-      previous.sentHash === changeHash ||
-      !(newerProfile || newerBrief || hasLocalChange)
+      (!stateChanged && (previous.sentHash === changeHash || !(newerProfile || newerBrief || hasLocalChange)))
     ) {
+      saveState();
       if (previous.changeHash !== changeHash || previous.briefHash !== checkpoint.briefHash) {
         this.remember("intel", { ...checkpoint, sentHash: previous.sentHash });
       }
@@ -1015,11 +1100,19 @@ class SyncRun {
     if (
       ack.profile_revision !== payload.profile_revision ||
       ack.items.length !== merged.size ||
-      ack.items.some((item) => !merged.has(text(item.id))) ||
+      ack.items.some((item) => {
+        const expected = merged.get(text(item.id));
+        return (
+          !expected ||
+          Boolean(expected.openedAt) !== Boolean(item.openedAt) ||
+          Boolean(expected.dismissed) !== Boolean(item.dismissed)
+        );
+      }) ||
       issueHash(ack.brief) !== issueHash(payload.brief)
     ) {
       throw new RelayError("服务端未确认完整的资讯和简报");
     }
+    saveState();
     this.remember("intel", { ...checkpoint, briefHash: issueHash(payload.brief), sentHash: changeHash });
     this.counts.intelPushed = payload.items.length;
   }

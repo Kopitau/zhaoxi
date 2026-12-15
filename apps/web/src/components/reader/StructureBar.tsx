@@ -182,6 +182,7 @@ export function StructureBar({
   onBack,
   onTranslate,
   onAnalyze,
+  onReturnPoint,
   onJump,
   onJumpSection,
   onJumpFigure,
@@ -215,6 +216,7 @@ export function StructureBar({
   onBack: () => void;
   onTranslate: () => void;
   onAnalyze: () => void;
+  onReturnPoint?: (() => void) | undefined;
   onJump: (page: number, anchor?: string) => void;
   onJumpSection: (section: DocumentSection) => void;
   onJumpFigure: (figure: DocumentFigure) => void;
@@ -450,6 +452,17 @@ export function StructureBar({
       </div>
 
       <div className="dr-zrow2">
+        {onReturnPoint && (
+          <button
+            type="button"
+            className="dr-tool"
+            aria-label="返回上一阅读位置"
+            title="返回上一阅读位置 (Alt + ←)"
+            onClick={onReturnPoint}
+          >
+            <ArrowLeft size={15} />
+          </button>
+        )}
         <button
           type="button"
           className="dr-tool dr-toc-button"
