@@ -1,3 +1,4 @@
+import { citedReferences, referenceParagraph, referenceTarget } from "./citationTarget.ts";
 import { describe, expect, it } from "vitest";
 import type { DocumentParagraph } from "../../api.ts";
 import { firstReadingPoint, hasMargin, isReadingBody, pdfTitleParts } from "./reading.ts";
@@ -49,5 +50,33 @@ describe("PDF title presentation", () => {
     const edited = row(3, { note: "保留这条批注", edited: true, translation: "手改" });
     expect(isReadingBody(edited)).toBe(true);
     expect(hasMargin(edited)).toBe(true);
+  });
+});
+
+describe("reference navigation", () => {
+  const refs = [1, 2, 3, 4, 5].map((index) => ({
+    index,
+    key: "[" + index + "]",
+    physicalPage: 7,
+    rawText: "A. Writer. Paper " + index + " with a long title continued on the next page.",
+    title: null,
+    authors: "A. Writer",
+    year: null,
+    doi: null,
+  }));
+  it("keeps citation order and resolves a range with full-width punctuation", () => {
+    expect(citedReferences("See [ 4，1–3 ] and [2].", refs).map((r) => r.index)).toEqual([4, 1, 2, 3]);
+    expect(citedReferences("[1–9999] and [5]", refs).map((r) => r.index)).toEqual([1, 5]);
+  });
+  it("finds a split bibliography entry instead of the top of the page or an inline mention", () => {
+    const rows = [
+      row(0, { physicalPage: 7, original: "See [2] for more details." }),
+      row(1, { physicalPage: 7, original: "[1] A. Writer. Paper 1 with a long title" }),
+      row(2, { physicalPage: 7, original: "[2] A. Writer. Pa-\nper 2 with a long title" }),
+    ];
+    const key = referenceTarget(refs[1]!);
+    expect(referenceParagraph(7, key, refs, rows)?.anchor).toBe("anchor-2");
+    expect(referenceParagraph(8, key, refs, rows)).toBeUndefined();
+    expect(referenceParagraph(7, "reference:9", refs, rows)).toBeUndefined();
   });
 });

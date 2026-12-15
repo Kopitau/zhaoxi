@@ -239,3 +239,25 @@ describe("packages/research-library/reader pure algorithms", () => {
     expect(removeGlossaryTerm(roundtrip, "attention", "zh")).toHaveLength(1);
   });
 });
+
+it("does not turn year headings, decimals or appendix tables into numbered citations", () => {
+  const refs = extractReferences([
+    {
+      physicalPage: 4,
+      text: [
+        "References",
+        "2019. A study of language learning.",
+        "",
+        "0.40 Gram matrix in this ablation.",
+        "",
+        "1. Chen. Learning representations. 2024.",
+        "Figure 1: Interleaved caption.",
+        "2) Lee. Another reference. 2025.",
+        "Appendix A. Additional experiments",
+        "[3] Example item in a table.",
+      ].join("\n"),
+    },
+  ]);
+  expect(refs.filter((r) => r.index !== null).map((r) => r.index)).toEqual([1, 2]);
+  expect(refs.at(-1)?.rawText).not.toContain("Appendix");
+});

@@ -46,11 +46,33 @@ async function download(url, limit) {
   return Buffer.concat(chunks);
 }
 
-export function swap(source, dest, backup, names) {
+// Windows can keep the executable or a WebView DLL locked briefly after exit.
+// Retry the individual rename, including rollback moves, without restarting the swap.
+function renameWithRetry(from, to, rename, wait) {
+  for (let attempt = 0; ; attempt++) {
+    try { return rename(from, to); }
+    catch (error) {
+      if (attempt >= 6 || !["EBUSY", "EPERM", "EACCES"].includes(error.code)) throw error;
+      wait(Math.min(100 * 2 ** attempt, 1500));
+    }
+  }
+}
+
+export function checkWindowsBundle(root) {
+  for (const file of ["zhaoxi.exe", "service/runtime/node.exe", "service/server.mjs",
+    "service/mcp.mjs", "service/web/index.html", "service/updater.mjs", "service/update.pub",
+    "tools/wagent-mcp.cmd"]) {
+    const info = fs.lstatSync(path.join(root, file), { throwIfNoEntry: false });
+    if (!info?.isFile() || !info.size) throw Error("Windows 更新包不完整，缺少 " + file);
+  }
+}
+
+export function swap(source, dest, backup, names, rename = fs.renameSync, wait = ms =>
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
   const undo = [];
   function move(a, b) {
-    fs.renameSync(a, b);
-    undo.push(() => fs.renameSync(b, a));
+    renameWithRetry(a, b, rename, wait);
+    undo.push(() => renameWithRetry(b, a, rename, wait));
   }
   try {
     for (const name of names) {
@@ -59,7 +81,11 @@ export function swap(source, dest, backup, names) {
       move(path.join(source, name), target);
     }
   } catch (e) {
-    for (const restore of undo.reverse()) restore();
+    const errors = [];
+    for (const restore of undo.reverse()) {
+      try { restore(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError([e, ...errors], "安装未完成，请保留备份目录 " + backup);
     throw e;
   }
 }
@@ -101,6 +127,7 @@ async function prepare(current, action) {
       if (path.basename(app) !== "zhaoxi.app") fs.renameSync(path.join(out,"zhaoxi.app"),path.join(out,path.basename(app)));
     } else {
       execFileSync(path.join(process.env.SystemRoot, "System32", "tar.exe"), ["-xf", zip, "-C", out], { windowsHide: true });
+      checkWindowsBundle(path.join(out, "zhaoxi"));
       fs.copyFileSync(process.execPath, path.join(dir, "node.exe"));
     }
     fs.unlinkSync(zip);
@@ -127,6 +154,7 @@ async function apply(parent, app, restart) {
   const backup = path.join(dir, "old");
   if (mac) swap(src, path.dirname(app), backup, [path.basename(app)]);
   else {
+    checkWindowsBundle(path.join(src, "zhaoxi"));
     const files = ["service", "tools", "README-zh-CN.txt", "WebView2Loader.dll", "zhaoxi.exe"];
     swap(path.join(src, "zhaoxi"), app, backup, files.filter(n => fs.existsSync(path.join(src,"zhaoxi",n))));
   }

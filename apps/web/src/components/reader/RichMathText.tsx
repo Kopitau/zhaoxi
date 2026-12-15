@@ -1,3 +1,4 @@
+import { referenceTarget } from "./citationTarget.ts";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createPortal } from "react-dom";
@@ -206,7 +207,7 @@ function Citation({
 }
 
 const richTokens =
-  /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]{1,600}?\$|\\\([^\n]{1,600}?\\\)|`[^`\n]+?`|\*\*[^*\n]+?\*\*|\[\d{1,4}(?:\s*[,，–-]\s*\d{1,4})*\]|(?:\b(?:Fig(?:ure)?\.?|Table|Tab\.?)|图|表)\s*\d+[a-z]?|[（([]?p\.\s*\d{1,5}[\])）]?|第\s*\d{1,5}\s*页)/giu;
+  /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]{1,600}?\$|\\\([^\n]{1,600}?\\\)|`[^`\n]+?`|\*\*[^*\n]+?\*\*|\[\s*\d{1,4}(?:\s*[,，–—-]\s*\d{1,4})*\s*\]|(?:\b(?:Fig(?:ure)?\.?|Table|Tab\.?)|图|表)\s*\d+[a-z]?|[（([]?p\.\s*\d{1,5}[\])）]?|第\s*\d{1,5}\s*页)/giu;
 
 export const RichMathText = memo(function RichMathText({
   text,
@@ -276,7 +277,7 @@ export const RichMathText = memo(function RichMathText({
                         ? [ref.title, ref.authors, ref.year].filter(Boolean).join(" · ")
                         : ref.rawText
                     }
-                    jump={(page) => onJumpToPage(page, ref.rawText)}
+                    jump={(page) => onJumpToPage(page, referenceTarget(ref))}
                   />
                 ) : (
                   part

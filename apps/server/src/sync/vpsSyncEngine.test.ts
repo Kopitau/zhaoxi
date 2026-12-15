@@ -1309,6 +1309,36 @@ describe("zhaoxi relay contract", () => {
     });
   });
 
+  it("recovers a transient bilingual index timeout once and never replays an uncertain write", async () => {
+    let reads = 0;
+    const { engine, db, writes } = fixture(
+      (endpoint) => {
+        if (endpoint === "hub/bilingual/index?limit=400" && ++reads === 1)
+          throw new DOMException("timeout", "TimeoutError");
+        if (endpoint === "hub/mac/sync-bilingual") throw new DOMException("timeout", "TimeoutError");
+        return undefined;
+      },
+      { syncIntel: false, syncLibrary: true, syncOriginals: false },
+    );
+    translated(db);
+    const result = await engine.syncNow();
+    expect(reads).toBe(2);
+    expect(writes.filter((w) => w.endpoint === "hub/mac/sync-bilingual")).toHaveLength(1);
+    expect(result.ok).toBe(false);
+    expect(result.status.lastError).toContain("请求超时");
+    expect(result.status.lastSuccessAt).toBeNull();
+  });
+
+  it.each([403, 503])("bounds bilingual read attempts after HTTP %i", async (status) => {
+    const { engine, calls } = fixture((endpoint) =>
+      endpoint === "hub/bilingual/index?limit=400" ? Response.json({}, { status }) : undefined,
+    );
+    expect((await engine.syncNow()).ok).toBe(false);
+    expect(calls.filter((path) => path.startsWith("hub/bilingual/index"))).toHaveLength(
+      status === 403 ? 1 : 2,
+    );
+  });
+
   it("reports each synchronization phase without presenting a timeout as a successful run", async () => {
     const seen = new Set<string | null>();
     let fail = false;

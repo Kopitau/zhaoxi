@@ -351,7 +351,21 @@ export interface ModelSettings {
 }
 
 export interface JobStatus {
-  review?: { reviewed: number; resolved: number; remaining: number };
+  queuedReviewed?: number;
+  review?: {
+    reviewed: number;
+    resolved: number;
+    remaining: number;
+    details: {
+      key: string;
+      count: number;
+      error: string;
+      blocked: boolean;
+      skipReason: string | null;
+      fingerprint: string;
+      samples: { page: number; text: string }[];
+    }[];
+  };
   dailyTime: string;
   translateFiles: boolean;
   lastRun: string | null;
@@ -374,6 +388,7 @@ export interface JobStatus {
     resumeAt?: number | null;
     failures?: { key: string; title: string; error: string }[];
     activeTitle: string | null;
+    progress?: { translated: number; total: number } | null;
   };
 }
 
@@ -450,6 +465,7 @@ export const wagentApi = {
       retry: boolean;
       reviewReading: boolean;
       retryReading: string;
+      retryReviewed: string[];
       backfill: boolean;
       translateFiles: boolean;
     }>,

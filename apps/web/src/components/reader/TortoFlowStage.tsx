@@ -1,3 +1,4 @@
+import { citedReferences, referenceTarget } from "./citationTarget.ts";
 import { useBookLinks } from "./useBookLinks.ts";
 import type { ContentsLine } from "./epubContents.ts";
 import { followsIllustration } from "./epubImages.ts";
@@ -60,16 +61,7 @@ const FlowUnit = memo(function FlowUnit({
   onToggleSentence,
 }: FlowUnitProps) {
   const [revealed, setRevealed] = useState(false);
-  const citationNumbers = active
-    ? new Set(
-        [...p.original.matchAll(/\[(\d{1,4}(?:\s*[,，]\s*\d{1,4})*)\]/gu)].flatMap((match) =>
-          match[1]!.split(/[,，]/u).map(Number),
-        ),
-      )
-    : null;
-  const citations = citationNumbers
-    ? references.filter((ref) => ref.index !== null && citationNumbers.has(ref.index)).slice(0, 4)
-    : [];
+  const citations = active ? citedReferences(p.original, references) : [];
   const highlight = getHighlightSpec(p.highlightColor);
   const renderText = (text: string) => (
     <RichMathText
@@ -297,7 +289,7 @@ const FlowUnit = memo(function FlowUnit({
                 <button
                   type="button"
                   key={reference.key}
-                  onClick={() => actions.jump(reference.physicalPage)}
+                  onClick={() => actions.jump(reference.physicalPage, referenceTarget(reference))}
                 >
                   [{reference.index}] {reference.title || reference.rawText.slice(0, 160)}
                 </button>

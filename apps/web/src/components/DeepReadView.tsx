@@ -1,3 +1,4 @@
+import { referenceParagraph } from "./reader/citationTarget.ts";
 import { shortcut, setPaperFrame } from "../platform.ts";
 import { bookHeadingTails } from "./reader/epubContents.ts";
 import { epubTextLabel } from "./reader/epubImages.ts";
@@ -503,6 +504,7 @@ function Reader({
         return;
       }
       let exact = anchor && byAnchor.get(anchor);
+      if (anchor && !exact) exact = referenceParagraph(page, anchor, doc.references, paragraphs);
       if (anchor && !exact) {
         const matching = anchor.replace(/\s+/gu, " ").trim().slice(0, 64);
         exact = paragraphs.find(
@@ -528,7 +530,7 @@ function Reader({
         setMarginOpen(false);
       }
     },
-    [byAnchor, choosePoint, doc.totalPages, doc.entry.kind, mode, paragraphs],
+    [byAnchor, choosePoint, doc.totalPages, doc.entry.kind, doc.references, mode, paragraphs],
   );
 
   const switchMode = useCallback(

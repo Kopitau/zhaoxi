@@ -43,8 +43,9 @@ export interface WagentRuntime {
     retry?: boolean;
     reviewReading?: boolean;
     retryReading?: string;
+    retryReviewed?: string[];
     backfill?: boolean;
-  }) => ReturnType<ReadingEngine["reviewTranslationFailures"]> | void;
+  }) => ReturnType<ReadingEngine["reviewTranslationFailures"]> | number | void;
   readonly startBackgroundWork: () => void;
   readonly close: () => void;
 }
@@ -157,6 +158,10 @@ export function createWagentRuntime(options: WagentRuntimeOptions = {}): WagentR
       [input.paused, input.retry, input.backfill, input.translateFiles, input.reviewReading].some(
         (value) => value !== undefined && typeof value !== "boolean",
       ) ||
+      (input.retryReviewed !== undefined &&
+        (!Array.isArray(input.retryReviewed) ||
+          !input.retryReviewed.length ||
+          input.retryReviewed.some((key) => typeof key !== "string" || !/^[0-9a-f]{64}$/u.test(key)))) ||
       (input.retryReading !== undefined &&
         (typeof input.retryReading !== "string" || !/^(entry|intel):.+$/u.test(input.retryReading))) ||
       (input.dailyTime !== undefined && typeof input.dailyTime !== "string")
@@ -165,6 +170,10 @@ export function createWagentRuntime(options: WagentRuntimeOptions = {}): WagentR
     }
     if (input.reviewReading) {
       return reading.reviewTranslationFailures();
+    }
+    if (input.retryReviewed) {
+      if (paused) throw new LibraryValidationError("retryReviewed", "请先恢复队列。");
+      return reading.retryReviewed(input.retryReviewed);
     }
     if (input.retryReading) {
       if (paused || !reading.retryFailed(input.retryReading))

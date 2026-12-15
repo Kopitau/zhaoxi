@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { focusReason } from "../../../../packages/research-library/src/intake.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -502,6 +503,24 @@ class RelayClient {
     const result: unknown = await response.json();
     this.signal.throwIfAborted();
     return result;
+  }
+
+  // A timeout on a write can mean the relay committed it but lost the reply.
+  // Retry only bilingual reads here. Writes must reconcile against a fresh index.
+  async readBilingual(key?: string): Promise<unknown> {
+    const endpoint =
+      key === undefined ? "hub/bilingual/index?limit=400" : "hub/bilingual?key=" + encodeURIComponent(key);
+    const timeout = key === undefined ? 35_000 : 75_000;
+    try {
+      return await this.json(endpoint, undefined, timeout);
+    } catch (error) {
+      this.signal.throwIfAborted();
+      const timeoutError = error instanceof Error && error.name === "TimeoutError";
+      const temporary = error instanceof RelayError && /^HTTP (502|503|504)$/u.test(error.message);
+      if (!timeoutError && !temporary) throw error;
+      await delay(750, undefined, { signal: this.signal });
+      return this.json(endpoint, undefined, timeout);
+    }
   }
 
   async sendParts(bytes: Buffer, digest: string, kind: "pdf" | "epub") {
@@ -2393,7 +2412,7 @@ class SyncRun {
   }
 
   private async syncBundles(): Promise<void> {
-    const index = asRow(await this.client.json("hub/bilingual/index?limit=400"));
+    const index = asRow(await this.client.readBilingual());
     if (!Array.isArray(index.items)) throw new RelayError("双语包目录不可用，已停止覆盖远端版本");
     const remoteKeys = new Map<string, Row>();
     const linked = this.allIntel();
@@ -2454,9 +2473,7 @@ class SyncRun {
       }
       blocked.add(key);
       await this.attempt("拉取双语全文", async () => {
-        const bundle = asRow(
-          await this.client.json("hub/bilingual?key=" + encodeURIComponent(key), undefined, 75_000),
-        );
+        const bundle = asRow(await this.client.readBilingual(key));
         if (!Array.isArray(bundle.paragraphs) || !bundle.paragraphs.length) {
           throw new RelayError("远端双语包缺少正文");
         }
@@ -2645,9 +2662,7 @@ class SyncRun {
         // Before replacing a legacy projection, verify the complete remote version
         // including edit flags. Old per-paragraph digests did not cover those flags.
         if (previous.format !== 2 && previous.digest && remoteKeys.has(key) && !verifiedLegacy.has(key)) {
-          const current = asRow(
-            await this.client.json("hub/bilingual?key=" + encodeURIComponent(key), undefined, 75_000),
-          );
+          const current = asRow(await this.client.readBilingual(key));
           if (
             !Array.isArray(current.paragraphs) ||
             !verifiedOldProjection(previous, entry.id, key, current, unpackParagraphs(current.paragraphs))

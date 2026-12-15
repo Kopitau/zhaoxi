@@ -234,6 +234,10 @@ export async function startWagentHttpServer(
           const review = runtime.updateJobs(
             (await readJsonBody(req)) as Parameters<typeof runtime.updateJobs>[0],
           );
+          if (typeof review === "number") {
+            sendJson(res, 200, { ...runtime.getJobs(), queuedReviewed: review });
+            return;
+          }
           if (review) {
             sendJson(res, 200, { ...runtime.getJobs(), review });
             return;

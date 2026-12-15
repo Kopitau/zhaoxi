@@ -146,6 +146,22 @@ try {
     quote: original,
     translation,
   });
+  const unfinished = db.saveEntry({
+    kind: "note",
+    title: "复核译文样本",
+    body: "First translated paragraph.\n\nSecond untranslated paragraph.",
+  });
+  const first = runtime.reading.getDocumentView(unfinished.id)!.paragraphs[0]!;
+  runtime.reading.saveManualTranslation({
+    entryId: unfinished.id,
+    physicalPage: first.physicalPage,
+    anchor: first.anchor,
+    quote: first.original,
+    translation: "首段已翻译。",
+  });
+  db.jobs.claim("entry", unfinished.id, { hash: "sample" });
+  db.jobs.fail("entry", unfinished.id, "已保留译文，尚有 99 段需重试。");
+  runtime.reading.restoreBackgroundJobs();
   db.saveIntelBrief({
     profileRevision: db.getIntelProfile().revision,
     headline: "旧版摘要",
@@ -220,6 +236,16 @@ try {
     assert.equal((await (await saved).json()).translateFiles, enable);
     assert.equal(runtime.getJobs().translateFiles, enable);
   }
+  // Opening the article above may have queued a warmup while the worker is paused.
+  const queuedBeforeReview = runtime.getJobs().reading.queued;
+  await page.getByText(/查看全文翻译失败项/).click();
+  await button("仅复核本地译文").click();
+  await page.getByText(/查看待译原文/).click();
+  await page.getByText(/Second untranslated paragraph/).waitFor();
+  await page.getByRole("checkbox", { name: /仅显示复核时符合/ }).check();
+  assert(await button("仅补译已筛选的 1 篇（调用模型）").isDisabled());
+  assert.equal(runtime.getJobs().reading.queued, queuedBeforeReview);
+  assert.equal(db.jobs.restore("entry").find((job) => job.target_id === unfinished.id)?.state, "failed");
   await audit("Translation preferences");
   await button("模型服务").click();
   await audit("Model preferences");

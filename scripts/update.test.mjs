@@ -4,7 +4,7 @@ import {generateKeyPairSync, sign} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import {validate, newer, swap} from "../apps/desktop/updater.mjs";
+import {validate, newer, swap, checkWindowsBundle} from "../apps/desktop/updater.mjs";
 
 test("only a signed, newer release for the current platform is offered", () => {
   const {privateKey, publicKey} = generateKeyPairSync("ed25519");
@@ -71,3 +71,44 @@ test("the updater runs even when Windows path representations differ", t => {
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /无法连接更新服务/);
 });
+
+test("Windows staging rejects a missing runtime and an empty web entry before swapping", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zx-staging-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const file of ["zhaoxi.exe", "service/server.mjs", "service/mcp.mjs", "service/web/index.html",
+    "service/updater.mjs", "service/update.pub", "tools/wagent-mcp.cmd"]) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), "ok");
+  }
+  assert.throws(() => checkWindowsBundle(root), /node.exe/);
+  fs.mkdirSync(path.join(root, "service/runtime"));
+  fs.writeFileSync(path.join(root, "service/runtime/node.exe"), "ok");
+  checkWindowsBundle(root);
+  fs.truncateSync(path.join(root, "service/web/index.html"));
+  assert.throws(() => checkWindowsBundle(root), /index.html/);
+});
+
+for (const persistent of [false, true]) {
+  test("Windows file lock " + (persistent ? "restores the previous version" : "clears during replacement"), t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "zx-lock-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const [src, dest, backup] = ["new", "installed", "backup"].map(name => path.join(root, name));
+    for (const dir of [src, dest, backup]) fs.mkdirSync(dir);
+    const files = ["service", "zhaoxi.exe"];
+    for (const name of files) {
+      fs.writeFileSync(path.join(dest, name), "old");
+      fs.writeFileSync(path.join(src, name), "new");
+    }
+    let tries = 0;
+    const waits = [];
+    const install = () => swap(src, dest, backup, files, (from, to) => {
+      if (from === path.join(dest, "zhaoxi.exe") && (++tries <= 2 || persistent))
+        throw Object.assign(new Error("locked"), { code: "EBUSY" });
+      fs.renameSync(from, to);
+    }, ms => waits.push(ms));
+    if (persistent) assert.throws(install, /locked/);
+    else install();
+    assert.equal(waits.length, persistent ? 6 : 2);
+    for (const name of files) assert.equal(fs.readFileSync(path.join(dest, name), "utf8"), persistent ? "old" : "new");
+  });
+}

@@ -1140,6 +1140,7 @@ export class ReadingEngine {
   private unavailableCount = 0;
   private lastError: string | null = null;
   private activeTitle: string | null = null;
+  private activeProgress: { translated: number; total: number } | null = null;
   private readonly activeAnalyses = new Set<string>();
   private readonly checkedGeometry = new Map<string, string>();
   private readonly pendingGeometry = new Map<string, Promise<void>>();
@@ -1203,6 +1204,7 @@ export class ReadingEngine {
       })),
       lastError: this.lastError,
       activeTitle: this.paused ? null : this.activeTitle,
+      progress: this.paused || !this.activeProgress ? null : { ...this.activeProgress },
     };
   }
 
@@ -1280,12 +1282,23 @@ export class ReadingEngine {
   // Recompute old counters from local paragraphs only. Never fetch an article,
   // call a provider, or clear a download/provider error during this pass.
   reviewTranslationFailures() {
+    const details: Array<{
+      key: string;
+      error: string;
+      count: number;
+      skipReason: string | null;
+      blocked: boolean;
+      fingerprint: string;
+      samples: { page: number; text: string }[];
+    }> = [];
+    const profile = this.db.getIntelProfile();
     let reviewed = 0,
       resolved = 0,
       remaining = 0;
     for (const [key, job] of this.failed) {
       if (!job.error || !/^已保留译文，尚有 \d+ 段需重试。$/u.test(job.error)) continue;
-      const id = job.kind === "entry" ? job.id : this.db.getIntelItem(job.id)?.savedEntryId;
+      const item = job.kind === "intel" ? this.db.getIntelItem(job.id) : null;
+      const id = job.kind === "entry" ? job.id : item?.savedEntryId;
       if (!id || this.activePretranslations.has(id)) continue;
       const view = this.getDocumentView(id);
       if (!view || !view.translatedCount || view.truncatedPages) continue;
@@ -1305,13 +1318,33 @@ export class ReadingEngine {
         )
           continue;
       }
-      const count = view.paragraphs.filter((p) => p.translatable && !p.translation && !p.edited).length;
+      const gaps = view.paragraphs.filter((p) => p.translatable && !p.translation && !p.edited);
+      const count = gaps.length;
       const error = count ? "已保留译文，尚有 " + count + " 段需重试。" : null;
       if (!this.db.jobs.reviewFailure(job.kind, job.id, job.hash, job.error, error)) continue;
       reviewed++;
       remaining += count;
-      if (error) this.failed.set(key, { ...job, error });
-      else {
+      if (error) {
+        this.failed.set(key, { ...job, error });
+        const blocked = Boolean(item?.dismissed || item?.filteredOut);
+        details.push({
+          key,
+          error,
+          count,
+          blocked,
+          skipReason: blocked ? "资料已忽略或已过滤" : item ? focusReason(item, profile) : null,
+          fingerprint: crypto
+            .createHash("sha256")
+            .update(
+              JSON.stringify([key, id, entry.revision, job.hash, gaps.map((p) => [p.anchor, p.original])]),
+            )
+            .digest("hex"),
+          samples: gaps.slice(0, 3).map((p) => ({
+            page: p.physicalPage,
+            text: p.original.length > 140 ? p.original.slice(0, 140) + "…" : p.original,
+          })),
+        });
+      } else {
         this.failed.delete(key);
         resolved++;
       }
@@ -1321,12 +1354,26 @@ export class ReadingEngine {
       }
     }
     this.lastError = [...this.failed.values()].at(-1)?.error ?? null;
-    return { reviewed, resolved, remaining };
+    return { reviewed, resolved, remaining, details };
   }
 
-  retryFailed(only?: string): boolean {
+  retryReviewed(fingerprints: readonly string[]) {
+    const requested = new Set(fingerprints);
+    const eligible = new Set(
+      this.reviewTranslationFailures()
+        .details.filter((d) => !d.skipReason && requested.has(d.fingerprint))
+        .map((d) => d.key),
+    );
+    if (!eligible.size) return 0;
+    const before = this.failed.size;
+    this.retryFailed(undefined, eligible);
+    return before - this.failed.size;
+  }
+
+  retryFailed(only?: string, eligible?: ReadonlySet<string>): boolean {
     let claimed = false;
     for (const [key, job] of this.failed) {
+      if (eligible && !eligible.has(key)) continue;
       if (only && key !== only) continue;
       if (job.kind === "intel") {
         const item = this.db.getIntelItem(job.id);
@@ -1437,6 +1484,7 @@ export class ReadingEngine {
         if (!signal.aborted) this.queued.delete(key);
         this.backgroundTask = null;
         this.activeTitle = null;
+        this.activeProgress = null;
       }
       // Even an all-cached backlog must yield to the UI and pause/close requests.
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -2020,6 +2068,13 @@ export class ReadingEngine {
     const candidates = view.paragraphs
       .filter((p) => p.translatable && !p.translation && !p.edited)
       .slice(0, options.maxParagraphs === undefined ? undefined : Math.max(0, options.maxParagraphs));
+    // Report saved paragraphs from previous runs too. Foreground previews can
+    // translate another document concurrently and must not change this counter.
+    const progress =
+      options.signal && options.signal === this.backgroundTask?.signal
+        ? { translated: view.translatedCount, total: view.translatedCount + candidates.length }
+        : null;
+    if (progress) this.activeProgress = progress;
     const glossary = this.getGlossary();
     let totalAdded = 0;
     let provider: string | undefined;
@@ -2042,6 +2097,7 @@ export class ReadingEngine {
         preserveTranslation: true,
       });
       totalAdded++;
+      if (progress) progress.translated++;
     };
     try {
       for (const p of candidates) {

@@ -1204,6 +1204,37 @@ describe("translation recovery and note revisions", () => {
     return { db, reading, router, note, close };
   }
 
+  it("reports saved translation progress across batches including existing manual edits", async () => {
+    const samples: unknown[] = [];
+    const f = fixture(async (input) => {
+      samples.push(f.reading.getBackgroundStatus().progress);
+      return translate(input);
+    });
+    try {
+      const entry = f.note(
+        Array.from({ length: 10 }, (_, n) => "Observation number " + n + ".").join("\n\n"),
+      );
+      const p = f.reading.getDocumentView(entry.id)!.paragraphs[0]!;
+      f.reading.saveManualTranslation({
+        entryId: entry.id,
+        physicalPage: p.physicalPage,
+        anchor: p.anchor,
+        quote: p.original,
+        translation: "已改译",
+      });
+      f.db.jobs.requestEntry(entry.id, "saved");
+      f.reading.restoreBackgroundJobs();
+      await vi.waitFor(() => expect(f.reading.getBackgroundStatus().completed).toBe(1));
+      expect(samples).toEqual([
+        { translated: 1, total: 10 },
+        { translated: 9, total: 10 },
+      ]);
+      expect(f.reading.getBackgroundStatus().progress).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+
   it("continues with the next document when two waves contain no usable translations", async () => {
     const { db, reading, note, close } = fixture(async (input) => {
       if (input.stdinText!.includes("The next document")) return translate(input);
@@ -1287,13 +1318,62 @@ describe("translation recovery and note revisions", () => {
       reading.setBackgroundPaused(true);
       reading.restoreBackgroundJobs();
       expect(db.jobs.claim("entry", busy, { hash: "saved", retry: true })).toBe(true);
-      expect(reading.reviewTranslationFailures()).toEqual({ reviewed: 2, resolved: 1, remaining: 1 });
+      const review = reading.reviewTranslationFailures();
+      expect(review).toMatchObject({
+        reviewed: 2,
+        resolved: 1,
+        remaining: 1,
+        details: [
+          {
+            key: "entry:" + partial,
+            count: 1,
+            blocked: false,
+            skipReason: null,
+            samples: [{ page: 1, text: "The next sentence still requires translation." }],
+          },
+        ],
+      });
       const jobs = db.jobs.restore("entry");
       expect(jobs.find((j) => j.target_id === complete)).toBeUndefined();
       expect(jobs.find((j) => j.target_id === partial)?.error).toContain("1 段需重试");
       expect(jobs.find((j) => j.target_id === broken)?.error).toBe("无法取得 PDF");
       expect(jobs.find((j) => j.target_id === busy)?.state).toBe("pending");
+      expect(reading.retryReviewed(["a".repeat(64)])).toBe(0);
+      expect(reading.retryReviewed([review.details[0]!.fingerprint])).toBe(1);
+      expect(db.jobs.restore("entry").find((j) => j.target_id === partial)?.state).toBe("pending");
+      expect(db.jobs.restore("entry").find((j) => j.target_id === broken)?.state).toBe("failed");
       expect(reading.getDocumentView(complete)!.paragraphs[0]?.translation).toBe("保留人工修改");
+      expect(calls).not.toHaveBeenCalled();
+    } finally {
+      close();
+    }
+  });
+
+  it("does not queue a previously reviewed note after its untranslated content changes", () => {
+    const calls = vi.fn(translate);
+    const { db, reading, note, close } = fixture(calls);
+    try {
+      const entry = note("An existing translation.\n\nText before the review.");
+      const p = reading.getDocumentView(entry.id)!.paragraphs[0]!;
+      reading.saveManualTranslation({
+        entryId: entry.id,
+        physicalPage: p.physicalPage,
+        anchor: p.anchor,
+        quote: p.original,
+        translation: "已有译文",
+      });
+      db.jobs.claim("entry", entry.id, { hash: "initial" });
+      db.jobs.fail("entry", entry.id, "已保留译文，尚有 1 段需重试。");
+      reading.setBackgroundPaused(true);
+      reading.restoreBackgroundJobs();
+      const preview = reading.reviewTranslationFailures().details[0]!;
+      db.updateEntry({
+        id: entry.id,
+        expectedRevision: entry.revision,
+        body: entry.body.replace("before", "after"),
+      });
+      expect(reading.retryReviewed([preview.fingerprint])).toBe(0);
+      expect(reading.getBackgroundStatus().queued).toBe(0);
       expect(calls).not.toHaveBeenCalled();
     } finally {
       close();

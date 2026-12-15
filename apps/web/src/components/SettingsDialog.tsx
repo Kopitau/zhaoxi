@@ -34,17 +34,30 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [review, setReview] = useState<JobStatus["review"]>();
+  const [onlyEligible, setOnlyEligible] = useState(false);
   async function change(patch: Parameters<typeof wagentApi.jobs>[0], text: string) {
     setBusy(true);
     setMessage(null);
     try {
       const result = await wagentApi.jobs(patch);
       onJobs(result);
+      if (result.review || patch?.retry || patch?.backfill || patch?.retryReviewed) {
+        setReview(result.review);
+        setOnlyEligible(false);
+      } else if (patch?.retryReading) {
+        setReview(
+          (old) => old && { ...old, details: old.details.filter((item) => item.key !== patch.retryReading) },
+        );
+      }
       setConfirm(false);
       setMessage({
-        text: result.review
-          ? `本地复核了 ${result.review.reviewed} 篇，其中 ${result.review.resolved} 篇已完整，仍有 ${result.review.remaining} 段待译。未调用模型。`
-          : text,
+        text:
+          result.queuedReviewed !== undefined
+            ? `已安排 ${result.queuedReviewed} 篇补译。复核后有变化或不再符合条件的资料已跳过。`
+            : result.review
+              ? `本地复核了 ${result.review.reviewed} 篇，其中 ${result.review.resolved} 篇已完整，仍有 ${result.review.remaining} 段待译。未调用模型。`
+              : text,
       });
     } catch (e) {
       setMessage({ text: errorText(e), error: true });
@@ -54,6 +67,12 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
   }
   if (!jobs) return <p>正在读取后台任务…</p>;
   const { intel, reading } = jobs;
+  const byKey = new Map(review?.details.map((item) => [item.key, item]));
+  const failures = (reading.failures ?? []).map((f) => {
+    const detail = byKey.get(f.key);
+    return { ...f, detail: detail?.error === f.error ? detail : undefined };
+  });
+  const eligible = failures.filter((f) => f.detail && !f.detail.skipReason);
   const errors = [jobs.lastError, intel.lastError, reading.lastError].filter(Boolean);
   return (
     <div className="form-stack">
@@ -91,6 +110,18 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
         ))}
       </div>
       {reading.activeTitle && <p className="help-text">正在处理 · {reading.activeTitle}</p>}
+      {reading.progress && reading.progress.total > 0 && (
+        <div className="row wrap">
+          <progress
+            aria-label="当前资料翻译进度"
+            max={reading.progress.total}
+            value={reading.progress.translated}
+          />
+          <span className="help-text">
+            已保存 {reading.progress.translated} / {reading.progress.total} 段
+          </span>
+        </div>
+      )}
       {reading.resumeAt && (
         <p className="help-text">
           模型暂不可用，剩余任务将在 {new Date(reading.resumeAt).toLocaleTimeString()} 后继续。
@@ -109,15 +140,39 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
             按已有正文和译文重新统计漏译段落，不联网、不调用模型。保留下载失败和正文不完整的任务。
           </p>
           <div className="form-stack" style={{ maxHeight: 280, overflowY: "auto" }}>
-            {reading.failures.map((f) => (
+            {review && (
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={onlyEligible}
+                  onChange={(e) => setOnlyEligible(e.target.checked)}
+                />
+                仅显示复核时符合批量重试条件的资料（{eligible.length} 篇，
+                {eligible.reduce((n, f) => n + (f.detail?.count ?? 0), 0)} 段）
+              </label>
+            )}
+            {(onlyEligible ? eligible : failures).map((f) => (
               <div className="row" key={f.key}>
                 <div style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
                   <strong>{f.title}</strong>
                   <div className="help-text">{f.error}</div>
+                  {f.detail?.skipReason && (
+                    <div className="help-text">批量重试将跳过 · {f.detail.skipReason}</div>
+                  )}
+                  {f.detail && (
+                    <details>
+                      <summary>查看待译原文（前 {f.detail.samples.length} 段）</summary>
+                      {f.detail.samples.map((sample, index) => (
+                        <p className="help-text" key={index}>
+                          第 {sample.page} 页 · {sample.text}
+                        </p>
+                      ))}
+                    </details>
+                  )}
                 </div>
                 <button
                   className="btn"
-                  disabled={busy || reading.paused}
+                  disabled={busy || reading.paused || f.detail?.blocked}
                   onClick={() => void change({ retryReading: f.key }, "已安排单篇重试。")}
                 >
                   重试此篇
@@ -131,11 +186,17 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
       <div className="row wrap">
         <button
           className="btn"
-          disabled={busy || intel.paused || intel.failed + reading.failed === 0}
-          onClick={() => void change({ retry: true }, "已请求重试符合条件的任务。")}
+          disabled={
+            busy || intel.paused || (onlyEligible ? !eligible.length : intel.failed + reading.failed === 0)
+          }
+          onClick={() =>
+            onlyEligible
+              ? void change({ retryReviewed: eligible.map((f) => f.detail!.fingerprint) }, "已请求补译。")
+              : void change({ retry: true }, "已请求重试符合条件的任务。")
+          }
         >
           <RefreshCw size={14} />
-          重试失败项
+          {onlyEligible ? `仅补译已筛选的 ${eligible.length} 篇（调用模型）` : "重试失败项"}
         </button>
         <button className="btn" disabled={busy || intel.paused} onClick={() => setConfirm(!confirm)}>
           补齐历史译文

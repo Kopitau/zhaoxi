@@ -170,13 +170,23 @@ export function extractReferences(
       }
       if (!inReferences) continue;
       if (
-        /^(?:#{1,6}\s*)?(?:appendix(?:\s+[A-Z\d.:]+)?|supplementary materials?|附录)$/iu.test(trimmed) ||
+        /^(?:#{1,6}\s*)?(?:appendix(?:\s+[A-Z\d.:]+)?(?:\s*[:.—-]\s*.+|\s+[A-Z]\.?\s+.+)?|supplementary materials?|附录(?:\s*[A-Z\d一二三四五六]+.*)?)$/iu.test(
+          trimmed,
+        ) ||
         /^#{1,6}\s+/u.test(trimmed)
       ) {
         flush();
         return entries;
       }
-      const numbered = /^(?:\[(\d{1,4})\]|(\d{1,4})[.)])\s*(.+)$/u.exec(trimmed);
+      // A full-width figure can interrupt a two-column bibliography.
+      if (/^(?:Figure|Table|Fig\.)\s+\d+[.:]\s+/iu.test(trimmed)) {
+        flush();
+        continue;
+      }
+      // Decimal measurements and year-led bibliographies are not numbered entries.
+      const numbered = /^(?:\[(\d{1,4})\]|((?!(?:19|20)\d{2}\.)[1-9]\d{0,3})[.)](?!\d))\s*(.+)$/u.exec(
+        trimmed,
+      );
       if (numbered) {
         flush();
         currentIndex = Number(numbered[1] ?? numbered[2]);
