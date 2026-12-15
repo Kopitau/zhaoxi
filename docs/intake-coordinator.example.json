@@ -1,0 +1,18 @@
+{
+  "hubUrl": "https://relay.example.org/zhaoxi",
+  "port": 4791,
+  "topics": ["强化学习", "后训练"],
+  "excludedTitles": ["广告"],
+  "blockedSubjects": ["recommendations", "databases"],
+  "blockedSubjectsInExcerpt": true,
+  "sources": [
+    {
+      "name": "arXiv · cs.LG",
+      "category": "paper",
+      "adapter": "rss",
+      "target": "https://rss.arxiv.org/rss/cs.LG",
+      "intervalMinutes": 360,
+      "maxItems": 15
+    }
+  ]
+}
