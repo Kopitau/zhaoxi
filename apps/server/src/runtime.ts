@@ -105,6 +105,7 @@ export function createWagentRuntime(options: WagentRuntimeOptions = {}): WagentR
     fetchFn: transport.fetch,
     db,
     pdfPages: (id) => reading.pdfPagesForSync(id),
+    onPreferencesChanged: () => intel.dropIneligible(),
     configPath: options.vpsConfigPath ?? path.join(configRoot, "vps-sync.json"),
   });
   // Keep the recovered library local until the reader has checked it.

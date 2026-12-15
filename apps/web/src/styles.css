@@ -1334,6 +1334,8 @@ html[data-desktop="windows"] .icon-btn {
 }
 .sync-fields > * {flex-shrink:0}
 .sync-body > .dialog-actions {margin-top:0; border-top:1px solid var(--rule); padding-top:14px}
+.manual-connection {overflow-wrap:anywhere;line-height:1.6;font-size:14px}
+.manual-connection :is(ol,ul) {padding-inline-start:22px}
 .manual-connection summary {font-size:13px; cursor:pointer; color:var(--text-muted); line-height:1.85}
 .manual-connection summary:hover {color:var(--accent)}
 .manual-connection > :not(summary) {margin-top:13px;}

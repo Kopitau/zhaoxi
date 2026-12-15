@@ -513,7 +513,7 @@ export function PortalManager({ data, reload, onClose }: Props) {
                           个。保留已启用和已归档的来源。
                         </div>
                         <small>{[...preview.add, ...preview.resume].map((s) => s.name).join("、")}</small>
-                        <p>仅调整这台电脑。下次收集将按当前主题筛选，可能增加翻译用量。</p>
+                        <p>启用后，下次收集将按当前主题筛选，可能增加翻译用量。</p>
                         <div className="row wrap">
                           <button
                             className="btn btn-primary"
@@ -1016,7 +1016,7 @@ export function Director({
                   {data.cloudFocus.focusTopics.length} 个
                 </summary>
                 <p className="help-text">
-                  云端内容仅供核对。填入后请检查下方本机草稿，保存才会替换本机主题与筛选规则。信息源开关由每台电脑分别管理。
+                  云端内容仅供核对。填入后请检查下方本机草稿，保存才会替换本机主题与筛选规则。推荐来源是否跟随云端，可在设备同步中单独设置。
                 </p>
                 <p>
                   {data.cloudFocus.focusTopics

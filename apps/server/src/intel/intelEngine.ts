@@ -989,7 +989,7 @@ export class IntelEngine {
     void this.runQueue();
   }
 
-  private dropIneligible() {
+  dropIneligible() {
     const profile = this.db.getIntelProfile();
     let removed = false;
     for (const [id, settings] of this.queue) {

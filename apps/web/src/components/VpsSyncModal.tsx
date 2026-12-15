@@ -1,4 +1,4 @@
-import { subjectLabels } from "../../../../packages/research-library/src/intake.ts";
+import { FocusResolution } from "./FocusResolution.tsx";
 import { CoordinationSettings } from "./CoordinationSettings.tsx";
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
@@ -38,7 +38,11 @@ export function syncLabel(s: VpsSyncStatus | null) {
 }
 type DeviceAction = "approve" | "deny" | "revoke";
 const options = [
-  ["syncIntel", "资讯、简报与关注规则", "含原文摘录、关联的双语全文。采编对话保留在本机。"],
+  [
+    "syncIntel",
+    "资讯、简报与关注规则",
+    "双向同步会自动应用单端修改，两端都改过时再核对。含原文摘录和关联的双语全文。",
+  ],
   ["syncLibrary", "书库目录与双语正文", "含原文段落、机器翻译和手工改译。"],
   [
     "syncOriginals",
@@ -77,7 +81,6 @@ export function VpsSyncModal({
     else setTab("sync");
   }
   const [showCode, setShowCode] = useState(false);
-  const [confirmFocus, setConfirmFocus] = useState<string | null>(null);
   const [action, setAction] = useState<{
     device: VpsSyncDevice;
     action: DeviceAction;
@@ -152,7 +155,6 @@ export function VpsSyncModal({
     }
   }
   function patch(next: Partial<SyncConfig>) {
-    setConfirmFocus(null);
     if (draft) {
       const cfg = { ...draft, ...next };
       if (
@@ -162,6 +164,13 @@ export function VpsSyncModal({
         cfg.vpsUrl !== status?.config.vpsUrl
       )
         cfg.coordinateIntel = false;
+      if (
+        !cfg.enabled ||
+        !cfg.syncIntel ||
+        (cfg.sourceMode === "follow" && cfg.syncMode === "push_only") ||
+        (cfg.sourceMode === "publish" && cfg.syncMode === "pull_only")
+      )
+        cfg.sourceMode = "local";
       setDraft(cfg);
     }
     setResult(null);
@@ -241,7 +250,6 @@ export function VpsSyncModal({
               onClick={() => {
                 setTab(k!);
                 setShowCode(false);
-                setConfirmFocus(null);
                 setResult(null);
                 setAction(null);
               }}
@@ -287,77 +295,19 @@ export function VpsSyncModal({
                   </div>
                   {status.lastError && <Notice error text={`上次尝试未完成。 ${status.lastError}`} />}
                   {!changed && status.focusConflict && (
-                    <details className="manual-connection">
-                      <summary>关注规则不同，已保留两端的选择</summary>
-                      {(
-                        [
-                          ["本机", status.focusConflict.current],
-                          ["云端", status.focusConflict.incoming],
-                        ] as const
-                      ).map(([label, focus]) => (
-                        <p key={label}>
-                          <b>{label}</b> ·{" "}
-                          {focus.focusTopics
-                            .map(
-                              (t) =>
-                                t.label +
-                                "（权重 " +
-                                t.weight +
-                                (t.quota ? "，每期 " + t.quota + " 篇" : "") +
-                                (t.expiresAt ? "，至 " + t.expiresAt.slice(0, 10) : "") +
-                                "）",
-                            )
-                            .join("、") || "无主题"}
-                          <br />
-                          严格匹配{focus.strictFocus ? "开启" : "关闭"} · 排除词{" "}
-                          {focus.excludedTopics.join("、") || "无"}
-                          <br />
-                          排除主题{" "}
-                          {focus.blockedSubjects === undefined
-                            ? "旧版未设置，填入时保留本机选择"
-                            : focus.blockedSubjects.map((id) => subjectLabels[id]).join("、") || "无"}
-                          <br />
-                          检查来源摘录 ·{" "}
-                          {focus.blockedSubjectsInExcerpt === undefined
-                            ? "保留本机选择"
-                            : focus.blockedSubjectsInExcerpt
-                              ? "开启"
-                              : "关闭"}
-                        </p>
-                      ))}
-                      <p className="help-text">
-                        可保持各自设置，或在「采编偏好 →
-                        关注主题」查看并填入云端规则。更新云端只替换上面显示的关注规则。
-                      </p>
-                      {confirmFocus === status.focusConflict.confirmation ? (
-                        <div className="row wrap">
-                          <button
-                            className="btn btn-primary"
-                            disabled={busy}
-                            onClick={() =>
-                              void run(async () => {
-                                receive(await wagentApi.publishSharedFocus(confirmFocus));
-                                setConfirmFocus(null);
-                                setResult({ text: "已将本机关注规则保存到云端。" });
-                              })
-                            }
-                          >
-                            确认替换云端关注规则
-                          </button>
-                          <button className="btn" onClick={() => setConfirmFocus(null)}>
-                            取消
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          className="btn"
-                          disabled={busy}
-                          onClick={() => setConfirmFocus(status.focusConflict!.confirmation)}
-                        >
-                          用本机关注规则更新云端
-                        </button>
-                      )}
-                    </details>
+                    <FocusResolution
+                      key={status.focusConflict.confirmation}
+                      conflict={status.focusConflict}
+                      busy={busy || !!status.phase}
+                      resolve={(choice) =>
+                        void run(async () => {
+                          receive(
+                            await wagentApi.publishSharedFocus(status.focusConflict!.confirmation, choice),
+                          );
+                          setResult({ text: "关注规则已对齐。后续单端修改将自动同步。" });
+                        })
+                      }
+                    />
                   )}
                   <div className="field-pair">
                     <label className="field">
@@ -388,6 +338,29 @@ export function VpsSyncModal({
                       />
                     </label>
                   </div>
+                  {draft.syncIntel && !replacingConnection && status.deviceRole !== "mobile" && (
+                    <label className="field">
+                      推荐来源开关
+                      <select
+                        className="select"
+                        value={draft.sourceMode ?? "local"}
+                        disabled={!draft.enabled}
+                        onChange={(e) => patch({ sourceMode: e.target.value as SyncConfig["sourceMode"] })}
+                      >
+                        <option value="local">仅本机管理</option>
+                        {uploadAllowed && <option value="publish">用本机来源更新云端</option>}
+                        {draft.syncMode !== "push_only" && <option value="follow">跟随云端来源</option>}
+                      </select>
+                      <small className="help-text">
+                        {draft.sourceMode === "follow"
+                          ? "同步时按云端开关添加、启用或暂停推荐来源，可能增加翻译用量。云端暂无设置时保留本机选择。"
+                          : draft.sourceMode === "publish"
+                            ? "建议只在一台电脑上发布。其他选择跟随的电脑将沿用这里的推荐来源开关。"
+                            : "可以在一台电脑发布推荐来源，其他电脑选择跟随。"}{" "}
+                        自定义、已归档和需要认证的来源由各台电脑单独管理。
+                      </small>
+                    </label>
+                  )}
                   <section>
                     {options.map(([key, name, help]) => {
                       const extra =

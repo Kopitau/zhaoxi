@@ -213,7 +213,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.5.1",
+          version: "0.5.2",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -1185,6 +1185,10 @@ export async function startWagentHttpServer(
             body.syncMode === "push_only"
               ? (body.syncMode as VpsSyncMode)
               : undefined,
+          sourceMode:
+            body.sourceMode === "local" || body.sourceMode === "publish" || body.sourceMode === "follow"
+              ? body.sourceMode
+              : undefined,
           syncIntel: typeof body.syncIntel === "boolean" ? body.syncIntel : undefined,
           coordinateIntel: typeof body.coordinateIntel === "boolean" ? body.coordinateIntel : undefined,
           coordinationLimit: typeof body.coordinationLimit === "number" ? body.coordinationLimit : undefined,
@@ -1223,7 +1227,12 @@ export async function startWagentHttpServer(
 
       if (req.method === "POST" && pathname === "/api/vps/publish-focus") {
         const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const status = await runtime.vpsSync.publishSharedFocus(String(body?.confirmation ?? ""));
+        const choice = body?.choice ?? "local";
+        if (choice !== "local" && choice !== "cloud" && choice !== "merge") {
+          sendJson(res, 400, { error: "请选择要采用的关注规则" });
+          return;
+        }
+        const status = await runtime.vpsSync.publishSharedFocus(String(body?.confirmation ?? ""), choice);
         res.setHeader("Cache-Control", "private, no-store");
         sendJson(res, 200, { ...status, viaSsh: runtime.usesSsh(status.config.vpsUrl) });
         return;

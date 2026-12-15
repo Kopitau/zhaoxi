@@ -8,7 +8,7 @@ import {
 import { containsCredentialLink } from "./publicLinks.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { focusReason, visibleBrief } from "../../../../packages/research-library/src/intake.ts";
+import { focusReason, visibleBrief, sources } from "../../../../packages/research-library/src/intake.ts";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -73,6 +73,7 @@ export interface VpsSyncConfig {
   readonly workerId: string;
   readonly syncMode: VpsSyncMode;
   readonly syncIntel: boolean;
+  readonly sourceMode: "local" | "publish" | "follow";
   readonly coordinateIntel: boolean;
   readonly coordinationLimit: number;
   readonly syncLibrary: boolean;
@@ -91,6 +92,7 @@ export interface VpsSyncConfigSummary {
   readonly workerId: string;
   readonly syncMode: VpsSyncMode;
   readonly syncIntel: boolean;
+  readonly sourceMode: "local" | "publish" | "follow";
   readonly coordinateIntel: boolean;
   readonly coordinationLimit: number;
   readonly syncLibrary: boolean;
@@ -183,6 +185,7 @@ function defaultConfig(): VpsSyncConfig {
     workerId: "wagent-desktop",
     syncMode: "push_and_pull",
     syncIntel: true,
+    sourceMode: "local",
     coordinateIntel: false,
     coordinationLimit: 3,
     syncLibrary: true,
@@ -379,11 +382,97 @@ function readSharedFocus(value: unknown) {
   return parsed.success && !containsCredentialLink(JSON.stringify(parsed.data)) ? parsed.data : null;
 }
 type SharedFocus = z.infer<typeof sharedFocus>;
+type Resolution = { confirmation: string; choice: "local" | "cloud" | "merge" };
 interface FocusConflict {
+  readonly merged: SharedFocus | null;
+  readonly firstContact: boolean;
   readonly current: SharedFocus;
   readonly incoming: SharedFocus;
   readonly confirmation: string;
 }
+// A union is explicit and previewed. Never truncate a topic or an exclusion.
+function mergeFocus(local: SharedFocus, cloud: SharedFocus) {
+  const focusTopics = [...local.focusTopics];
+  const normalized = (s: string) => s.trim().toLowerCase();
+  for (const topic of cloud.focusTopics) {
+    if (focusTopics.some((t) => normalized(t.label) === normalized(topic.label))) continue;
+    const id = focusTopics.some((t) => t.id === topic.id) ? "merged-" + fingerprint(topic) : topic.id;
+    focusTopics.push({ ...topic, id });
+  }
+  const merged = sharedFocus.safeParse({
+    focusTopics,
+    strictFocus: local.strictFocus || cloud.strictFocus,
+    excludedTopics: [...new Set([...local.excludedTopics, ...cloud.excludedTopics])],
+    blockedSubjects: [...new Set([...(local.blockedSubjects ?? []), ...(cloud.blockedSubjects ?? [])])],
+    blockedSubjectsInExcerpt:
+      (local.blockedSubjectsInExcerpt ?? true) || (cloud.blockedSubjectsInExcerpt ?? true),
+  });
+  return merged.success ? merged.data : null;
+}
+
+function adoptFocus(db: LibraryDatabase, baseRevision: number, value: SharedFocus) {
+  const { focusTopics, ...digestFormatPatch } = value;
+  return db.applyIntelProfilePatch({
+    baseRevision,
+    patch: {
+      summary: "同步关注规则",
+      replaceFocus: focusTopics,
+      digestFormatPatch,
+    },
+  }).profile;
+}
+
+// Only known public presets are addressable. Never accept a URL or credential
+// from the relay, or overwrite custom settings on the receiving computer.
+const catalog = sources.map((source) => ({ source, key: fingerprint(source.target) }));
+function presetState(db: LibraryDatabase) {
+  const portals = db.listIntelPortals({ includeArchived: true });
+  return catalog.map(({ source, key }) => {
+    const matches = portals.filter(
+      (p) =>
+        p.target === source.target ||
+        (source.target === "https://api-docs.deepseek.com/" &&
+          p.target === "https://api-docs.deepseek.com/news/news261214/"),
+    );
+    const item = matches[0];
+    const protectedSource =
+      matches.length > 1 ||
+      (item &&
+        (item.archived ||
+          item.authMode !== "none" ||
+          item.adapter !== source.adapter ||
+          item.category !== source.category ||
+          item.id.startsWith("vps-")));
+    return { key, source, item, protectedSource };
+  });
+}
+function sourceSelection(db: LibraryDatabase) {
+  return Object.fromEntries(
+    presetState(db)
+      .filter((p) => !p.protectedSource)
+      .map(({ key, item }) => [key, !!item?.enabled]),
+  );
+}
+function selectionHash(value: unknown) {
+  return fingerprint(Object.entries(asRow(value)).sort(([a], [b]) => a.localeCompare(b)));
+}
+function followSelection(db: LibraryDatabase, selection: unknown) {
+  const parsed = z.record(z.string().regex(/^[a-f0-9]{64}$/), z.boolean()).safeParse(selection);
+  if (!parsed.success) return;
+  const safe = presetState(db).filter((p) => !p.protectedSource && Object.hasOwn(parsed.data, p.key));
+  const upsertPortals = safe.flatMap(({ item, source, key }) =>
+    !item && parsed.data[key] ? [{ ...source, enabled: true }] : [],
+  );
+  const togglePortalIds = safe.flatMap(({ item, key }) =>
+    item && item.enabled !== parsed.data[key] ? [{ id: item.id, enabled: parsed.data[key]! }] : [],
+  );
+  if (upsertPortals.length || togglePortalIds.length)
+    db.applyIntelProfilePatch({
+      baseRevision: db.getIntelProfile().revision,
+      patch: { summary: "跟随云端推荐来源", upsertPortals, togglePortalIds },
+    });
+}
+
 function withSharedFocus(profile: unknown, focus: SharedFocus) {
   const remote = asRow(profile);
   return {
@@ -458,6 +547,13 @@ function loadConfigFile(configPath: string): VpsSyncConfig {
     syncMode:
       parsed.syncMode === "pull_only" || parsed.syncMode === "push_only" ? parsed.syncMode : "push_and_pull",
     syncIntel: parsed.syncIntel !== false,
+    sourceMode:
+      parsed.syncIntel !== false &&
+      parsed.enabled === true &&
+      ((parsed.sourceMode === "publish" && parsed.syncMode !== "pull_only") ||
+        (parsed.sourceMode === "follow" && parsed.syncMode !== "push_only"))
+        ? parsed.sourceMode
+        : "local",
     coordinateIntel:
       parsed.coordinateIntel === true &&
       parsed.enabled === true &&
@@ -907,6 +1003,7 @@ class SyncRun {
   private readonly config: VpsSyncConfig;
   private readonly allowPush: boolean;
   private readonly allowPull: boolean;
+  private readonly desktop: boolean;
   private readonly shareNotes: boolean;
   private readonly scope: string;
   private readonly pageCopies = new Map<string, ReturnType<typeof legacyPageCopies>>();
@@ -918,10 +1015,12 @@ class SyncRun {
     private readonly onPhase: (phase: SyncPhase) => void,
     private readonly pdfPages?: PdfPages,
     private readonly permit?: Hold,
+    private readonly onPreferencesChanged?: () => void,
   ) {
     this.config = client.config;
     this.scope = syncScope(this.config);
     this.allowPush = role === "desktop" && this.config.syncMode !== "pull_only";
+    this.desktop = role === "desktop";
     this.allowPull = this.config.syncMode !== "push_only";
     this.shareNotes = this.config.syncLibrary && this.config.syncNotes;
     if (role === "mobile" && this.config.syncMode !== "pull_only") {
@@ -948,12 +1047,14 @@ class SyncRun {
     }
   }
 
-  async sync(bundlesOnly: boolean, publish?: string): Promise<void> {
+  async sync(bundlesOnly: boolean, publish?: Resolution): Promise<void> {
     this.db.ensureIntelSeeded();
     if (!bundlesOnly) {
       if (this.config.syncIntel) {
         this.onPhase("intel");
+        const before = this.db.getIntelProfile().revision;
         await this.attempt("同步资讯", () => this.syncIntel(publish));
+        if (this.db.getIntelProfile().revision !== before) this.onPreferencesChanged?.();
         if (publish) return;
       }
       if (this.config.syncLibrary) {
@@ -968,7 +1069,7 @@ class SyncRun {
   // This action has a narrower scope than "sync now". Never publish unrelated
   // local edits, alter item flags, or pull a brief just because the user has
   // chosen which of the two sets of topics to keep on the Hub.
-  private async publishFocus(remote: Row & { items: Row[] }, confirmation: string) {
+  private async publishFocus(remote: Row & { items: Row[] }, { confirmation, choice }: Resolution) {
     const profile = this.db.getIntelProfile();
     const cloud = readSharedFocus(remote.profile);
     const current = localFocus(profile, cloud);
@@ -986,9 +1087,22 @@ class SyncRun {
         this.remember(preferenceKey, { ...this.previous(preferenceKey), value: cloud, revision });
       throw new RelayError("关注规则已变化，请对照最新内容后重新确认");
     }
+    if (choice === "cloud") {
+      this.client.signal.throwIfAborted();
+      const adopted = adoptFocus(this.db, profile.revision, cloud);
+      this.remember(preferenceKey, {
+        value: cloud,
+        revision,
+        agreed: fingerprint(cloud),
+        localBase: fingerprint(localFocus(adopted, null)),
+      });
+      return;
+    }
+    const chosen = choice === "merge" ? mergeFocus(current, cloud) : current;
+    if (!chosen) throw new RelayError("合并后超过主题或排除词上限，请先精简规则");
     const payload = {
       profile_revision: Math.max(revision + 1, profile.revision),
-      profile: withSharedFocus(remote.profile, current),
+      profile: withSharedFocus(remote.profile, chosen),
       portals: remote.portals ?? [],
       items: remote.items,
       brief: remote.brief ?? null,
@@ -1003,19 +1117,31 @@ class SyncRun {
     verifyIntelSnapshot(ack);
     if (
       ack.profile_revision !== payload.profile_revision ||
-      fingerprint(readSharedFocus(ack.profile)) !== fingerprint(current) ||
+      fingerprint(readSharedFocus(ack.profile)) !== fingerprint(chosen) ||
       ack.items.length !== remote.items.length ||
       issueHash(ack.brief) !== issueHash(remote.brief)
     )
       throw new RelayError("服务端未确认云端关注规则");
+    this.client.signal.throwIfAborted();
+    if (choice === "merge") {
+      if (this.db.getIntelProfile().revision !== profile.revision) {
+        this.remember(preferenceKey, {
+          ...this.previous(preferenceKey),
+          value: chosen,
+          revision: payload.profile_revision,
+        });
+        throw new RelayError("云端已合并，本机规则刚发生变化，请重新核对");
+      }
+      adoptFocus(this.db, profile.revision, chosen);
+    }
     this.remember(preferenceKey, {
-      value: current,
+      value: chosen,
       revision: payload.profile_revision,
-      agreed: fingerprint(current),
+      agreed: fingerprint(chosen),
     });
   }
 
-  private async syncIntel(publish?: string): Promise<void> {
+  private async syncIntel(publish?: Resolution): Promise<void> {
     // The server replaces a single shared snapshot. Read it before each write, including
     // on a push-only machine, to keep the other desktop's items and newer profile.
     const remote = await this.client.intel();
@@ -1170,26 +1296,61 @@ class SyncRun {
       }
     }
 
-    const profile = this.db.getIntelProfile();
-    // Revisions are device-local. A high revision on a freshly paired computer
-    // cannot establish which side has the user's latest preferences.
+    this.client.signal.throwIfAborted();
+    const remoteSelection = asRow(remote.profile).sourceSelection;
+    const publishing = this.config.sourceMode === "publish" && this.allowPush;
+    const selection = publishing ? sourceSelection(this.db) : undefined;
+    const shareSources = !!selection && selectionHash(selection) !== selectionHash(remoteSelection);
     const preferenceKey = focusCache(this.config);
     const cached = this.previous(preferenceKey);
     const cloud = readSharedFocus(remote.profile);
-    const current = localFocus(profile, cloud);
     const revision = Number(remote.profile_revision ?? 1);
+    let profile = this.db.getIntelProfile();
+    let current = localFocus(profile, cloud);
+    const unchanged = () =>
+      cached.localBase
+        ? cached.localBase === fingerprint(localFocus(profile, null))
+        : cached.agreed === fingerprint(current);
+    // Never compare revision numbers between devices. A stock profile may
+    // accept the initial cloud copy, edited profiles need a common baseline.
+    let adopted = false;
+    const cloudChanged = !!cloud && cached.agreed !== fingerprint(cloud);
+    if (
+      this.allowPull &&
+      this.allowPush &&
+      current &&
+      cloud &&
+      ((cloudChanged &&
+        fingerprint(current) !== fingerprint(cloud) &&
+        (unchanged() || (!cached.agreed && profile.revision === 1))) ||
+        (fingerprint(current) === fingerprint(cloud) &&
+          fingerprint(localFocus(profile, null)) !== fingerprint(cloud)))
+    ) {
+      profile = adoptFocus(this.db, profile.revision, cloud);
+      adopted = true;
+      current = localFocus(profile, cloud);
+    }
     const aligned = !!cloud && !!current && fingerprint(cloud) === fingerprint(current);
-    const cacheFocus = (value: SharedFocus | null, version: number, agreed: unknown) => {
-      const state = { value, revision: version, agreed };
+    const cacheFocus = (value: SharedFocus | null, version: number, agree: boolean) => {
+      const state = {
+        value,
+        revision: version,
+        agreed: agree ? fingerprint(value) : cached.agreed,
+        localBase: agree ? fingerprint(localFocus(profile, null)) : cached.localBase,
+      };
       if (fingerprint(state) !== fingerprint(this.previous(preferenceKey)))
         this.remember(preferenceKey, state);
     };
-    if (this.allowPull) cacheFocus(cloud, revision, aligned ? fingerprint(cloud) : cached.agreed);
+    if (this.allowPull) cacheFocus(cloud, revision, aligned || adopted);
     const emptyProfile = !Object.keys(asRow(remote.profile)).length;
     const shareEdit =
       !!current &&
       !aligned &&
-      (cloud ? cached.agreed === fingerprint(cloud) : emptyProfile && profile.revision > revision);
+      (cloud ? !cloudChanged && !unchanged() : emptyProfile && profile.revision > revision);
+    if (this.config.sourceMode === "follow" && this.allowPull && this.desktop) {
+      followSelection(this.db, remoteSelection);
+      profile = this.db.getIntelProfile();
+    }
     const previous = this.previous("intel");
     const remoteBrief = asRow(remote.brief);
     // Build the public issue from the same set that can actually be sent.
@@ -1318,7 +1479,10 @@ class SyncRun {
     }
     if (
       !this.allowPush ||
-      (!stateChanged && (previous.sentHash === changeHash || !(shareEdit || newerBrief || hasLocalChange)))
+      (!shareSources &&
+        !shareEdit &&
+        !stateChanged &&
+        (previous.sentHash === changeHash || !(newerBrief || hasLocalChange)))
     ) {
       saveState();
       if (previous.changeHash !== changeHash || previous.briefHash !== checkpoint.briefHash) {
@@ -1331,17 +1495,27 @@ class SyncRun {
     const bootstrap =
       emptyProfile && revision === 1 && !remote.updated_at && !remote.brief && !remote.items.length;
     const sendingFocus = current && (shareEdit || bootstrap);
+    const outbound = sendingFocus && current ? withSharedFocus(remote.profile, current) : remote.profile;
     const payload = {
-      profile_revision: shareEdit ? Math.max(revision + 1, profile.revision) : revision,
+      profile_revision: shareEdit || shareSources ? Math.max(revision + 1, profile.revision) : revision,
       // Share only the fields accepted in the editorial preview. Preserve
       // server-only data, never send model IDs, local prompts or feed URLs.
-      profile: sendingFocus && current ? withSharedFocus(remote.profile, current) : remote.profile,
+      profile: shareSources ? { ...asRow(outbound), sourceSelection: selection } : outbound,
       portals: !bootstrap
         ? remote.portals
-        : this.db
-            .listIntelPortals()
-            .filter((p) => !p.id.startsWith("vps-"))
-            .map(({ id, name, category, adapter, enabled }) => ({ id, name, category, adapter, enabled })),
+        : presetState(this.db).flatMap(({ item, source, protectedSource }) =>
+            item && !protectedSource
+              ? [
+                  {
+                    id: item.id,
+                    name: source.name,
+                    category: source.category,
+                    adapter: source.adapter,
+                    enabled: item.enabled,
+                  },
+                ]
+              : [],
+          ),
       brief:
         takeRemoteBrief || privateIssue
           ? remote.brief
@@ -1363,6 +1537,7 @@ class SyncRun {
       throw new RelayError("另一台设备刚更新了资讯，稍后重新合并");
     }
     if (
+      (shareSources && fingerprint(sourceSelection(this.db)) !== fingerprint(selection)) ||
       this.db.getIntelProfile().revision !== profile.revision ||
       (localBrief &&
         !privateIssue &&
@@ -1374,6 +1549,7 @@ class SyncRun {
     verifyIntelSnapshot(ack);
     if (
       ack.profile_revision !== payload.profile_revision ||
+      (shareSources && selectionHash(asRow(ack.profile).sourceSelection) !== selectionHash(selection)) ||
       (shareEdit && fingerprint(readSharedFocus(ack.profile)) !== fingerprint(current)) ||
       ack.items.length !== merged.size ||
       ack.items.some((item) => {
@@ -1395,7 +1571,7 @@ class SyncRun {
       current &&
       fingerprint(readSharedFocus(ack.profile)) === fingerprint(current)
     )
-      cacheFocus(current, payload.profile_revision, fingerprint(current));
+      cacheFocus(current, payload.profile_revision, true);
     this.remember("intel", { ...checkpoint, briefHash: issueHash(payload.brief), sentHash: changeHash });
     this.counts.intelPushed = payload.items.length;
   }
@@ -3776,6 +3952,7 @@ export class VpsSyncEngine {
   private readonly configPath: string;
   private readonly fetchFn: FetchLike;
   private readonly pdfPages?: PdfPages;
+  private readonly onPreferencesChanged?: () => void;
   private config: VpsSyncConfig;
   private controller = new AbortController();
   private connected = false;
@@ -3802,11 +3979,13 @@ export class VpsSyncEngine {
     readonly configPath?: string;
     readonly fetchFn?: FetchLike;
     readonly pdfPages?: PdfPages;
+    readonly onPreferencesChanged?: () => void;
   }) {
     this.db = options.db;
     this.configPath = options.configPath ?? path.join(os.homedir(), ".wagent", "vps-sync.json");
     this.fetchFn = options.fetchFn ?? proxyAwareFetch;
     this.pdfPages = options.pdfPages;
+    this.onPreferencesChanged = options.onPreferencesChanged;
     this.config = loadConfigFile(this.configPath);
   }
 
@@ -3994,15 +4173,20 @@ export class VpsSyncEngine {
     return {
       current,
       incoming: incoming.data,
+      merged: mergeFocus(current, incoming.data),
+      firstContact: !row.agreed,
       confirmation: focusConfirmation(this.config, current, profile.revision, incoming.data, row.revision),
     };
   }
 
-  async publishSharedFocus(confirmation: string): Promise<VpsSyncStatus> {
+  async publishSharedFocus(
+    confirmation: string,
+    choice: Resolution["choice"] = "local",
+  ): Promise<VpsSyncStatus> {
     if (this.running) await this.running;
     if (!confirmation || this.running || this.focusConflict()?.confirmation !== confirmation)
       throw new Error("关注规则或同步状态已变化，请重新检查");
-    const result = await this.startRun(false, false, confirmation);
+    const result = await this.startRun(false, false, { confirmation, choice });
     if (!result.ok) throw new Error(result.warnings[0] || "未收到云端确认");
     return this.getStatus();
   }
@@ -4055,6 +4239,8 @@ export class VpsSyncEngine {
           (this.config.vpsUrl && this.config.vpsUrl !== vpsUrl) ||
           this.config.connectionId !== initialConnection,
       );
+    const mode = input.sourceMode ?? this.config.sourceMode;
+    const direction = input.syncMode ?? this.config.syncMode;
     const next: VpsSyncConfig = {
       connectionId: replacement ? randomUUID() : this.config.connectionId,
       enabled: !replacement && (input.enabled ?? this.config.enabled) && Boolean(vpsUrl && deviceToken),
@@ -4064,6 +4250,14 @@ export class VpsSyncEngine {
       workerId: (text(input.workerId) || this.config.workerId).slice(0, 120),
       syncMode: replacement ? "pull_only" : (input.syncMode ?? this.config.syncMode),
       syncIntel: !replacement && (input.syncIntel ?? this.config.syncIntel),
+      sourceMode:
+        !replacement &&
+        (input.enabled ?? this.config.enabled) &&
+        (input.syncIntel ?? this.config.syncIntel) &&
+        ((mode === "publish" && direction !== "pull_only") ||
+          (mode === "follow" && direction !== "push_only"))
+          ? mode
+          : "local",
       // Pairing, changing credentials or leaving bidirectional sync never grants
       // permission to start the local model on behalf of another destination.
       coordinateIntel: !!(
@@ -4343,7 +4537,7 @@ export class VpsSyncEngine {
   private startRun(
     bundlesOnly: boolean,
     background = false,
-    publish?: string,
+    publish?: Resolution,
     receipt?: Receipt,
   ): Promise<VpsSyncRunResult> {
     const client = receipt
@@ -4372,7 +4566,7 @@ export class VpsSyncEngine {
     client: RelayClient,
     bundlesOnly: boolean,
     background: boolean,
-    publish?: string,
+    publish?: Resolution,
     receipt?: Receipt,
   ): Promise<VpsSyncRunResult> {
     const config = client.config;
@@ -4426,6 +4620,7 @@ export class VpsSyncEngine {
         },
         this.pdfPages,
         receipt?.permit,
+        this.onPreferencesChanged,
       );
       await execution.sync(bundlesOnly, publish);
       client.signal.throwIfAborted();

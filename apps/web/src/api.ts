@@ -388,6 +388,8 @@ export interface VpsSyncStatus {
   readonly focusConflict?: {
     current: NonNullable<IntelBootstrap["cloudFocus"]>;
     incoming: NonNullable<IntelBootstrap["cloudFocus"]>;
+    merged: NonNullable<IntelBootstrap["cloudFocus"]> | null;
+    firstContact: boolean;
     confirmation: string;
   };
   readonly transfer?: {
@@ -408,6 +410,7 @@ export interface VpsSyncStatus {
     readonly workerId: string;
     readonly syncMode: "push_and_pull" | "pull_only" | "push_only";
     readonly syncIntel: boolean;
+    readonly sourceMode: "local" | "publish" | "follow";
     readonly coordinateIntel: boolean;
     readonly coordinationLimit: number;
     readonly syncLibrary: boolean;
@@ -807,10 +810,10 @@ export const wagentApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  publishSharedFocus: (confirmation: string) =>
+  publishSharedFocus: (confirmation: string, choice: "local" | "cloud" | "merge") =>
     requestJson<VpsSyncStatus>("/api/vps/publish-focus", {
       method: "POST",
-      body: JSON.stringify({ confirmation }),
+      body: JSON.stringify({ confirmation, choice }),
     }),
   syncVpsNow: () =>
     requestJson<{

@@ -1,3 +1,4 @@
+import { sources } from "../../../../packages/research-library/src/intake.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -2983,12 +2984,175 @@ describe("cross-device editorial conflicts", () => {
     settings.blockedSubjects = ["recommendations"];
     settings.blockedSubjectsInExcerpt = true;
     await engine.syncNow();
-    expect(engine.getStatus().focusConflict?.incoming.blockedSubjects).toEqual(["recommendations"]);
-    expect(engine.getStatus().focusConflict?.incoming.blockedSubjectsInExcerpt).toBe(true);
-    expect(db.getIntelProfile().digestFormat.blockedSubjectsInExcerpt).toBe(false);
-    expect(db.getIntelProfile().digestFormat.blockedSubjects).toEqual([]);
+    expect(engine.getStatus().focusConflict).toBeUndefined();
+    expect(db.getIntelProfile().digestFormat.blockedSubjectsInExcerpt).toBe(true);
+    expect(db.getIntelProfile().digestFormat.blockedSubjects).toEqual(["recommendations"]);
   });
 
+  it("adopts a cloud-only edit once, persists agreement across restart and never echoes legacy defaults", async () => {
+    const { db, engine, remote, fetchFn, configPath, writes } = pair();
+    await engine.syncNow();
+    expect(db.getIntelProfile().currentFocus).toEqual([cloudTopic]);
+    expect(engine.getStatus().focusConflict).toBeUndefined();
+    const rev = db.getIntelProfile().revision;
+    const restarted = new VpsSyncEngine({ db, fetchFn, configPath });
+    await restarted.syncNow();
+    expect(db.getIntelProfile().revision).toBe(rev);
+    (remote().profile as Json).focusTopics = [{ ...cloudTopic, label: "云端修改" }];
+    await restarted.syncNow();
+    expect(db.getIntelProfile().currentFocus[0]?.label).toBe("云端修改");
+    expect(writes).toHaveLength(0);
+    edit(db, "本机修改");
+    await restarted.syncNow();
+    expect(remote().profile).toMatchObject({ focusTopics: [{ label: "本机修改" }] });
+    expect(writes).toHaveLength(1);
+  });
+  it("shows simultaneous edits, applies cloud locally without posting, and protects stale approvals", async () => {
+    const { db, engine, remote, writes } = pair();
+    await engine.syncNow();
+    edit(db, "本机更新");
+    (remote().profile as Json).focusTopics = [{ ...cloudTopic, label: "云端更新" }];
+    await engine.syncNow();
+    const conflict = engine.getStatus().focusConflict!;
+    expect(conflict.firstContact).toBe(false);
+    expect(db.getIntelProfile().currentFocus[0]?.label).toBe("本机更新");
+    remote().profile_revision = 9;
+    await expect(engine.publishSharedFocus(conflict.confirmation, "cloud")).rejects.toThrow("变化");
+    const latest = engine.getStatus().focusConflict!;
+    await engine.publishSharedFocus(latest.confirmation, "cloud");
+    expect(db.getIntelProfile().currentFocus[0]?.label).toBe("云端更新");
+    expect(engine.getStatus().focusConflict).toBeUndefined();
+    await engine.syncNow();
+    expect(writes).toHaveLength(0);
+  });
+  it("previews a union, keeps local weights for shared names and publishes only after confirmation", async () => {
+    const { db, engine, remote, writes } = pair();
+    edit(db, localTopic.label);
+    const colliding = { ...cloudTopic, id: "a" };
+    (remote().profile as Json).focusTopics = [colliding, { ...localTopic, id: "b", weight: 0.2 }];
+    await engine.syncNow();
+    const conflict = engine.getStatus().focusConflict!;
+    expect(conflict.firstContact).toBe(true);
+    expect(conflict.merged?.focusTopics.map((t) => t.label)).toEqual(["后训练", "强化学习"]);
+    expect(conflict.merged?.focusTopics[0]?.weight).toBe(10);
+    expect(conflict.merged?.focusTopics[1]?.id).not.toBe("a");
+    expect(writes).toHaveLength(0);
+    await engine.publishSharedFocus(conflict.confirmation, "merge");
+    expect(db.getIntelProfile().currentFocus).toEqual(conflict.merged?.focusTopics);
+    expect(remote().profile).toMatchObject({
+      focusTopics: conflict.merged?.focusTopics,
+      digestFormat: { excludedTopics: ["广告"] },
+    });
+    expect(engine.getStatus().focusConflict).toBeUndefined();
+    await engine.syncNow();
+    expect(writes).toHaveLength(1);
+  });
+  it("rejects an oversized merge without losing choices", async () => {
+    const { db, engine, remote, writes } = pair();
+    edit(db, localTopic.label);
+    (remote().profile as Json).focusTopics = Array.from({ length: 24 }, (_, i) => ({
+      ...cloudTopic,
+      id: "r" + i,
+      label: "主题" + i,
+    }));
+    await engine.syncNow();
+    const conflict = engine.getStatus().focusConflict!;
+    expect(conflict.merged).toBeNull();
+    await expect(engine.publishSharedFocus(conflict.confirmation, "merge")).rejects.toThrow("超过");
+    expect(writes).toHaveLength(0);
+    expect(db.getIntelProfile().currentFocus).toEqual([localTopic]);
+  });
+  it("only follows opted-in catalog switches, ignores private and invalid sources and resets on re-pairing", async () => {
+    const { db, engine, remote, writes } = pair();
+    const a = sources.find((s) => s.name.includes("ICLR"))!;
+    const b = sources.find((s) => s.name.includes("ICCV"))!;
+    const custom = db.upsertIntelPortal({
+      ...a,
+      target: "https://private.example/feed",
+      name: "private",
+      enabled: true,
+    });
+    db.upsertIntelPortal({ ...a, enabled: true });
+    db.upsertIntelPortal({ ...b, enabled: true });
+    engine.updateConfig({ sourceMode: "publish" });
+    expect((await engine.syncNow()).ok).toBe(true);
+    const selection = (remote().profile as Json).sourceSelection;
+    expect(selection).toBeDefined();
+    expect(JSON.stringify(selection)).not.toMatch(/private|http/);
+    const other = fixture((endpoint) => (endpoint === "hub/intel" ? Response.json(remote()) : undefined), {
+      syncMode: "pull_only",
+      syncLibrary: false,
+    });
+    const archived = other.db.upsertIntelPortal({ ...b, enabled: false });
+    other.db.deleteIntelPortal(archived.id);
+    await other.engine.syncNow();
+    const active = () => other.db.listIntelPortals().filter((p) => p.enabled && p.target === a.target);
+    expect(active()).toHaveLength(0);
+    other.engine.updateConfig({ sourceMode: "follow" });
+    expect((await other.engine.syncNow()).ok).toBe(true);
+    expect(active()).toHaveLength(1);
+    expect(other.db.getIntelPortal(archived.id)?.archived).toBe(true);
+    expect(other.db.listIntelPortals().some((p) => p.target === custom.target)).toBe(false);
+    const after = other.db.getIntelProfile().revision;
+    await other.engine.syncNow();
+    expect(other.db.getIntelProfile().revision).toBe(after);
+    db.toggleIntelPortal(db.listIntelPortals().find((p) => p.target === a.target)!.id, false);
+    await engine.syncNow();
+    await other.engine.syncNow();
+    expect(active()).toHaveLength(0);
+    (remote().profile as Json).sourceSelection = { "https://example.test/untrusted": true };
+    await other.engine.syncNow();
+    expect(other.db.listIntelPortals().some((p) => p.target.includes("untrusted"))).toBe(false);
+    expect(other.engine.updateConfig({ deviceToken: "replaced" }).config.sourceMode).toBe("local");
+    expect(writes).toHaveLength(2);
+  });
+  it("converges two independent desktops across alternating edits and a simultaneous edit without echo writes", async () => {
+    let snapshot: Json = { items: [], profile_revision: 1 };
+    const connect = (workerId: string) =>
+      fixture(
+        (endpoint, init) => {
+          if (endpoint === "hub/intel") return Response.json(snapshot);
+          if (endpoint === "hub/mac/sync-intel") {
+            snapshot = JSON.parse(String(init.body));
+            return Response.json(snapshot);
+          }
+        },
+        { workerId, syncLibrary: false },
+      );
+    const mac = connect("mac"),
+      win = connect("windows");
+    const sync = async (side: typeof mac) => {
+      const result = await side.engine.syncNow();
+      expect(result.warnings).toEqual([]);
+      return result.status.focusConflict;
+    };
+    edit(mac.db, "强化学习");
+    await sync(mac);
+    await sync(win);
+    expect(win.db.getIntelProfile().currentFocus[0]?.label).toBe("强化学习");
+    for (const [a, b, label] of [
+      [win, mac, "后训练"],
+      [mac, win, "工具调用"],
+      [win, mac, "长上下文"],
+    ] as const) {
+      edit(a.db, label);
+      expect(await sync(a)).toBeUndefined();
+      expect(await sync(b)).toBeUndefined();
+      expect(b.db.getIntelProfile().currentFocus[0]?.label).toBe(label);
+    }
+    edit(mac.db, "推理");
+    edit(win.db, "评测");
+    await sync(mac);
+    const conflict = await sync(win);
+    expect(conflict?.firstContact).toBe(false);
+    await win.engine.publishSharedFocus(conflict!.confirmation, "merge");
+    expect(await sync(mac)).toBeUndefined();
+    expect(mac.db.getIntelProfile().currentFocus).toEqual(win.db.getIntelProfile().currentFocus);
+    expect(mac.db.getIntelProfile().currentFocus.map((t) => t.label)).toEqual(["评测", "推理"]);
+    const count = mac.writes.length + win.writes.length;
+    for (const side of [mac, win, mac, win]) expect(await sync(side)).toBeUndefined();
+    expect(mac.writes.length + win.writes.length).toBe(count);
+  });
   it("rejects outdated approvals after remote, local or device changes", async () => {
     const { engine, db, remote, writes } = pair();
     edit(db, localTopic.label);

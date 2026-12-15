@@ -295,6 +295,71 @@ try {
   await audit("Device sync");
   await page.keyboard.press("Escape");
   await page.locator("dialog").waitFor({ state: "detached" });
+  // Use a simulated paired desktop. Changing a preview must never post a decision.
+  const topicA = { id: "a", label: "后训练", weight: 1, expiresAt: null };
+  const topicB = { id: "b", label: "长上下文", weight: 1, expiresAt: null };
+  const local = { focusTopics: [topicA], strictFocus: true, excludedTopics: [] };
+  const cloud = { ...local, focusTopics: [topicB] };
+  const status = runtime.vpsSync.getStatus();
+  const paired = {
+    ...status,
+    connected: true,
+    deviceRole: "desktop",
+    config: {
+      ...status.config,
+      enabled: true,
+      hasDeviceToken: true,
+      vpsUrl: "https://example.invalid",
+      syncIntel: true,
+      syncMode: "push_and_pull",
+    },
+  };
+  const decisions: unknown[] = [];
+  await page.route("**/api/vps/status", (route) =>
+    route.fulfill({
+      json: {
+        ...paired,
+        focusConflict: {
+          confirmation: "verified",
+          firstContact: false,
+          current: local,
+          incoming: cloud,
+          merged: { ...local, focusTopics: [topicA, topicB] },
+        },
+      },
+    }),
+  );
+  await page.route("**/api/vps/publish-focus", (route) => {
+    decisions.push(route.request().postDataJSON());
+    return route.fulfill({ json: paired });
+  });
+  await page.setViewportSize({ width: 680, height: 430 });
+  await button("设备同步").click();
+  await page.getByText("两端都修改了关注规则，请核对差异").click();
+  await page.getByText("仅本机有 · 后训练").waitFor();
+  await page.getByText("仅云端有 · 长上下文").waitFor();
+  for (const choice of ["采用本机规则", "合并规则"]) {
+    await button(choice).click();
+    await button("确认" + choice).waitFor();
+    await button("取消").click();
+  }
+  assert.deepEqual(decisions, []);
+  await button("采用云端规则").click();
+  await audit("Focus confirmation");
+  await button("确认采用云端规则").click();
+  await page.getByText(/关注规则已对齐/).waitFor();
+  assert.deepEqual(decisions, [{ confirmation: "verified", choice: "cloud" }]);
+  const mode = page.getByRole("combobox", { name: /推荐来源开关/ });
+  await mode.selectOption("follow");
+  await page
+    .getByText(/可能增加翻译用量/)
+    .first()
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("dialog").waitFor({ state: "detached" });
+  await page.unroute("**/api/vps/status");
+  await page.unroute("**/api/vps/publish-focus");
+  await page.setViewportSize({ width: 1370, height: 896 });
   await button("书库").click();
   await page.locator(".dr-open-entry").first().waitFor();
   await audit("Library");
