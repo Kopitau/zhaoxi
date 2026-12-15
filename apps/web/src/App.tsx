@@ -2,7 +2,13 @@ import { useAutomaticUpdates } from "./components/DesktopUpdate.tsx";
 import { shortcut, syncFrame } from "./platform.ts";
 import { Cloud, Search, Settings2, X, Languages, Pause, AlertCircle } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { wagentApi, type JobStatus, type ModelSettings, type VpsSyncStatus } from "./api.ts";
+import {
+  wagentApi,
+  type OpenLocation,
+  type JobStatus,
+  type ModelSettings,
+  type VpsSyncStatus,
+} from "./api.ts";
 import { HandoffModal, type HandoffPayload } from "./components/HandoffModal.tsx";
 import { TimelyIntelView } from "./components/TimelyIntelView.tsx";
 import { VpsSyncModal, syncLabel } from "./components/VpsSyncModal.tsx";
@@ -30,6 +36,7 @@ export function App() {
   const [activeEntry, setActiveEntry] = useState<string | null>(null);
   const [original, setOriginal] = useState(false);
   const [returnTo, setReturnTo] = useState<Page | null>(null);
+  const [location, setLocation] = useState<OpenLocation>();
   const [reading, setReading] = useState(false);
   const [models, setModels] = useState<ModelSettings | null>(null);
   const [sync, setSync] = useState<VpsSyncStatus | null>(null);
@@ -44,13 +51,15 @@ export function App() {
   const updateQuery = (text: string) => setQueries((prev) => ({ ...prev, [page]: text }));
   const navigate = (next: Page, entry: string | null = null) => {
     setReading(false);
+    setLocation(undefined);
     setReturnTo(null);
     setOriginal(false);
     setActiveEntry(entry);
     setPage(next);
     localStorage.setItem("wagent.page", next);
   };
-  const openEntry = (id: string, showOriginal = false) => {
+  const openEntry = (id: string, showOriginal = false, target?: OpenLocation) => {
+    setLocation(target);
     setOriginal(showOriginal);
     setActiveEntry(id);
     setReturnTo(page);
@@ -58,6 +67,27 @@ export function App() {
     setReading(true);
   };
   const syncStatus = syncLabel(sync);
+  const [recentSuccess, setRecentSuccess] = useState(false);
+  const lastSuccess = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!sync) return;
+    const previous = lastSuccess.current;
+    lastSuccess.current = sync.lastSuccessAt;
+    if (
+      !sync.config.enabled ||
+      !sync.lastSuccessAt ||
+      previous === undefined ||
+      sync.lastError ||
+      sync.phase
+    ) {
+      setRecentSuccess(false);
+      return;
+    }
+    if (previous === sync.lastSuccessAt) return;
+    setRecentSuccess(true);
+    const done = setTimeout(() => setRecentSuccess(false), 2600);
+    return () => clearTimeout(done);
+  }, [sync?.lastSuccessAt, sync?.config.enabled, sync?.lastError, sync?.phase]);
   const busy = Boolean(jobs?.intel.running || jobs?.reading.running);
   const failed = (jobs?.intel.failed ?? 0) + (jobs?.reading.failed ?? 0);
   const paused = jobs?.intel.paused;
@@ -241,7 +271,7 @@ export function App() {
               <Cloud size={19} />
               {sync?.config.enabled && (
                 <span
-                  className={`status-dot ${sync.lastError ? "issue" : !sync.lastSuccessAt ? "waiting" : ""}`}
+                  className={`status-dot ${sync.phase ? "syncing" : sync.lastError || sync.focusConflict ? "issue" : recentSuccess ? "done" : "waiting"}`}
                 />
               )}
             </button>
@@ -284,6 +314,7 @@ export function App() {
           >
             <DeepReadView
               initialEntryId={activeEntry}
+              initialLocation={location}
               original={original}
               libraryChangedAt={sync?.lastLibraryChangeAt ?? null}
               searchQuery={query}
@@ -309,7 +340,7 @@ export function App() {
                 clearSearch={() => updateQuery("")}
                 active={!returnTo}
                 libraryChangedAt={sync?.lastLibraryChangeAt ?? null}
-                onRead={openEntry}
+                onRead={(id: string, target?: OpenLocation) => openEntry(id, false, target)}
                 onLibrary={() => navigate("library")}
               />
             </Suspense>

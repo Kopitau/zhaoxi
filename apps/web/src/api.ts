@@ -19,6 +19,7 @@ export interface CodingHarnessInfo {
 }
 
 export interface IntelFocusTopic {
+  readonly quota?: number | undefined;
   readonly id: string;
   readonly label: string;
   readonly weight: number;
@@ -27,6 +28,16 @@ export interface IntelFocusTopic {
 }
 
 export interface IntelPortal {
+  readonly authMode?: "none" | "t3_browser" | "bearer_secret";
+  readonly intervalMinutes?: number;
+  readonly health?: {
+    readonly history: readonly {
+      at: string;
+      state: "ok" | "empty" | "partial" | "limited" | "error";
+      count: number;
+    }[];
+    readonly retryAt: string | null;
+  };
   readonly id: string;
   readonly name: string;
   readonly category: "x" | "paper" | "hf" | "blog" | "custom";
@@ -52,6 +63,7 @@ export interface IntelBrief {
 }
 
 export interface IntelItem {
+  readonly localPdf?: { readonly id: string; readonly version: string; readonly title: string };
   readonly id: string;
   readonly portalName: string;
   readonly portalId: string;
@@ -88,10 +100,14 @@ export interface IntelBootstrap {
     focusTopics: IntelFocusTopic[];
     strictFocus: boolean;
     excludedTopics: string[];
+    blockedSubjects?: readonly ("recommendations" | "databases")[];
+    blockedSubjectsInExcerpt?: boolean;
   } | null;
   readonly more?: boolean;
   readonly revisions: readonly { revision: number; summaryNote: string; updatedAt: string }[];
   readonly profile: {
+    readonly preferredInstanceId?: string | null;
+    readonly preferredModel?: string | null;
     readonly revision: number;
     readonly currentFocus: readonly IntelFocusTopic[];
     readonly categoryRules: readonly {
@@ -102,6 +118,8 @@ export interface IntelBootstrap {
     }[];
     readonly digestFormat: {
       strictFocus?: boolean;
+      blockedSubjects?: readonly ("recommendations" | "databases")[];
+      blockedSubjectsInExcerpt?: boolean;
       excludedTopics?: string[];
       style: string;
       language: string;
@@ -110,6 +128,7 @@ export interface IntelBootstrap {
     };
   };
   readonly portals: readonly IntelPortal[];
+  readonly archivedPortals?: readonly IntelPortal[];
   readonly latestBrief: IntelBrief | null;
   readonly items: readonly IntelItem[];
   readonly directorMessages: readonly IntelDirectorMessage[];
@@ -182,6 +201,7 @@ export interface DocumentParagraph {
 }
 
 export interface DocumentSection {
+  readonly cfi?: string;
   readonly id: string;
   readonly index: number;
   readonly title: string;
@@ -247,7 +267,38 @@ export interface AnswerSource {
   quote: string;
 }
 
+export type OpenLocation = {
+  studyModuleId?: string;
+  page?: number;
+  anchor?: string | null;
+  heading?: string;
+  seconds?: number;
+};
+export interface MediaSource {
+  readonly kind: "audio" | "video";
+  readonly url: string;
+  readonly cues: readonly { seconds: number; text: string; page?: number; anchor?: string }[];
+}
+
 export interface DocumentView {
+  readonly media?: MediaSource;
+  readonly localFiles?: {
+    folder?: { name: string; files: readonly { name: string; id: string }[] };
+    images: readonly { path: string; url: string }[];
+    references?: readonly {
+      id: string;
+      title: string;
+      ordinal: number;
+      page: number;
+      anchor: string | null;
+      seconds: number | null;
+      revision: number;
+      currentRevision: number;
+    }[];
+    source?: { name: string; url: string };
+  };
+  readonly scanPages?: readonly number[];
+  readonly ocrPages?: readonly number[];
   readonly authors?: readonly string[];
   readonly legacyPageTranslations?: readonly {
     physicalPage: number;
@@ -302,18 +353,63 @@ export interface DocumentView {
 }
 
 export interface VpsSyncStatus {
-  readonly transfer?:{action:"upload"|"download"|"check"|"translations";index:number;total:number;percent?:number};
-  readonly pairing?:{session:string;vpsUrl:string;workerId:string;code:string};
+  readonly coordination?: {
+    phase:
+      | "idle"
+      | "checking"
+      | "paused"
+      | "busy"
+      | "budget"
+      | "limit"
+      | "curating"
+      | "translating"
+      | "sharing"
+      | "error";
+    claimedToday: number;
+    message?: string;
+    title?: string;
+    lastChecked?: number;
+    lastCompleted?: number;
+    queue?: {
+      pending: number;
+      working: number;
+      complete: number;
+      failed: number;
+      sources: {
+        source: string;
+        name: string;
+        lastAt: number | null;
+        nextAt: number;
+        received: number;
+        status: "idle" | "ok" | "empty" | "partial" | "limited" | "error";
+      }[];
+    };
+  };
+  readonly focusConflict?: {
+    current: NonNullable<IntelBootstrap["cloudFocus"]>;
+    incoming: NonNullable<IntelBootstrap["cloudFocus"]>;
+    confirmation: string;
+  };
+  readonly transfer?: {
+    action: "upload" | "download" | "check" | "translations";
+    index: number;
+    total: number;
+    percent?: number;
+  };
+  readonly pairing?: { session: string; vpsUrl: string; workerId: string; code: string };
   readonly phase: "connecting" | "intel" | "library" | "bilingual" | null;
   readonly lastSuccessAt: string | null;
   readonly viaSsh?: boolean;
   readonly config: {
+    readonly connectionId?: string;
     readonly enabled: boolean;
     readonly vpsUrl: string;
     readonly hasDeviceToken: boolean;
     readonly workerId: string;
     readonly syncMode: "push_and_pull" | "pull_only" | "push_only";
     readonly syncIntel: boolean;
+    readonly coordinateIntel: boolean;
+    readonly coordinationLimit: number;
     readonly syncLibrary: boolean;
     readonly syncNotes: boolean;
     readonly syncProgress: boolean;
@@ -367,10 +463,15 @@ export interface JobStatus {
     }[];
   };
   dailyTime: string;
+  dailyTimes?: string[];
+  lastSlot?: string | null;
   translateFiles: boolean;
   lastRun: string | null;
   lastError: string | null;
   intel: {
+    budget?: { used: number; limit: number | null; resetAt: number; exhausted: boolean; invalid: boolean };
+    screenBeforeModel?: boolean;
+    resumeAt?: number | null;
     paused: boolean;
     running: boolean;
     remaining: number;
@@ -398,7 +499,7 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
-      "content-type": "application/json",
+      ...(init?.body instanceof FormData ? {} : { "content-type": "application/json" }),
       ...(init?.headers ?? {}),
     },
   });
@@ -413,14 +514,24 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
 export const wagentApi = {
   getProviders: () => requestJson<{ providers: ProviderInfo[] }>("/api/providers"),
   getStdioCommand: () => requestJson<{ command: string; script: string }>("/api/mcp/stdio-command"),
-  getHandoffTargets: () => requestJson<{ targets: CodingHarnessInfo[] }>("/api/handoff/targets"),
+  getHandoffTargets: () =>
+    requestJson<{ targets: CodingHarnessInfo[]; httpAccess: "off" | "read" | "write" }>(
+      "/api/handoff/targets",
+    ),
+  openDraftProject: (workdir: string, signal?: AbortSignal) =>
+    requestJson<{ opened: true; dispatched: false }>("/api/handoff/open-project", {
+      method: "POST",
+      body: JSON.stringify({ target: "t3code", openProject: true, workdir }),
+      signal,
+    }),
   sendHandoff: (
     body: {
       target: CodingHarnessInfo["id"];
       title: string;
       prompt: string;
       entryId?: string;
-      dryRun?: boolean;
+      localPdf?: { itemId: string; version: string };
+      dryRun: boolean;
       workdir?: string;
     },
     signal?: AbortSignal,
@@ -462,8 +573,11 @@ export const wagentApi = {
     input?: Partial<{
       paused: boolean;
       dailyTime: string;
+      dailyTimes: string[];
       retry: boolean;
       reviewReading: boolean;
+      automaticAiLimit: number | null;
+      screenBeforeModel: boolean;
       retryReading: string;
       retryReviewed: string[];
       backfill: boolean;
@@ -476,7 +590,7 @@ export const wagentApi = {
       "/api/preferences/models",
       input ? { method: "PUT", body: JSON.stringify(input) } : undefined,
     ),
-  refreshIntel: (category?: string, provider?: string) =>
+  refreshIntel: (category?: string, provider?: string, portalId?: string) =>
     requestJson<{
       ok: boolean;
       fetchedCount: number;
@@ -487,16 +601,17 @@ export const wagentApi = {
       method: "POST",
       body: JSON.stringify({
         ...(category && category !== "all" ? { category } : {}),
+        ...(portalId ? { portalId } : {}),
         ...(provider ? { provider } : {}),
       }),
     }),
-  sendDirector: (message: string, autoApply = false, provider?: string) =>
+  sendDirector: (message: string, provider?: string) =>
     requestJson<{
       assistantMessage: IntelDirectorMessage;
       appliedRevision: number | null;
     }>("/api/intel/director", {
       method: "POST",
-      body: JSON.stringify({ message, autoApply, provider }),
+      body: JSON.stringify({ message, provider }),
     }),
   applyProfilePatch: (baseRevision: number, patch: unknown, messageId?: string) =>
     requestJson("/api/intel/profile/apply", {
@@ -504,6 +619,8 @@ export const wagentApi = {
       body: JSON.stringify({ baseRevision, patch, messageId }),
     }),
   upsertPortal: (portal: {
+    authMode?: "none" | "t3_browser" | "bearer_secret";
+    intervalMinutes?: number;
     id?: string;
     enabled?: boolean;
     maxItems?: number;
@@ -524,13 +641,23 @@ export const wagentApi = {
       method: "POST",
       body: JSON.stringify({ enabled }),
     }),
+  restorePortal: (id: string) =>
+    requestJson(`/api/intel/portals/${encodeURIComponent(id)}/restore`, { method: "POST", body: "{}" }),
   deletePortal: (id: string) =>
     requestJson(`/api/intel/portals/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  prepareStudyMaterial: (id: string) =>
+    requestJson<{ entry: { id: string; title: string }; localPdf?: boolean }>(
+      `/api/intel/items/${encodeURIComponent(id)}/study-entry`,
+      { method: "POST", body: "{}" },
+    ),
   openIntelInDeepRead: (id: string) =>
-    requestJson<{ entry: { id: string } }>(`/api/intel/items/${encodeURIComponent(id)}/open`, {
-      method: "POST",
-      body: "{}",
-    }),
+    requestJson<{ entry: { id: string }; localPdf?: boolean }>(
+      `/api/intel/items/${encodeURIComponent(id)}/open`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    ),
   dismissIntelItem: (id: string) =>
     requestJson(`/api/intel/items/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -547,6 +674,12 @@ export const wagentApi = {
     requestJson<{ ok: boolean }>(`/api/library/entries/${encodeURIComponent(id)}/send-position`, {
       method: "POST",
       body: JSON.stringify({ confirmation }),
+    }),
+  ocrPdf: (id: string, page?: number, signal?: AbortSignal) =>
+    requestJson<DocumentView>(`/api/library/entries/${encodeURIComponent(id)}/ocr`, {
+      method: "POST",
+      body: JSON.stringify({ page }),
+      signal,
     }),
   getDocumentView: (id: string, fromSync = false) =>
     requestJson<DocumentView>(
@@ -604,6 +737,7 @@ export const wagentApi = {
   saveParagraphEdit: (
     entryId: string,
     payload: {
+      expectedRevision?: number;
       physicalPage: number;
       anchor: string;
       quote: string;
@@ -624,13 +758,27 @@ export const wagentApi = {
       body: JSON.stringify({ url, ...(title ? { title } : {}) }),
     }),
   saveMarkdown: (id: string, body: string, expectedRevision: number) =>
-    requestJson<{entry:{body:string;revision:number}}>(`/api/library/entries/${encodeURIComponent(id)}`, {
-      method: "PATCH", body: JSON.stringify({body,expectedRevision}),
+    requestJson<{ entry: { body: string; revision: number } }>(
+      `/api/library/entries/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ body, expectedRevision }),
+      },
+    ),
+  importMaterial: (form: FormData) =>
+    requestJson<{ entry: { id: string; title: string } }>("/api/library/materials", {
+      method: "POST",
+      body: form,
     }),
-  importMarkdown: (title: string, body: string, markdown = true) =>
+  saveTranscript: (id: string, expectedRevision: number, transcript: string, bodyText: string) =>
+    requestJson(`/api/library/entries/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ expectedRevision, transcript, bodyText }),
+    }),
+  importMarkdown: (title: string, body: string, markdown = true, copyOf?: string) =>
     requestJson<{ entry: { id: string } }>("/api/library/import-markdown", {
       method: "POST",
-      body: JSON.stringify({ title, body, tags: markdown ? ["note","markdown"] : ["note","txt"] }),
+      body: JSON.stringify({ title, body, copyOf, tags: markdown ? ["note", "markdown"] : ["note", "txt"] }),
     }),
   saveGlossary: (terms: readonly GlossaryTerm[]) =>
     requestJson<{ terms: GlossaryTerm[] }>("/api/reading/glossary", {
@@ -658,6 +806,11 @@ export const wagentApi = {
     requestJson<{ ok: boolean; message: string }>("/api/vps/test", {
       method: "POST",
       body: JSON.stringify(body),
+    }),
+  publishSharedFocus: (confirmation: string) =>
+    requestJson<VpsSyncStatus>("/api/vps/publish-focus", {
+      method: "POST",
+      body: JSON.stringify({ confirmation }),
     }),
   syncVpsNow: () =>
     requestJson<{

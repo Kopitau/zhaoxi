@@ -1,6 +1,14 @@
+import { confirmResult, unconfirmed, type Hold } from "./coordination/holds.ts";
+import {
+  DesktopCoordinator,
+  canCoordinate,
+  type CoordinationEngines,
+  type CoordinationState,
+} from "./coordination/worker.ts";
+import { containsCredentialLink } from "./publicLinks.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { focusReason } from "../../../../packages/research-library/src/intake.ts";
+import { focusReason, visibleBrief } from "../../../../packages/research-library/src/intake.ts";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -56,12 +64,17 @@ export type VpsSyncMode = "push_and_pull" | "pull_only" | "push_only";
 export type VpsDeviceRole = "desktop" | "mobile";
 
 export interface VpsSyncConfig {
+  // Rotation isolates the server-side bindings of a replaced destination.
+  // Existing libraries keep the original scope until the first switch.
+  readonly connectionId?: string | undefined;
   readonly enabled: boolean;
   readonly vpsUrl: string;
   readonly deviceToken: string;
   readonly workerId: string;
   readonly syncMode: VpsSyncMode;
   readonly syncIntel: boolean;
+  readonly coordinateIntel: boolean;
+  readonly coordinationLimit: number;
   readonly syncLibrary: boolean;
   readonly syncOriginals: boolean;
   readonly syncNotes: boolean;
@@ -71,12 +84,15 @@ export interface VpsSyncConfig {
 }
 
 export interface VpsSyncConfigSummary {
+  readonly connectionId?: string | undefined;
   readonly enabled: boolean;
   readonly vpsUrl: string;
   readonly hasDeviceToken: boolean;
   readonly workerId: string;
   readonly syncMode: VpsSyncMode;
   readonly syncIntel: boolean;
+  readonly coordinateIntel: boolean;
+  readonly coordinationLimit: number;
   readonly syncLibrary: boolean;
   readonly syncOriginals: boolean;
   readonly syncNotes: boolean;
@@ -102,6 +118,8 @@ export interface SyncTransfer {
 
 export interface VpsSyncStatus {
   readonly transfer?: SyncTransfer;
+  readonly focusConflict?: FocusConflict;
+  readonly coordination?: CoordinationState;
   readonly pairing?: DesktopPairing;
   readonly phase: SyncPhase | null;
   readonly lastSuccessAt: string | null;
@@ -155,14 +173,18 @@ export interface VpsSyncTestResult {
   readonly message: string;
 }
 
+const initialConnection = "initial";
 function defaultConfig(): VpsSyncConfig {
   return {
+    connectionId: initialConnection,
     enabled: false,
     vpsUrl: "",
     deviceToken: "",
     workerId: "wagent-desktop",
     syncMode: "push_and_pull",
     syncIntel: true,
+    coordinateIntel: false,
+    coordinationLimit: 3,
     syncLibrary: true,
     syncOriginals: false,
     syncNotes: false,
@@ -210,30 +232,45 @@ function libraryLink(value: string): string | null {
   }
 }
 
-// Signed URLs can also occur in dedupe keys, Markdown and translated excerpts.
-// Skip the local record instead of changing a URL's identity or stripping its
-// signature and then publishing the private resource under a different address.
-function containsCredentialLink(value: string): boolean {
-  if (!/[?&#@%]/u.test(value)) return false;
-  const sensitive =
-    /(?:https?:\/\/[^\s/?#@"<>]+@|[?&#;][a-z0-9._~-]{0,64}(?:key(?:id)?|token|signature|sig|secret|password|passwd|pwd|auth|authorization|credential|session(?:id)?|jwt|oauth|bearer)\s*=)/iu;
-  if (sensitive.test(value)) return true;
-  // Encoded redirect targets and percent-escaped parameter names.
-  let decoded = value;
-  for (let pass = 0; pass < 2 && /%[a-f\d]{2}/iu.test(decoded); pass++) {
-    decoded = decoded.replace(/%([a-f\d]{2})/giu, (_, hex: string) =>
-      String.fromCharCode(Number.parseInt(hex, 16)),
-    );
-    if (sensitive.test(decoded)) return true;
-  }
-  return false;
+type ShareableEntry = Pick<LibraryEntry, "id" | "kind" | "url" | "title" | "tags">;
+const documentTag = /^(?:md|markdown|txt|html?|srt|vtt|docx?|pptx?)$/iu;
+function privateNote(entry: ShareableEntry, db: LibraryDatabase) {
+  // Importing the same manuscript can produce a note, a paginated file or
+  // a media transcript. Length and editable tags must not grant permission.
+  if (entry.kind === "note" || entry.kind === "video") return true;
+  if (entry.tags.some((tag) => /^(?:md|markdown)$/iu.test(tag))) return true;
+  if (entry.kind !== "file") return false;
+  return (
+    entry.tags.some((tag) => documentTag.test(tag)) ||
+    db.resources
+      .list(entry.id)
+      .some((asset) => asset.role === "source" && documentTag.test(path.extname(asset.name).slice(1)))
+  );
 }
 
-function shareEntry(entry: Pick<LibraryEntry, "kind" | "url" | "title" | "tags">, notes: boolean): boolean {
+function shareEntry(entry: ShareableEntry, notes: boolean, db: LibraryDatabase): boolean {
   return (
-    (notes || entry.kind !== "note") &&
+    (notes || !privateNote(entry, db)) &&
     !containsCredentialLink([entry.url, entry.title, ...entry.tags].join("\n"))
   );
+}
+
+function supportsOriginal(entry: LibraryEntry, db: LibraryDatabase) {
+  if (entry.kind === "pdf" || entry.kind === "epub") return !!entry.blobSha256;
+  // The current Hub accepts those two binary formats and complete plain
+  // text. Never label a preview, an Office extraction or a media transcript
+  // as the original, or silently drop assets from a document.
+  if (
+    entry.blobSha256 ||
+    entry.kind === "video" ||
+    entry.pageCount > 1 ||
+    (entry.kind === "file" && entry.pageCount > 0) ||
+    entry.tags.some((tag) => /^(?:docx?|pptx?|html?)$/iu.test(tag))
+  )
+    return false;
+  return db.resources
+    .list(entry.id)
+    .every((asset) => asset.role === "source" && /\.(?:md|markdown|txt)$/iu.test(asset.name));
 }
 
 function contentDigest(entry: LibraryEntry): string {
@@ -302,12 +339,30 @@ const sharedFocus = z.object({
         id: z.string().min(1).max(128),
         label: z.string().min(1).max(200),
         weight: z.number().min(0).max(100),
-        expiresAt: z.string().nullable().default(null),
+        quota: z.number().int().min(1).max(100).optional(),
+        expiresAt: z
+          .string()
+          .refine((value) => Number.isFinite(Date.parse(value)))
+          .nullable()
+          .default(null),
       }),
     )
-    .max(24),
+    .max(24)
+    .refine(
+      (rows) =>
+        rows.every((t) => t.id.trim() && t.label.trim()) &&
+        new Set(rows.map((t) => t.id.trim())).size === rows.length &&
+        new Set(rows.map((t) => t.label.trim().toLowerCase())).size === rows.length,
+    ),
   strictFocus: z.boolean().default(false),
   excludedTopics: z.array(z.string().min(1).max(200)).max(100).default([]),
+  // Missing on legacy snapshots is distinct from an explicit empty list.
+  blockedSubjectsInExcerpt: z.boolean().optional(),
+  blockedSubjects: z
+    .array(z.enum(["recommendations", "databases"]))
+    .max(2)
+    .refine((rows) => new Set(rows).size === rows.length)
+    .optional(),
 });
 function readSharedFocus(value: unknown) {
   const row = asRow(value),
@@ -316,8 +371,61 @@ function readSharedFocus(value: unknown) {
     focusTopics: row.focusTopics,
     strictFocus: fmt.strictFocus,
     excludedTopics: fmt.excludedTopics,
+    ...(fmt.blockedSubjectsInExcerpt === undefined
+      ? {}
+      : { blockedSubjectsInExcerpt: fmt.blockedSubjectsInExcerpt }),
+    ...(fmt.blockedSubjects === undefined ? {} : { blockedSubjects: fmt.blockedSubjects }),
   });
-  return parsed.success ? parsed.data : null;
+  return parsed.success && !containsCredentialLink(JSON.stringify(parsed.data)) ? parsed.data : null;
+}
+type SharedFocus = z.infer<typeof sharedFocus>;
+interface FocusConflict {
+  readonly current: SharedFocus;
+  readonly incoming: SharedFocus;
+  readonly confirmation: string;
+}
+function withSharedFocus(profile: unknown, focus: SharedFocus) {
+  const remote = asRow(profile);
+  return {
+    ...remote,
+    focusTopics: focus.focusTopics,
+    digestFormat: {
+      ...asRow(remote.digestFormat),
+      strictFocus: focus.strictFocus,
+      excludedTopics: focus.excludedTopics,
+      ...(focus.blockedSubjectsInExcerpt === undefined
+        ? {}
+        : { blockedSubjectsInExcerpt: focus.blockedSubjectsInExcerpt }),
+      ...(focus.blockedSubjects === undefined ? {} : { blockedSubjects: focus.blockedSubjects }),
+    },
+  };
+}
+function syncScope(config: VpsSyncConfig) {
+  const identity = [config.vpsUrl, config.workerId];
+  if (config.connectionId && config.connectionId !== initialConnection) identity.push(config.connectionId);
+  return fingerprint(identity);
+}
+function focusCache(config: VpsSyncConfig) {
+  return "shared-focus:" + fingerprint(config.deviceToken);
+}
+function localFocus(profile: ReturnType<LibraryDatabase["getIntelProfile"]>, cloud: SharedFocus | null) {
+  // An older local library has no selection for these controls. Keep the
+  // remote side's explicit value when sharing changes to the other fields.
+  const digestFormat = {
+    blockedSubjects: cloud?.blockedSubjects,
+    blockedSubjectsInExcerpt: cloud?.blockedSubjectsInExcerpt,
+    ...profile.digestFormat,
+  };
+  return readSharedFocus({ focusTopics: profile.currentFocus, digestFormat });
+}
+function focusConfirmation(
+  config: VpsSyncConfig,
+  local: SharedFocus,
+  revision: number,
+  remote: SharedFocus,
+  remoteRevision: number,
+) {
+  return fingerprint([syncScope(config), focusCache(config), local, revision, remote, remoteRevision]);
 }
 function parseRecord(raw: string | null | undefined): Row {
   if (!raw) return {};
@@ -334,10 +442,15 @@ function pollDelay(value: unknown): number {
     : 30_000;
 }
 
+function dailyClaims(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 50 ? value : 3;
+}
+
 function loadConfigFile(configPath: string): VpsSyncConfig {
   if (!fs.existsSync(configPath)) return defaultConfig();
   const parsed = parseRecord(fs.readFileSync(configPath, "utf8"));
   return {
+    connectionId: text(parsed.connectionId) || initialConnection,
     enabled: parsed.enabled === true,
     vpsUrl: normalizeUrl(text(parsed.vpsUrl)),
     deviceToken: text(parsed.deviceToken),
@@ -345,6 +458,13 @@ function loadConfigFile(configPath: string): VpsSyncConfig {
     syncMode:
       parsed.syncMode === "pull_only" || parsed.syncMode === "push_only" ? parsed.syncMode : "push_and_pull",
     syncIntel: parsed.syncIntel !== false,
+    coordinateIntel:
+      parsed.coordinateIntel === true &&
+      parsed.enabled === true &&
+      parsed.syncIntel !== false &&
+      parsed.syncMode === "push_and_pull" &&
+      normalizeUrl(text(parsed.vpsUrl)).startsWith("https://"),
+    coordinationLimit: dailyClaims(parsed.coordinationLimit),
     syncLibrary: parsed.syncLibrary !== false,
     syncOriginals: parsed.syncOriginals === true,
     syncNotes: parsed.syncNotes === true,
@@ -355,6 +475,7 @@ function loadConfigFile(configPath: string): VpsSyncConfig {
 }
 
 class RelayError extends Error {}
+class MissingBilingual extends RelayError {}
 
 // The relay API replaces its entire snapshot on POST. Never treat an unknown
 // representation (or a partial row we don't know how to merge) as an empty feed.
@@ -507,20 +628,77 @@ class RelayClient {
 
   // A timeout on a write can mean the relay committed it but lost the reply.
   // Retry only bilingual reads here. Writes must reconcile against a fresh index.
-  async readBilingual(key?: string): Promise<unknown> {
+  async readBilingual(key?: string, offset = 0): Promise<unknown> {
     const endpoint =
-      key === undefined ? "hub/bilingual/index?limit=400" : "hub/bilingual?key=" + encodeURIComponent(key);
-    const timeout = key === undefined ? 35_000 : 75_000;
+      key === undefined
+        ? "hub/bilingual/index?limit=400" + (offset ? "&offset=" + offset : "")
+        : "hub/bilingual?key=" + encodeURIComponent(key);
+    const read = async () => {
+      if (key === undefined) return this.json(endpoint, undefined, 35_000);
+      const response = await this.request(endpoint, undefined, 75_000);
+      if (response.status === 404) {
+        // A generic reverse-proxy 404 or an unimplemented route is not proof
+        // of absence. The Hub identifies missing documents in a domain error.
+        const problem = asRow(await response.json().catch(() => null));
+        this.signal.throwIfAborted();
+        if (problem.status === 404 && problem.code === "not_found")
+          throw new MissingBilingual("远端尚无该双语包");
+        throw new RelayError("服务端未明确确认双语包缺失，已暂停覆盖");
+      }
+      if (!response.ok) throw new RelayError(`HTTP ${response.status}`);
+      const result: unknown = await response.json();
+      this.signal.throwIfAborted();
+      return result;
+    };
     try {
-      return await this.json(endpoint, undefined, timeout);
+      return await read();
     } catch (error) {
       this.signal.throwIfAborted();
       const timeoutError = error instanceof Error && error.name === "TimeoutError";
       const temporary = error instanceof RelayError && /^HTTP (502|503|504)$/u.test(error.message);
       if (!timeoutError && !temporary) throw error;
       await delay(750, undefined, { signal: this.signal });
-      return this.json(endpoint, undefined, timeout);
+      return read();
     }
+  }
+
+  async bilingualIndex() {
+    const items: Row[] = [];
+    const seen = new Set<string>();
+    let total: number | undefined;
+    for (let n = 0; n < 512; n++) {
+      const page = asRow(await this.readBilingual(undefined, items.length));
+      const more = page.has_more ?? page.hasMore;
+      if (
+        !Array.isArray(page.items) ||
+        (more !== undefined && typeof more !== "boolean") ||
+        (page.total !== undefined && (!Number.isSafeInteger(page.total) || Number(page.total) < 0))
+      )
+        throw new RelayError("双语包目录不可用，已停止覆盖远端版本");
+      if (page.total !== undefined) {
+        if (total !== undefined && total !== page.total)
+          throw new RelayError("双语包目录在读取时已变化，请稍后重试");
+        total = Number(page.total);
+      }
+      for (const raw of page.items) {
+        const row = asRow(raw);
+        const key = text(row.bundle_key);
+        if (!key || seen.has(key)) throw new RelayError("双语包目录有缺失或分页重复，已停止覆盖远端版本");
+        seen.add(key);
+        items.push(row);
+      }
+      if (
+        (total !== undefined &&
+          (items.length > total || (more !== undefined && more !== items.length < total))) ||
+        (!page.items.length && (more || (total !== undefined && items.length < total)))
+      )
+        throw new RelayError("双语包目录的分页不完整，已停止覆盖远端版本");
+      if (more || (total !== undefined && items.length < total)) continue;
+      // The original Hub ignores offset, hard-limits the list to 400, and
+      // returns neither total nor has_more. A full page cannot prove absence.
+      return { items, complete: more === false || total !== undefined || page.items.length < 400 };
+    }
+    throw new RelayError("双语包目录分页过多，已停止覆盖远端版本");
   }
 
   async sendParts(bytes: Buffer, digest: string, kind: "pdf" | "epub") {
@@ -722,6 +900,7 @@ interface ResumeChoice {
 // A failed request is retried on the next run, including after restarting the application.
 class SyncRun {
   readonly counts = emptyCounts();
+  readonly confirmedBundles = new Set<string>();
   readonly choices = new Map<string, ResumeChoice>();
   readonly books = new Map<string, SharedBook | null>();
   readonly warnings: string[] = [];
@@ -738,9 +917,10 @@ class SyncRun {
     role: VpsDeviceRole,
     private readonly onPhase: (phase: SyncPhase) => void,
     private readonly pdfPages?: PdfPages,
+    private readonly permit?: Hold,
   ) {
     this.config = client.config;
-    this.scope = fingerprint([this.config.vpsUrl, this.config.workerId]);
+    this.scope = syncScope(this.config);
     this.allowPush = role === "desktop" && this.config.syncMode !== "pull_only";
     this.allowPull = this.config.syncMode !== "push_only";
     this.shareNotes = this.config.syncLibrary && this.config.syncNotes;
@@ -768,12 +948,13 @@ class SyncRun {
     }
   }
 
-  async sync(bundlesOnly: boolean): Promise<void> {
+  async sync(bundlesOnly: boolean, publish?: string): Promise<void> {
     this.db.ensureIntelSeeded();
     if (!bundlesOnly) {
       if (this.config.syncIntel) {
         this.onPhase("intel");
-        await this.attempt("同步资讯", () => this.syncIntel());
+        await this.attempt("同步资讯", () => this.syncIntel(publish));
+        if (publish) return;
       }
       if (this.config.syncLibrary) {
         this.onPhase("library");
@@ -784,11 +965,63 @@ class SyncRun {
     await this.attempt("同步双语全文", () => this.syncBundles());
   }
 
-  private async syncIntel(): Promise<void> {
+  // This action has a narrower scope than "sync now". Never publish unrelated
+  // local edits, alter item flags, or pull a brief just because the user has
+  // chosen which of the two sets of topics to keep on the Hub.
+  private async publishFocus(remote: Row & { items: Row[] }, confirmation: string) {
+    const profile = this.db.getIntelProfile();
+    const cloud = readSharedFocus(remote.profile);
+    const current = localFocus(profile, cloud);
+    const revision = Number(remote.profile_revision);
+    const preferenceKey = focusCache(this.config);
+    if (
+      !this.allowPush ||
+      !this.allowPull ||
+      !cloud ||
+      !current ||
+      !Number.isSafeInteger(revision) ||
+      confirmation !== focusConfirmation(this.config, current, profile.revision, cloud, revision)
+    ) {
+      if (this.allowPull && cloud && Number.isSafeInteger(revision))
+        this.remember(preferenceKey, { ...this.previous(preferenceKey), value: cloud, revision });
+      throw new RelayError("关注规则已变化，请对照最新内容后重新确认");
+    }
+    const payload = {
+      profile_revision: Math.max(revision + 1, profile.revision),
+      profile: withSharedFocus(remote.profile, current),
+      portals: remote.portals ?? [],
+      items: remote.items,
+      brief: remote.brief ?? null,
+      director_messages: remote.director_messages ?? [],
+    };
+    if (
+      fingerprint(await this.client.intel()) !== fingerprint(remote) ||
+      this.db.getIntelProfile().revision !== profile.revision
+    )
+      throw new RelayError("关注规则或资讯已变化，请重新核对");
+    const ack = asRow(await this.client.json("hub/mac/sync-intel", payload, 75_000));
+    verifyIntelSnapshot(ack);
+    if (
+      ack.profile_revision !== payload.profile_revision ||
+      fingerprint(readSharedFocus(ack.profile)) !== fingerprint(current) ||
+      ack.items.length !== remote.items.length ||
+      issueHash(ack.brief) !== issueHash(remote.brief)
+    )
+      throw new RelayError("服务端未确认云端关注规则");
+    this.remember(preferenceKey, {
+      value: current,
+      revision: payload.profile_revision,
+      agreed: fingerprint(current),
+    });
+  }
+
+  private async syncIntel(publish?: string): Promise<void> {
     // The server replaces a single shared snapshot. Read it before each write, including
     // on a push-only machine, to keep the other desktop's items and newer profile.
     const remote = await this.client.intel();
-    const localOnly = new Set<string>();
+    if (publish) return this.publishFocus(remote, publish);
+    const held = unconfirmed(this.db, this.permit);
+    const localOnly = new Set<string>(held.items.keys());
     const local = this.allIntel().filter((item) => {
       if ((!item.url || normalizeLookupUrl(item.url)) && !containsCredentialLink(JSON.stringify(item)))
         return true;
@@ -938,16 +1171,39 @@ class SyncRun {
     }
 
     const profile = this.db.getIntelProfile();
-    // Cloud topics are a proposal. Never apply another machine's model, credentials or sources.
-    if (this.allowPull) {
-      const cloud = readSharedFocus(remote.profile);
-      const cached = this.previous("shared-focus:"+fingerprint(this.config.deviceToken));
-      if (JSON.stringify(cloud) !== JSON.stringify(cached.value))
-        this.remember("shared-focus:"+fingerprint(this.config.deviceToken), { value: cloud });
-    }
+    // Revisions are device-local. A high revision on a freshly paired computer
+    // cannot establish which side has the user's latest preferences.
+    const preferenceKey = focusCache(this.config);
+    const cached = this.previous(preferenceKey);
+    const cloud = readSharedFocus(remote.profile);
+    const current = localFocus(profile, cloud);
+    const revision = Number(remote.profile_revision ?? 1);
+    const aligned = !!cloud && !!current && fingerprint(cloud) === fingerprint(current);
+    const cacheFocus = (value: SharedFocus | null, version: number, agreed: unknown) => {
+      const state = { value, revision: version, agreed };
+      if (fingerprint(state) !== fingerprint(this.previous(preferenceKey)))
+        this.remember(preferenceKey, state);
+    };
+    if (this.allowPull) cacheFocus(cloud, revision, aligned ? fingerprint(cloud) : cached.agreed);
+    const emptyProfile = !Object.keys(asRow(remote.profile)).length;
+    const shareEdit =
+      !!current &&
+      !aligned &&
+      (cloud ? cached.agreed === fingerprint(cloud) : emptyProfile && profile.revision > revision);
     const previous = this.previous("intel");
     const remoteBrief = asRow(remote.brief);
-    const brief = this.db.getLatestIntelBrief();
+    // Build the public issue from the same set that can actually be sent.
+    // A removed topic must not survive in an old headline, overview or ID.
+    const publishable = Array.from(byKey.values()).filter(
+      (item) =>
+        !localOnly.has(item.id) &&
+        !item.filteredOut &&
+        !item.dismissed &&
+        !focusReason(item, profile) &&
+        (!item.portalId.startsWith("vps-") || incoming.has(intelKey(item))),
+    );
+    const allowedIds = new Set(publishable.map((item) => item.id));
+    const brief = visibleBrief(this.db, allowedIds, profile);
     const privateIssue =
       brief &&
       (brief.itemIds.some((id) => localOnly.has(id)) || containsCredentialLink(JSON.stringify(brief)));
@@ -1006,12 +1262,11 @@ class SyncRun {
     const privateEntries = new Set(
       this.config.syncLibrary && local.some((item) => item.savedEntryId)
         ? this.allEntries()
-            .filter((entry) => !shareEntry(entry, this.shareNotes))
+            .filter((entry) => !shareEntry(entry, this.shareNotes, this.db))
             .map((entry) => entry.id)
         : [],
     );
-    const selected = Array.from(byKey.values())
-      .filter((item) => incoming.has(intelKey(item)) || !focusReason(item, profile))
+    const selected = publishable
       .map((item) =>
         item.savedEntryId && (!this.config.syncLibrary || privateEntries.has(item.savedEntryId))
           ? { ...item, savedEntryId: null, savedToModuleId: null }
@@ -1026,7 +1281,7 @@ class SyncRun {
       localBriefHash,
       changeHash,
     };
-    const newerProfile = profile.revision > Number(remote.profile_revision || 1);
+
     const newerBrief = localBrief && !privateIssue && !takeRemoteBrief && localBriefHash !== remoteBriefHash;
     let hasLocalChange = false;
     for (const item of selected) {
@@ -1063,7 +1318,7 @@ class SyncRun {
     }
     if (
       !this.allowPush ||
-      (!stateChanged && (previous.sentHash === changeHash || !(newerProfile || newerBrief || hasLocalChange)))
+      (!stateChanged && (previous.sentHash === changeHash || !(shareEdit || newerBrief || hasLocalChange)))
     ) {
       saveState();
       if (previous.changeHash !== changeHash || previous.briefHash !== checkpoint.briefHash) {
@@ -1073,22 +1328,15 @@ class SyncRun {
     }
 
     if (!remote.profile_revision) throw new RelayError("服务端没有返回资讯版本，已取消覆盖");
-    const useRemoteProfile = Boolean(
-      (remote.updated_at || remote.brief || remote.items.length || Number(remote.profile_revision) > 1) &&
-        !newerProfile,
-    );
+    const bootstrap =
+      emptyProfile && revision === 1 && !remote.updated_at && !remote.brief && !remote.items.length;
+    const sendingFocus = current && (shareEdit || bootstrap);
     const payload = {
-      profile_revision: useRemoteProfile ? remote.profile_revision : profile.revision,
-      profile: useRemoteProfile
-        ? remote.profile
-        : {
-            focusTopics: profile.currentFocus,
-            categoryRules: profile.categoryRules,
-            digestFormat: profile.digestFormat,
-            preferredInstanceId: profile.preferredInstanceId,
-            preferredModel: profile.preferredModel,
-          },
-      portals: useRemoteProfile
+      profile_revision: shareEdit ? Math.max(revision + 1, profile.revision) : revision,
+      // Share only the fields accepted in the editorial preview. Preserve
+      // server-only data, never send model IDs, local prompts or feed URLs.
+      profile: sendingFocus && current ? withSharedFocus(remote.profile, current) : remote.profile,
+      portals: !bootstrap
         ? remote.portals
         : this.db
             .listIntelPortals()
@@ -1114,10 +1362,19 @@ class SyncRun {
     if (fingerprint(await this.client.intel()) !== fingerprint(remote)) {
       throw new RelayError("另一台设备刚更新了资讯，稍后重新合并");
     }
+    if (
+      this.db.getIntelProfile().revision !== profile.revision ||
+      (localBrief &&
+        !privateIssue &&
+        !takeRemoteBrief &&
+        issueHash(visibleBrief(this.db, allowedIds)) !== issueHash(brief))
+    )
+      throw new RelayError("本机关注规则或简报已修改，稍后重新合并");
     const ack = asRow(await this.client.json("hub/mac/sync-intel", payload, 75_000));
     verifyIntelSnapshot(ack);
     if (
       ack.profile_revision !== payload.profile_revision ||
+      (shareEdit && fingerprint(readSharedFocus(ack.profile)) !== fingerprint(current)) ||
       ack.items.length !== merged.size ||
       ack.items.some((item) => {
         const expected = merged.get(text(item.id));
@@ -1132,6 +1389,13 @@ class SyncRun {
       throw new RelayError("服务端未确认完整的资讯和简报");
     }
     saveState();
+    if (
+      sendingFocus &&
+      this.allowPull &&
+      current &&
+      fingerprint(readSharedFocus(ack.profile)) === fingerprint(current)
+    )
+      cacheFocus(current, payload.profile_revision, fingerprint(current));
     this.remember("intel", { ...checkpoint, briefHash: issueHash(payload.brief), sentHash: changeHash });
     this.counts.intelPushed = payload.items.length;
   }
@@ -1162,11 +1426,42 @@ class SyncRun {
   private reasons?: Map<string, string>;
   private readonly blockedKeys = new Set<string>();
 
+  // A cached article can enter a full sync through the library as well as
+  // the independent bilingual push. Apply the same eligibility at both.
+  private articleScope?: { revision: number; ids: Set<string>; urls: Set<string> };
+
+  private indexArticleScope(rows: readonly IntelItemRecord[]) {
+    const profile = this.db.getIntelProfile();
+    const ids = new Set<string>();
+    const urls = new Set<string>();
+    for (const row of rows) {
+      if (this.config.syncIntel && !row.dismissed && !row.filteredOut && !focusReason(row, profile)) continue;
+      if (row.savedEntryId) ids.add(row.savedEntryId);
+      const url = normalizeLookupUrl(row.url);
+      if (url) urls.add(url);
+    }
+    this.articleScope = { revision: profile.revision, ids, urls };
+  }
+
+  private restrictedArticle(entry: ShareableEntry) {
+    return (
+      !!this.articleScope &&
+      (this.articleScope.ids.has(entry.id) ||
+        (entry.tags.includes("intel") && this.articleScope.urls.has(normalizeLookupUrl(entry.url))))
+    );
+  }
+
+  private checkArticleScope() {
+    if (this.articleScope && this.db.getIntelProfile().revision !== this.articleScope.revision)
+      throw new RelayError("关注规则已变化，请重新同步");
+  }
+
   private mayShare(entry: LibraryEntry) {
     return (
       this.config.syncLibrary &&
+      !this.restrictedArticle(entry) &&
       (this.config.syncIntel || !entry.tags.includes("intel")) &&
-      shareEntry(entry, this.shareNotes) &&
+      shareEntry(entry, this.shareNotes, this.db) &&
       (Boolean(entry.blobSha256) || !containsCredentialLink(entry.body))
     );
   }
@@ -1206,9 +1501,13 @@ class SyncRun {
   }
 
   private async syncLibrary(): Promise<void> {
+    if (this.allowPush) this.indexArticleScope(this.allIntel());
+    const held = unconfirmed(this.db, this.permit);
     const entries = this.allEntries().filter(
       (entry) =>
-        shareEntry(entry, this.shareNotes) &&
+        !held.entries.has(entry.id) &&
+        !this.restrictedArticle(entry) &&
+        shareEntry(entry, this.shareNotes, this.db) &&
         !entry.tags.includes("vps-sync") &&
         (this.config.syncIntel || !entry.tags.includes("intel")),
     );
@@ -1248,7 +1547,13 @@ class SyncRun {
       // Build a digest index only for editions that exist on the relay.
       for (const summary of this.allEntries()) {
         const entry = this.db.getEntry(summary.id);
-        if (!entry || entry.blobMissing || !this.mayShare(entry) || entry.tags.includes("vps-bilingual"))
+        if (
+          !entry ||
+          entry.blobMissing ||
+          !this.mayShare(entry) ||
+          !supportsOriginal(entry, this.db) ||
+          entry.tags.includes("vps-bilingual")
+        )
           continue;
         const key = editionKey(entry.kind, contentDigest(entry), entry.url, entry.id);
         this.byDigest.set(key, this.byDigest.has(key) ? null : entry.id);
@@ -1258,7 +1563,8 @@ class SyncRun {
       for (const [offset, summary] of entries.entries()) {
         this.client.transfer = { action: "check", index: offset + 1, total: entries.length };
         const entry = this.db.getEntry(summary.id);
-        if (!entry || (!entry.blobSha256 && !entry.body.trim())) continue;
+        if (!entry || (!entry.blobSha256 && !entry.body.trim()) || !supportsOriginal(entry, this.db))
+          continue;
         if (!this.mayShare(entry)) {
           this.warnings.push("检测到含凭据的链接，本批内容未上传");
           continue;
@@ -1323,6 +1629,7 @@ class SyncRun {
   }
 
   private async uploadOriginal(entry: LibraryEntry, catalog?: Row[]): Promise<void> {
+    this.checkArticleScope();
     const key = "original:" + entry.id;
     const digest = catalog ? contentDigest(entry) : (entry.blobSha256 ?? fingerprint(entry.body));
     const saved = this.previous(key);
@@ -1348,6 +1655,7 @@ class SyncRun {
       const file = resolve(path.join(path.dirname(this.db.dbPath), "blobs"), entry.blobSha256);
       if (!file || !fs.existsSync(file)) throw new RelayError("缺少原件，请重新导入");
       const bytes = await fs.promises.readFile(file);
+      this.checkArticleScope();
       if (createHash("sha256").update(bytes).digest("hex") !== entry.blobSha256) {
         throw new RelayError("原件校验失败");
       }
@@ -2412,30 +2720,40 @@ class SyncRun {
   }
 
   private async syncBundles(): Promise<void> {
-    const index = asRow(await this.client.readBilingual());
-    if (!Array.isArray(index.items)) throw new RelayError("双语包目录不可用，已停止覆盖远端版本");
+    const index = await this.client.bilingualIndex();
     const remoteKeys = new Map<string, Row>();
     const linked = this.allIntel();
+    if (this.allowPush) this.indexArticleScope(linked);
     const intelByUrl = new Map(linked.filter((it) => it.url).map((it) => [normalizeLookupUrl(it.url), it]));
     const intelById = new Map(linked.filter((it) => it.savedEntryId).map((it) => [it.savedEntryId, it]));
     const blocked = new Set<string>();
     const verifiedLegacy = new Set<string>();
-    for (const [offset, raw] of index.items.entries()) {
-      this.client.transfer = { action: "translations", index: offset + 1, total: index.items.length };
-      const summary = asRow(raw);
+    const pendingAtStart = unconfirmed(this.db, this.permit).entries;
+    const observed = new Map<string, string>();
+    const receive = async (summary: Row, prefetched?: Row, requestedId?: string) => {
       const key = text(summary.bundle_key);
-      if (!key || containsCredentialLink(key)) continue;
+      if (!key || containsCredentialLink(key)) return;
       remoteKeys.set(key, summary);
       const fromIntel = Boolean(summary.intel_id) || summary.kind === "paper" || summary.kind === "blog";
-      if (fromIntel ? !this.config.syncIntel : !this.config.syncLibrary) continue;
+      if (fromIntel ? !this.config.syncIntel : !this.config.syncLibrary) return;
       const previous = this.previous("bundle:" + key);
-      if (!previous.missingBlocks && previous.updatedAt && previous.updatedAt === summary.updated_at)
-        continue;
-      const entryId = text(previous.entryId);
+      const entryId = text(previous.entryId) || requestedId || "";
+      // The Hub may have stored this exact version just before the queue's
+      // completion acknowledgement was lost. Read it back once to clear a
+      // matching hold without replaying the upload or charging another model.
+      if (
+        !prefetched &&
+        (this.client.versioned || !this.allowPush) &&
+        !pendingAtStart.has(entryId) &&
+        !previous.missingBlocks &&
+        previous.updatedAt &&
+        previous.updatedAt === summary.updated_at
+      )
+        return;
       const url = normalizeLookupUrl(text(summary.url));
       if (this.blockedKeys.has(key)) {
         blocked.add(key);
-        continue;
+        return;
       }
       const publicLink = libraryLink(url);
       const sourceId = text(summary.source_id);
@@ -2444,7 +2762,7 @@ class SyncRun {
       if (sourceId && this.config.syncLibrary && this.allowPull && !mapped) {
         // An original which failed verification is retried as a whole next time.
         blocked.add(key);
-        continue;
+        return;
       }
       let entry =
         (mapped && this.db.getEntry(mapped)) ||
@@ -2459,9 +2777,9 @@ class SyncRun {
         !entry.tags.includes("intel")
       ) {
         blocked.add(key);
-        continue;
+        return;
       }
-      if (!this.allowPull && !entry) continue;
+      if (!this.allowPull && !entry) return;
       if (
         this.client.pageTranslations &&
         entry?.kind === "pdf" &&
@@ -2469,11 +2787,14 @@ class SyncRun {
         this.currentSources.get(sourceId) !== entry.id
       ) {
         blocked.add(key);
-        continue;
+        return;
       }
       blocked.add(key);
       await this.attempt("拉取双语全文", async () => {
-        const bundle = asRow(await this.client.readBilingual(key));
+        const bundle = prefetched ?? asRow(await this.client.readBilingual(key));
+        if (bundle.bundle_key !== undefined && text(bundle.bundle_key) !== key)
+          throw new RelayError("远端双语包标识不符，已停止覆盖");
+        if (!this.client.versioned) observed.set(key, fingerprint(bundle));
         if (!Array.isArray(bundle.paragraphs) || !bundle.paragraphs.length) {
           throw new RelayError("远端双语包缺少正文");
         }
@@ -2581,7 +2902,14 @@ class SyncRun {
           this.currentSources.get(sourceId) === entry.id &&
           this.previous("binding:" + entry.id).digest === entry.blobSha256
         );
-        const result = await this.mergeTranslations(entry, paragraphs, previous, verifiedPdf);
+        const pending = unconfirmed(this.db, this.permit).entries.get(entry.id);
+        const result = await this.mergeTranslations(
+          entry,
+          paragraphs,
+          previous,
+          verifiedPdf,
+          Boolean(pending),
+        );
         if (this.client.pageTranslations && bundle.legacy_pages && !result.conflict) {
           if (!verifiedPdf) throw new RelayError("旧版整页译文缺少原书校验，已暂停合并");
           const added = this.restorePageCopies(entry, bundle.legacy_pages);
@@ -2605,19 +2933,60 @@ class SyncRun {
           baseline: result.baseline,
           missingBlocks: result.missingBlocks,
         });
+        if (pending && synchronized && this.allowPull && paragraphs.some((p) => p.translation))
+          confirmResult(this.db, pending);
         if (!result.missingBlocks) blocked.delete(key);
       });
+    };
+    for (const [offset, summary] of index.items.entries()) {
+      this.client.transfer = { action: "translations", index: offset + 1, total: index.items.length };
+      await receive(summary);
     }
     this.client.transfer = undefined;
-    if (!this.allowPush) return;
+    if (!this.allowPush && index.complete) return;
+    const absent = new Set<string>();
+    const probe = async (key: string, entryId: string) => {
+      if (
+        index.complete ||
+        remoteKeys.has(key) ||
+        absent.has(key) ||
+        blocked.has(key) ||
+        this.blockedKeys.has(key) ||
+        containsCredentialLink(key)
+      )
+        return;
+      // A GET still sends the document URL or local entry ID. A pull-only
+      // device may revisit a key the same Hub previously acknowledged, but
+      // must not disclose unseen local entries to fill a truncated index.
+      if (!this.allowPush && this.previous("bundle:" + key).entryId !== entryId) return;
+      let exact: Row;
+      try {
+        exact = asRow(await this.client.readBilingual(key));
+      } catch (error) {
+        this.client.signal.throwIfAborted();
+        if (error instanceof MissingBilingual) {
+          absent.add(key);
+          return;
+        }
+        throw new RelayError("双语目录超出单页，按文献核对失败，已暂停上传");
+      }
+      if (text(exact.bundle_key) !== key) throw new RelayError("按文献核对时双语包标识不符，已暂停上传");
+      await receive(exact, exact, entryId);
+    };
     const pending: {
       key: string;
       entryId: string;
       digest: string;
       payload: NonNullable<Awaited<ReturnType<SyncRun["buildBundle"]>>>;
     }[] = [];
+    const held = unconfirmed(this.db, this.permit);
     for (const summary of this.allEntries()) {
-      if (!shareEntry(summary, this.shareNotes)) continue;
+      if (
+        this.restrictedArticle(summary) ||
+        (index.complete && held.entries.has(summary.id)) ||
+        !shareEntry(summary, this.shareNotes, this.db)
+      )
+        continue;
       const url = normalizeLookupUrl(summary.url);
       const intel =
         intelById.get(summary.id) ?? (summary.tags.includes("intel") ? intelByUrl.get(url) : undefined);
@@ -2627,6 +2996,7 @@ class SyncRun {
         text(this.previous("binding:" + summary.id).bundleKey) ||
         text(this.previous("entry-key:" + summary.id).key);
       let key = remoteKey || (url ? "url:" + url : "entry:" + summary.id);
+      await probe(key, summary.id);
       const owningSource = text(remoteKeys.get(key)?.source_id);
       const linkedSource = text(this.previous("binding:" + summary.id).sourceId);
       if (
@@ -2642,7 +3012,21 @@ class SyncRun {
         if (!linkedSource || this.currentSources.get(linkedSource) !== summary.id) continue;
         key = "source:" + linkedSource;
       }
-      if (blocked.has(key) || this.blockedKeys.has(key)) continue;
+      // A source collision can switch the destination from a URL or entry
+      // key to a source key. Verify this second path before publishing too.
+      await probe(key, summary.id);
+      if (!this.allowPush || held.entries.has(summary.id) || blocked.has(key) || this.blockedKeys.has(key))
+        continue;
+      const destination = remoteKeys.get(key);
+      const destinationSource = text(destination?.source_id);
+      const destinationEntry = text(this.previous("bundle:" + key).entryId);
+      if (
+        (destinationSource && destinationSource !== linkedSource) ||
+        (destinationEntry && destinationEntry !== summary.id)
+      ) {
+        this.warnings.push("目标双语包已关联其他资料，已保留两端内容");
+        continue;
+      }
       if (
         this.client.pageTranslations &&
         linkedSource &&
@@ -2658,7 +3042,10 @@ class SyncRun {
         const payload = await this.buildBundle(entry, key, intel);
         if (!payload || containsCredentialLink(JSON.stringify(payload))) return;
         const digest = fingerprint(payload);
-        if (previous.digest === digest) return;
+        if (previous.digest === digest) {
+          if (remoteKeys.has(key)) this.confirmedBundles.add(entry.id);
+          return;
+        }
         // Before replacing a legacy projection, verify the complete remote version
         // including edit flags. Old per-paragraph digests did not cover those flags.
         if (previous.format !== 2 && previous.digest && remoteKeys.has(key) && !verifiedLegacy.has(key)) {
@@ -2669,6 +3056,7 @@ class SyncRun {
           ) {
             throw new RelayError("旧版正文在另一台设备上发生了变化，已暂停覆盖该文献");
           }
+          if (!this.client.versioned) observed.set(key, fingerprint(current));
         }
         pending.push({ key, entryId: summary.id, digest, payload });
       });
@@ -2678,7 +3066,7 @@ class SyncRun {
     // group of mid-size PDFs fits through a reverse proxy with a 1 MiB limit.
     // A single document is atomic. Its identity must never be split across calls.
     for (let i = 0; i < pending.length; ) {
-      const batch: typeof pending = [];
+      let batch: typeof pending = [];
       let bytes = 0;
       while (i < pending.length && batch.length < 40) {
         const record = pending[i]!;
@@ -2688,6 +3076,46 @@ class SyncRun {
         bytes += cost;
         i++;
       }
+      // A short or fully paged list can still miss a just-created bundle.
+      // Legacy servers have no conditional write. Probe every destination,
+      // including new keys, after preparing the batch and before posting it.
+      if (!this.client.versioned) {
+        const verified: typeof pending = [];
+        for (const record of batch) {
+          const { key, entryId } = record;
+          const previous = remoteKeys.get(key);
+          let latest: Row;
+          try {
+            latest = asRow(await this.client.readBilingual(key));
+          } catch (error) {
+            this.client.signal.throwIfAborted();
+            if (!previous && error instanceof MissingBilingual) {
+              verified.push(record);
+              continue;
+            }
+            throw new RelayError("双语包存在状态未获确认，本批未上传");
+          }
+          if (!previous) {
+            if (text(latest.bundle_key) !== key || !Array.isArray(latest.paragraphs))
+              throw new RelayError("服务端未确认目标双语包，本批未上传");
+            const before = this.warnings.length;
+            await receive(latest, latest, entryId);
+            if (before === this.warnings.length)
+              this.warnings.push("另一台设备刚上传同一份译文，已停止覆盖，请重新同步");
+            continue;
+          }
+          if (
+            (latest.bundle_key !== undefined && text(latest.bundle_key) !== key) ||
+            !observed.has(key) ||
+            observed.get(key) !== fingerprint(latest)
+          )
+            throw new RelayError("另一台设备刚更新了译文，已暂停覆盖，请重新同步");
+          verified.push(record);
+        }
+        batch = verified;
+        if (!batch.length) continue;
+      }
+      this.checkArticleScope();
       const confirmed = asRow(
         await this.client.json(
           "hub/mac/sync-bilingual",
@@ -2704,6 +3132,7 @@ class SyncRun {
       );
       if (Number(confirmed.synced_count) !== batch.length) throw new RelayError("双语包未获完整确认，请重试");
       for (const { key, entryId, digest, payload } of batch) {
+        this.confirmedBundles.add(entryId);
         const baseline = unpackParagraphs(payload.paragraphs).map((p) =>
           fingerprint([p.original, p.translation]),
         );
@@ -2904,6 +3333,7 @@ class SyncRun {
     remote: BundleParagraph[],
     previous: Row,
     verifiedPdf = false,
+    pendingLease = false,
   ) {
     const blocks = await this.resolveBundle(entry, remote, verifiedPdf);
     const occupied = new Set<number>();
@@ -2978,7 +3408,7 @@ class SyncRun {
       if (
         !incoming.translation ||
         (local?.edited && (!incoming.edited || !remoteChanged)) ||
-        (local && !incoming.edited && localChanged)
+        (local && !incoming.edited && localChanged && !pendingLease)
       ) {
         hasLocalUpdates = true;
         continue;
@@ -3007,7 +3437,7 @@ class SyncRun {
   }
 
   private async buildBundle(entry: LibraryEntry, key: string, intel?: IntelItemRecord) {
-    if (!shareEntry(entry, this.shareNotes)) return null;
+    if (!shareEntry(entry, this.shareNotes, this.db)) return null;
     if (
       !intel &&
       entry.kind === "epub" &&
@@ -3117,7 +3547,7 @@ class SyncRun {
       entry_id: text(identity.originId) || entry.id,
       source_id: sourceId || null,
       intel_id: text(identity.intelId) || intel?.id || null,
-      kind: text(identity.kind) || intel?.category || entry.kind,
+      kind: privateNote(entry, this.db) ? "note" : text(identity.kind) || intel?.category || entry.kind,
       title: entry.title,
       translated_title: translatedTitle ?? null,
       sections: sections.map((section, index) => ({ ...section, index })),
@@ -3339,6 +3769,8 @@ function unpackParagraphs(rows: unknown[], starts?: number[]): BundleParagraph[]
   return result;
 }
 
+type Receipt = { entryId: string; signal: AbortSignal; confirmed: boolean; permit: Hold };
+
 export class VpsSyncEngine {
   private readonly db: LibraryDatabase;
   private readonly configPath: string;
@@ -3363,6 +3795,7 @@ export class VpsSyncEngine {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private running: Promise<VpsSyncRunResult> | null = null;
   private bundlesOnly = false;
+  private coordinator?: DesktopCoordinator;
 
   constructor(options: {
     readonly db: LibraryDatabase;
@@ -3375,6 +3808,26 @@ export class VpsSyncEngine {
     this.fetchFn = options.fetchFn ?? proxyAwareFetch;
     this.pdfPages = options.pdfPages;
     this.config = loadConfigFile(this.configPath);
+  }
+
+  enableCoordinationSupport(engines: CoordinationEngines) {
+    this.coordinator?.reset();
+    this.coordinator = new DesktopCoordinator(this.db, engines, async (entryId, signal, permit) => {
+      if (this.running) await this.running;
+      signal.throwIfAborted();
+      if (this.running || !canCoordinate(this.config)) throw Error("同步中");
+      const receipt: Receipt = { entryId, signal, confirmed: false, permit };
+      const result = await this.startRun(false, false, undefined, receipt);
+      if (!result.ok || !receipt.confirmed) throw Error("未核对到双语全文");
+    });
+  }
+
+  pauseCoordination(paused: boolean) {
+    this.coordinator?.pause(paused);
+  }
+
+  delegatedPortals() {
+    return this.coordinator?.managed(this.config);
   }
 
   resumeChoice(entryId: string, lastReadAt: string | null | undefined) {
@@ -3476,7 +3929,7 @@ export class VpsSyncEngine {
         throw new RelayError("未收到有效的进度确认，请同步后查看");
       // Keep local ownership. The next pull must not echo our bookmark back as
       // a second choice or move the desktop reader while the book is open.
-      const scope = fingerprint([this.config.vpsUrl, this.config.workerId]);
+      const scope = syncScope(this.config);
       const key = "sync:" + fingerprint([scope, "position:" + book.sourceId]);
       this.db.setReadingPreference(
         key,
@@ -3507,10 +3960,51 @@ export class VpsSyncEngine {
       this.config.syncMode === "push_only"
     )
       return null;
-    const scope = fingerprint([this.config.vpsUrl, this.config.workerId]);
-    const row = parseRecord(this.db.getReadingPreference("sync:" + fingerprint([scope, "shared-focus:"+fingerprint(this.config.deviceToken)])));
+    const scope = syncScope(this.config);
+    const row = parseRecord(
+      this.db.getReadingPreference("sync:" + fingerprint([scope, focusCache(this.config)])),
+    );
     const parsed = sharedFocus.safeParse(row.value);
     return parsed.success ? parsed.data : null;
+  }
+
+  private focusConflict(): FocusConflict | undefined {
+    if (
+      !this.connected ||
+      this.deviceRole !== "desktop" ||
+      this.config.syncMode !== "push_and_pull" ||
+      !this.config.enabled ||
+      !this.config.syncIntel
+    )
+      return;
+    const scope = syncScope(this.config);
+    const row = parseRecord(
+      this.db.getReadingPreference("sync:" + fingerprint([scope, focusCache(this.config)])),
+    );
+    const incoming = sharedFocus.safeParse(row.value);
+    if (!incoming.success || typeof row.revision !== "number") return;
+    const profile = this.db.getIntelProfile();
+    const current = localFocus(profile, incoming.data);
+    if (
+      !current ||
+      fingerprint(current) === fingerprint(incoming.data) ||
+      row.agreed === fingerprint(incoming.data)
+    )
+      return;
+    return {
+      current,
+      incoming: incoming.data,
+      confirmation: focusConfirmation(this.config, current, profile.revision, incoming.data, row.revision),
+    };
+  }
+
+  async publishSharedFocus(confirmation: string): Promise<VpsSyncStatus> {
+    if (this.running) await this.running;
+    if (!confirmation || this.running || this.focusConflict()?.confirmation !== confirmation)
+      throw new Error("关注规则或同步状态已变化，请重新检查");
+    const result = await this.startRun(false, false, confirmation);
+    if (!result.ok) throw new Error(result.warnings[0] || "未收到云端确认");
+    return this.getStatus();
   }
 
   getStatus(): VpsSyncStatus {
@@ -3524,6 +4018,8 @@ export class VpsSyncEngine {
       connected: this.connected,
       pairing: this.currentPairing(),
       transfer: this.activeClient?.transfer,
+      focusConflict: this.focusConflict(),
+      coordination: canCoordinate(this.config) ? this.coordinator?.status() : undefined,
       phase: this.phase,
       lastSuccessAt: this.lastSuccessAt,
       deviceRole: this.deviceRole,
@@ -3544,20 +4040,47 @@ export class VpsSyncEngine {
     if ((input.vpsUrl?.trim() && !vpsUrl) || (input.wkbMcpUrl?.trim() && !wkbMcpUrl)) {
       throw new Error("请输入有效的 HTTP 或 HTTPS 地址，地址中请勿包含凭据、查询参数或片段。");
     }
+    if (input.connectionId !== undefined && input.connectionId !== this.config.connectionId)
+      throw new Error("同步连接已更换，请重新打开设备同步并核对范围。");
     const previousToken = vpsUrl === this.config.vpsUrl ? this.config.deviceToken : "";
     const deviceToken = input.clearDeviceToken ? "" : text(input.deviceToken) || previousToken;
+    // Settings forms post the entire draft, including the old user's upload
+    // switches. Save only the new connection on the first request. A later
+    // request must select a direction and scope for this destination.
+    const changed = this.config.vpsUrl !== vpsUrl || this.config.deviceToken !== deviceToken;
+    const replacement =
+      changed &&
+      Boolean(
+        this.config.deviceToken ||
+          (this.config.vpsUrl && this.config.vpsUrl !== vpsUrl) ||
+          this.config.connectionId !== initialConnection,
+      );
     const next: VpsSyncConfig = {
-      enabled: (input.enabled ?? this.config.enabled) && Boolean(vpsUrl && deviceToken),
+      connectionId: replacement ? randomUUID() : this.config.connectionId,
+      enabled: !replacement && (input.enabled ?? this.config.enabled) && Boolean(vpsUrl && deviceToken),
       vpsUrl,
       deviceToken,
       wkbMcpUrl,
       workerId: (text(input.workerId) || this.config.workerId).slice(0, 120),
-      syncMode: input.syncMode ?? this.config.syncMode,
-      syncIntel: input.syncIntel ?? this.config.syncIntel,
-      syncLibrary: input.syncLibrary ?? this.config.syncLibrary,
-      syncOriginals: input.syncOriginals ?? this.config.syncOriginals,
-      syncNotes: input.syncNotes ?? this.config.syncNotes,
-      syncProgress: input.syncProgress ?? this.config.syncProgress,
+      syncMode: replacement ? "pull_only" : (input.syncMode ?? this.config.syncMode),
+      syncIntel: !replacement && (input.syncIntel ?? this.config.syncIntel),
+      // Pairing, changing credentials or leaving bidirectional sync never grants
+      // permission to start the local model on behalf of another destination.
+      coordinateIntel: !!(
+        (input.coordinateIntel ?? this.config.coordinateIntel) &&
+        (input.enabled ?? this.config.enabled) &&
+        (input.syncIntel ?? this.config.syncIntel) &&
+        (input.syncMode ?? this.config.syncMode) === "push_and_pull" &&
+        vpsUrl.startsWith("https://") &&
+        vpsUrl === this.config.vpsUrl &&
+        deviceToken &&
+        deviceToken === this.config.deviceToken
+      ),
+      coordinationLimit: dailyClaims(input.coordinationLimit ?? this.config.coordinationLimit),
+      syncLibrary: !replacement && (input.syncLibrary ?? this.config.syncLibrary),
+      syncOriginals: !replacement && (input.syncOriginals ?? this.config.syncOriginals),
+      syncNotes: !replacement && (input.syncNotes ?? this.config.syncNotes),
+      syncProgress: !replacement && (input.syncProgress ?? this.config.syncProgress),
       pollIntervalMs: pollDelay(input.pollIntervalMs ?? this.config.pollIntervalMs),
     };
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true, mode: 0o700 });
@@ -3570,7 +4093,7 @@ export class VpsSyncEngine {
     }
     const wasPolling = !!this.pollTimer;
     this.stopBackgroundPolling();
-    if (this.config.vpsUrl !== vpsUrl || this.config.deviceToken !== deviceToken) {
+    if (changed) {
       this.connected = false;
       this.deviceRole = null;
       this.lastSyncAt = null;
@@ -3817,17 +4340,30 @@ export class VpsSyncEngine {
     return this.running ?? this.startRun(false, background);
   }
 
-  private startRun(bundlesOnly: boolean, background = false): Promise<VpsSyncRunResult> {
-    const client = this.client();
+  private startRun(
+    bundlesOnly: boolean,
+    background = false,
+    publish?: string,
+    receipt?: Receipt,
+  ): Promise<VpsSyncRunResult> {
+    const client = receipt
+      ? new RelayClient(this.config, this.fetchFn, AbortSignal.any([receipt.signal, this.controller.signal]))
+      : this.client();
     this.bundlesOnly = bundlesOnly;
     this.activeClient = client;
-    const task = this.run(client, bundlesOnly, background).finally(() => {
-      if (this.running === task) {
-        this.running = null;
-        this.activeClient = undefined;
-        this.phase = null;
-      }
-    });
+    const task = this.run(client, bundlesOnly, background, publish, receipt)
+      .then((result) => {
+        if (result.ok && !bundlesOnly && !publish && !receipt && !client.signal.aborted)
+          void this.coordinator?.poll(client, this.deviceRole, !background);
+        return result;
+      })
+      .finally(() => {
+        if (this.running === task) {
+          this.running = null;
+          this.activeClient = undefined;
+          this.phase = null;
+        }
+      });
     this.running = task;
     return task;
   }
@@ -3836,6 +4372,8 @@ export class VpsSyncEngine {
     client: RelayClient,
     bundlesOnly: boolean,
     background: boolean,
+    publish?: string,
+    receipt?: Receipt,
   ): Promise<VpsSyncRunResult> {
     const config = client.config;
     if (
@@ -3887,11 +4425,13 @@ export class VpsSyncEngine {
           this.phase = phase;
         },
         this.pdfPages,
+        receipt?.permit,
       );
-      await execution.sync(bundlesOnly);
+      await execution.sync(bundlesOnly, publish);
       client.signal.throwIfAborted();
       counts = execution.counts;
-      if (!bundlesOnly) {
+      if (receipt) receipt.confirmed = execution.confirmedBundles.has(receipt.entryId);
+      if (!bundlesOnly && !publish) {
         choicesChanged =
           this.choices.size !== execution.choices.size ||
           [...this.choices].some(([id, position]) => {
@@ -3916,6 +4456,7 @@ export class VpsSyncEngine {
       client.transfer = undefined;
       if (
         !bundlesOnly &&
+        !publish &&
         client.revision &&
         !warnings.length &&
         this.db.syncRevision() === localRevision &&
@@ -3964,6 +4505,7 @@ export class VpsSyncEngine {
   stopBackgroundPolling(): void {
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollTimer = null;
+    this.coordinator?.reset();
     this.activeClient = undefined;
     this.unchanged = undefined;
     this.controller.abort();

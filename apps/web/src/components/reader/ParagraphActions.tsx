@@ -11,7 +11,7 @@ export interface ReaderActions {
   readonly ask: (p: DocumentParagraph, quote?: string) => void;
   readonly preview: (latex: string) => void;
   readonly source?: (p: DocumentParagraph) => void;
-  readonly jump: (page: number, anchor?: string) => void;
+  readonly jump: (page: number, anchor?: string, origin?: DocumentParagraph) => void;
 }
 
 export function ParagraphActions({

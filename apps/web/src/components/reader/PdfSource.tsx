@@ -127,7 +127,7 @@ function SourceControls({
   expanded?: boolean;
   onToggle?: () => void;
 }) {
-  const sourceTitle = `查看原版${label} · 第 ${paragraph.physicalPage} 页`;
+  const sourceTitle = `查看原版第 ${paragraph.physicalPage} 页${label}`;
   return (
     <div className="dr-source-controls" onClick={(event) => event.stopPropagation()}>
       <button
@@ -174,9 +174,7 @@ export function SourceText({
         onOpen={onOpen}
         label={label}
         original={table?.original ?? paragraph.original}
-        caption={
-          table?.translatedCaption && !displayOriginal ? renderCaption(table.translatedCaption) : null
-        }
+        caption={table?.translatedCaption && !displayOriginal ? renderCaption(table.translatedCaption) : null}
       >
         {children}
       </PdfExcerpt>

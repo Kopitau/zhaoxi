@@ -1,10 +1,10 @@
-import { referenceTarget } from "./citationTarget.ts";
+import { referenceTarget, tableReferences } from "./citationTarget.ts";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { createPortal } from "react-dom";
 import { memo, useEffect, useMemo, useState } from "react";
 
-import type { DocumentFigure, DocumentReference, ParagraphRole } from "../../api.ts";
+import type { AnswerSource, DocumentFigure, DocumentReference, ParagraphRole } from "../../api.ts";
 
 export interface RoleVisualStyle {
   readonly labelZh: string;
@@ -146,11 +146,15 @@ export const MathExpression = memo(function MathExpression({
 });
 
 function Citation({
+  chapter,
+  reference,
   text,
   page,
   description,
   jump,
 }: {
+  chapter?: boolean;
+  reference?: number;
   text: string;
   page: number;
   description: string;
@@ -172,7 +176,8 @@ function Citation({
       <button
         type="button"
         className="dr-verify-chip"
-        aria-label={`${text}，跳到第 ${page} 页`}
+        data-reference={reference}
+        aria-label={`${text}，跳到第 ${page} ${chapter ? "节" : "页"}`}
         onMouseEnter={(event) => setRect(event.currentTarget.getBoundingClientRect())}
         onMouseLeave={() => setRect(null)}
         onFocus={(event) => setRect(event.currentTarget.getBoundingClientRect())}
@@ -197,7 +202,9 @@ function Citation({
                 : { top: rect.bottom + 6 }),
             }}
           >
-            <strong>第 {page} 页</strong>
+            <strong>
+              第 {page} {chapter ? "节" : "页"}
+            </strong>
             {description}
           </span>,
           document.body,
@@ -206,18 +213,52 @@ function Citation({
   );
 }
 
+// A table initially has its extracted text, then asynchronously acquires a
+// raster crop. Keep the same clickable markers and focus through both layouts.
+export const TableCitations = memo(function TableCitations({
+  original,
+  references,
+  onJump,
+}: {
+  original: string;
+  references: readonly DocumentReference[];
+  onJump: (page: number, target: string) => void;
+}) {
+  const list = useMemo(() => tableReferences(original, references), [original, references]);
+  if (!list.length) return null;
+  return (
+    <div className="dr-table-citations">
+      <span>表中引用</span>
+      {list.map((ref) => (
+        <Citation
+          key={ref.key}
+          reference={ref.index ?? undefined}
+          text={String(ref.index)}
+          page={ref.physicalPage}
+          description={ref.title || ref.rawText}
+          jump={(page) => onJump(page, referenceTarget(ref))}
+        />
+      ))}
+    </div>
+  );
+});
+
 const richTokens =
-  /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]{1,600}?\$|\\\([^\n]{1,600}?\\\)|`[^`\n]+?`|\*\*[^*\n]+?\*\*|\[\s*\d{1,4}(?:\s*[,，–—-]\s*\d{1,4})*\s*\]|(?:\b(?:Fig(?:ure)?\.?|Table|Tab\.?)|图|表)\s*\d+[a-z]?|[（([]?p\.\s*\d{1,5}[\])）]?|第\s*\d{1,5}\s*页)/giu;
+  /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]{1,600}?\$|\\\([^\n]{1,600}?\\\)|`[^`\n]+?`|\*\*[^*\n]+?\*\*|\[\s*\d{1,4}(?:\s*[,，–—-]\s*\d{1,4})*\s*\]|(?:\b(?:Fig(?:ure)?\.?|Table|Tab\.?)|图|表)\s*\d+[a-z]?|[（([]?p\.\s*\d{1,5}[\])）]?|第\s*\d{1,5}\s*[页节])/giu;
 
 export const RichMathText = memo(function RichMathText({
   text,
   references = [],
   figures = [],
+  chapterSources,
+  tableData,
   onJumpToPage,
   onPreviewFormula,
 }: {
   readonly text: string;
   readonly references?: readonly DocumentReference[];
+  readonly chapterSources?: readonly AnswerSource[];
+  readonly tableData?: boolean;
   readonly figures?: readonly DocumentFigure[];
   readonly onJumpToPage?: (page: number, anchor?: string) => void;
   readonly onPreviewFormula?: (latex: string) => void;
@@ -257,11 +298,28 @@ export const RichMathText = memo(function RichMathText({
         if (!onJumpToPage) return token;
         if (/p\.|^第/iu.test(token)) {
           const page = Number(token.match(/\d+/u)?.[0]);
+          if (chapterSources || token.endsWith("节")) {
+            const source = chapterSources?.find((item) => item.physicalPage === page);
+            return source ? (
+              <Citation
+                key={index}
+                text={token}
+                page={page}
+                chapter
+                description={source.quote}
+                jump={() => onJumpToPage(page, source.anchor)}
+              />
+            ) : (
+              token
+            );
+          }
           return (
             <Citation key={index} text={token} page={page} description="定位到原文" jump={onJumpToPage} />
           );
         }
         if (token.startsWith("[")) {
+          // Table links stay visible alongside the rendered crop.
+          if (tableData) return token;
           return (
             <span key={index}>
               {token.split(/(\d+)/gu).map((part, n) => {
@@ -271,11 +329,10 @@ export const RichMathText = memo(function RichMathText({
                   <Citation
                     key={n}
                     text={part}
+                    reference={Number(part)}
                     page={ref.physicalPage}
                     description={
-                      ref.title
-                        ? [ref.title, ref.authors, ref.year].filter(Boolean).join(" · ")
-                        : ref.rawText
+                      ref.title ? [ref.title, ref.authors, ref.year].filter(Boolean).join(" · ") : ref.rawText
                     }
                     jump={(page) => onJumpToPage(page, referenceTarget(ref))}
                   />

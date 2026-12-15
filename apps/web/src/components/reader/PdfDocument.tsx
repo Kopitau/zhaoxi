@@ -1,10 +1,6 @@
-import * as pdfjs from "pdfjs-dist";
+import type * as pdfjs from "pdfjs-dist";
+import { localPdf } from "./localPdf.ts";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-
-pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-  "pdfjs-dist/build/pdf.worker.min.mjs",
-  import.meta.url,
-).toString();
 
 interface PdfState {
   pdf: pdfjs.PDFDocumentProxy | null;
@@ -33,13 +29,12 @@ export function PdfDocument({ url, children }: { url: string | null; children: R
     let cancelled = false;
     setError("");
     setPdf(null);
-    const task = pdfjs.getDocument({
-      url,
-      cMapUrl: "/pdfjs/cmaps/",
-      cMapPacked: true,
-      standardFontDataUrl: "/pdfjs/standard_fonts/",
-      wasmUrl: "/pdfjs/wasm/",
-    });
+    const report = (cause: unknown) => {
+      if (cancelled) return;
+      setPdf(null);
+      setError(cause instanceof Error ? cause.message : String(cause));
+    };
+    const task = localPdf(url, { onFailure: report });
     void task.promise
       .then(async (result) => {
         if (cancelled) return;
@@ -49,9 +44,7 @@ export function PdfDocument({ url, children }: { url: string | null; children: R
         setRatio(viewport.height / viewport.width);
         setPdf(result);
       })
-      .catch((cause) => {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
-      });
+      .catch(report);
     return () => {
       cancelled = true;
       void task.destroy();

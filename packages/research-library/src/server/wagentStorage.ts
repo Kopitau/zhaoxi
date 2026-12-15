@@ -1,5 +1,7 @@
-import { conferences } from "../intake.ts";
+import { categoryReason, conferences, defaultBlockedSubjects } from "../intake.ts";
+import { storyKey } from "../intelDedupe.ts";
 import * as NodeCrypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type * as NodeSqlite from "node:sqlite";
 
 import { LibraryNotFoundError, LibraryValidationError } from "../errors.ts";
@@ -399,6 +401,8 @@ export function createWagentStorageMethods(deps: {
     readonly name: string;
     readonly mode: StudyPlanMode;
     readonly entryIds: ReadonlyArray<string>;
+    readonly addedFrom?: StudyItemAddedFrom;
+    readonly status?: "todo" | "reading";
     readonly requestId: string;
   }): StudySubject => {
     const name = input.name.trim();
@@ -417,7 +421,18 @@ export function createWagentStorageMethods(deps: {
     }
     const hash = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
     const requestHash = hash(requestId);
-    const payloadHash = hash(JSON.stringify({ name, mode, entryIds }));
+    const addedFrom = input.addedFrom ?? "manual";
+    const status = input.status ?? "todo";
+    // Default values preserve idempotency of creation requests from older clients.
+    const payloadHash = hash(
+      JSON.stringify({
+        name,
+        mode,
+        entryIds,
+        ...(addedFrom === "manual" ? {} : { addedFrom }),
+        ...(status === "todo" ? {} : { status }),
+      }),
+    );
     return runInImmediateTransaction(() => {
       const previous = db.prepare(`
         SELECT r.payload_hash, s.id, s.name, s.icon, s.goal, s.sort_order AS "order",
@@ -453,10 +468,19 @@ export function createWagentStorageMethods(deps: {
           moduleId, planId, mode === "plan" ? "待读资料" : "收藏资料", timestamp, timestamp,
         );
       const add = db.prepare(`INSERT INTO study_items
-        (id, module_id, entry_id, sort_order, created_at, updated_at)
-        SELECT ?, ?, id, ?, ?, ? FROM entries WHERE id = ?`);
+        (id, module_id, entry_id, sort_order, added_from,status,created_at,updated_at)
+        SELECT ?, ?, id, ?, ?, ?, ?, ? FROM entries WHERE id = ?`);
       for (const [index, entryId] of entryIds.entries()) {
-        const result = add.run(NodeCrypto.randomUUID(), moduleId, index, timestamp, timestamp, entryId);
+        const result = add.run(
+          NodeCrypto.randomUUID(),
+          moduleId,
+          index,
+          addedFrom,
+          status,
+          timestamp,
+          timestamp,
+          entryId,
+        );
         if (!result.changes) throw new LibraryNotFoundError(entryId);
       }
       db.prepare(`INSERT INTO study_collection_requests (request_hash, payload_hash, subject_id)
@@ -860,7 +884,9 @@ export function createWagentStorageMethods(deps: {
       | undefined;
     if (Number(revCheck?.count ?? 0) > 0) {
       // Upgrade only the original presets. Keep IDs, enabled flags, caps and all historical rows.
-      for (const { venue, target, legacy } of conferences) {
+      for (const conference of conferences) {
+        if (!("legacy" in conference)) continue;
+        const { venue, target, legacy } = conference;
         db.prepare(
           "UPDATE intel_portals SET target=?,name=CASE WHEN name=? THEN ? ELSE name END WHERE adapter='web_index' AND category='paper' AND target=?",
         ).run(target, venue + " 2026", venue + " · 跨年论文集", legacy);
@@ -884,7 +910,13 @@ export function createWagentStorageMethods(deps: {
           {
             id: "focus-post-training",
             label: "RL / Post-Training",
-            weight: 0.9,
+            weight: 1,
+            expiresAt: null,
+          },
+          {
+            id: "focus-agent",
+            label: "Agent / 智能体",
+            weight: 1,
             expiresAt: null,
           },
           {
@@ -920,7 +952,13 @@ export function createWagentStorageMethods(deps: {
             customInstruction: "提炼工程细节、架构权衡与失败复盘。",
           },
         ];
+        db.prepare(
+          "INSERT OR IGNORE INTO reading_preferences (scope_key, value_json, updated_at) VALUES (?,?,?)",
+        ).run("jobs:screenBeforeModel", "true", timestamp);
         const defaultFormat: IntelDigestFormatRecord = {
+          strictFocus: true,
+          blockedSubjects: defaultBlockedSubjects,
+          blockedSubjectsInExcerpt: true,
           style: "3_sentence_summary",
           language: "zh-CN",
           includeWhyItMatters: true,
@@ -1005,7 +1043,7 @@ export function createWagentStorageMethods(deps: {
              id, name, category, adapter, target, enabled, auth_mode, interval_minutes,
              max_items, last_fetched_at, last_status, last_error, last_fetched_count,
              created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, 1, ?, 180, ?, NULL, 'idle', NULL, 0, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, 0, ?, 180, ?, NULL, 'idle', NULL, 0, ?, ?)`,
         );
         for (const portal of defaults) {
           insertStmt.run(
@@ -1026,6 +1064,7 @@ export function createWagentStorageMethods(deps: {
   };
 
   interface PortalRow {
+    readonly archived: number;
     readonly id: string;
     readonly name: string;
     readonly category: string;
@@ -1044,6 +1083,7 @@ export function createWagentStorageMethods(deps: {
   }
 
   const rowToPortal = (row: PortalRow): IntelPortalRecord => ({
+    ...(row.archived ? { archived: true } : {}),
     id: row.id,
     name: row.name,
     category: row.category as IntelCategory,
@@ -1061,18 +1101,29 @@ export function createWagentStorageMethods(deps: {
     updatedAt: row.updated_at,
   });
 
-  const listIntelPortals = (): ReadonlyArray<IntelPortalRecord> => {
+  const putPortalPreference = db.prepare(
+    `INSERT INTO reading_preferences(scope_key, value_json, updated_at) VALUES(?,?,?)
+     ON CONFLICT(scope_key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`,
+  );
+  // Configuration changes invalidate prior portal proposals, successful
+  // background reads do not. Never store an address or secret in the stamp.
+  function changedPortals(timestamp: string) {
+    putPortalPreference.run("intel:portal-revision", JSON.stringify(NodeCrypto.randomUUID()), timestamp);
+  }
+  const archivedPortalSql =
+    "EXISTS(SELECT 1 FROM reading_preferences WHERE scope_key='intel:archived:' || intel_portals.id)";
+  const listIntelPortals = (options?: { includeArchived?: boolean }): ReadonlyArray<IntelPortalRecord> => {
     ensureIntelSeeded();
     const rows = db
       .prepare(
         `SELECT id, name, category, adapter, target, enabled, auth_mode, interval_minutes,
                 max_items, last_fetched_at, last_status, last_error, last_fetched_count,
-                created_at, updated_at
+                created_at, updated_at, ${archivedPortalSql} AS archived
          FROM intel_portals
-         ORDER BY created_at ASC`,
+         ORDER BY created_at ASC, id ASC`,
       )
       .all() as unknown as ReadonlyArray<PortalRow>;
-    return rows.map(rowToPortal);
+    return rows.filter((row) => options?.includeArchived || !row.archived).map(rowToPortal);
   };
 
   const getIntelPortal = (id: string): IntelPortalRecord | null => {
@@ -1080,76 +1131,77 @@ export function createWagentStorageMethods(deps: {
       .prepare(
         `SELECT id, name, category, adapter, target, enabled, auth_mode, interval_minutes,
                 max_items, last_fetched_at, last_status, last_error, last_fetched_count,
-                created_at, updated_at
+                created_at, updated_at, ${archivedPortalSql} AS archived
          FROM intel_portals WHERE id = ?`,
       )
       .get(id) as PortalRow | undefined;
     return row ? rowToPortal(row) : null;
   };
 
-  const upsertIntelPortal = (input: UpsertIntelPortalRecordInput): IntelPortalRecord => {
-    ensureIntelSeeded();
+  const writePortal = (input: UpsertIntelPortalRecordInput): IntelPortalRecord => {
     const name = input.name.trim();
     const target = input.target.trim();
     if (!name || !target) {
       throw new LibraryValidationError("portal", "Portal name and target are required.");
     }
     const timestamp = now().toISOString();
-    const id = runInImmediateTransaction(() => {
-      const nextId = input.id?.trim() || NodeCrypto.randomUUID();
-      const existing = getIntelPortal(nextId);
-      const enabled = input.enabled !== undefined ? input.enabled : (existing?.enabled ?? true);
-      const authMode = input.authMode ?? existing?.authMode ?? "none";
-      const intervalMinutes = Math.max(
-        15,
-        Math.min(10_080, Math.floor(input.intervalMinutes ?? existing?.intervalMinutes ?? 180)),
-      );
-      const maxItems = Math.max(
-        1,
-        Math.min(50, Math.floor(input.maxItems ?? existing?.maxItems ?? 15)),
-      );
+    const nextId = input.id?.trim() || NodeCrypto.randomUUID();
+    const existing = getIntelPortal(nextId);
+    if (existing?.archived) throw new LibraryValidationError("id", "此来源已归档，请先恢复。");
+    const enabled = input.enabled !== undefined ? input.enabled : (existing?.enabled ?? true);
+    const authMode = input.authMode ?? existing?.authMode ?? "none";
+    const intervalMinutes = Math.max(
+      15,
+      Math.min(10_080, Math.floor(input.intervalMinutes ?? existing?.intervalMinutes ?? 180)),
+    );
+    const maxItems = Math.max(1, Math.min(50, Math.floor(input.maxItems ?? existing?.maxItems ?? 15)));
 
-      db.prepare(
-        `INSERT INTO intel_portals (
-           id, name, category, adapter, target, enabled, auth_mode, interval_minutes,
-           max_items, last_fetched_at, last_status, last_error, last_fetched_count,
-           created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           name = excluded.name,
-           category = excluded.category,
-           adapter = excluded.adapter,
-           target = excluded.target,
-           enabled = excluded.enabled,
-           auth_mode = excluded.auth_mode,
-           interval_minutes = excluded.interval_minutes,
-           max_items = excluded.max_items,
-           updated_at = excluded.updated_at`,
-      ).run(
-        nextId,
-        name.slice(0, 200),
-        input.category,
-        input.adapter,
-        target.slice(0, 2048),
-        enabled ? 1 : 0,
-        authMode,
-        intervalMinutes,
-        maxItems,
-        existing?.lastFetchedAt ?? null,
-        existing?.lastStatus ?? "idle",
-        existing?.lastError ?? null,
-        existing?.lastFetchedCount ?? 0,
-        existing?.createdAt ?? timestamp,
-        timestamp,
-      );
-      return nextId;
-    });
-    const saved = getIntelPortal(id);
-    if (!saved) throw new LibraryNotFoundError(id);
+    db.prepare(
+      `INSERT INTO intel_portals (
+         id, name, category, adapter, target, enabled, auth_mode, interval_minutes,
+         max_items, last_fetched_at, last_status, last_error, last_fetched_count,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         category = excluded.category,
+         adapter = excluded.adapter,
+         target = excluded.target,
+         enabled = excluded.enabled,
+         auth_mode = excluded.auth_mode,
+         interval_minutes = excluded.interval_minutes,
+         max_items = excluded.max_items,
+         updated_at = excluded.updated_at`,
+    ).run(
+      nextId,
+      name.slice(0, 200),
+      input.category,
+      input.adapter,
+      target.slice(0, 2048),
+      enabled ? 1 : 0,
+      authMode,
+      intervalMinutes,
+      maxItems,
+      existing?.lastFetchedAt ?? null,
+      existing?.lastStatus ?? "idle",
+      existing?.lastError ?? null,
+      existing?.lastFetchedCount ?? 0,
+      existing?.createdAt ?? timestamp,
+      timestamp,
+    );
+    changedPortals(timestamp);
+    const saved = getIntelPortal(nextId);
+    if (!saved) throw new LibraryNotFoundError(nextId);
     return saved;
   };
 
-  const toggleIntelPortal = (id: string, enabled: boolean): IntelPortalRecord => {
+  const upsertIntelPortal = (input: UpsertIntelPortalRecordInput): IntelPortalRecord => {
+    ensureIntelSeeded();
+    return runInImmediateTransaction(() => writePortal(input));
+  };
+
+  const changePortal = (id: string, enabled: boolean): IntelPortalRecord => {
+    if (getIntelPortal(id)?.archived) throw new LibraryValidationError("id", "此来源已归档，请先恢复。");
     const timestamp = now().toISOString();
     const res = db
       .prepare("UPDATE intel_portals SET enabled = ?, updated_at = ? WHERE id = ?")
@@ -1157,15 +1209,32 @@ export function createWagentStorageMethods(deps: {
     if (Number(res.changes) === 0) {
       throw new LibraryNotFoundError(id);
     }
+    changedPortals(timestamp);
     const updated = getIntelPortal(id);
     if (!updated) throw new LibraryNotFoundError(id);
     return updated;
   };
 
-  const deleteIntelPortal = (id: string): boolean => {
-    const res = db.prepare("DELETE FROM intel_portals WHERE id = ?").run(id);
-    return Number(res.changes) > 0;
-  };
+  const toggleIntelPortal = (id: string, enabled: boolean) =>
+    runInImmediateTransaction(() => changePortal(id, enabled));
+
+  function archivePortal(id: string) {
+    const portal = getIntelPortal(id);
+    if (!portal || portal.archived) return false;
+    // Retain the parent row and its foreign-key references. Historical items,
+    // reading state, archived briefs and the original source ID remain intact.
+    const timestamp = now().toISOString();
+    changePortal(id, false);
+    putPortalPreference.run("intel:archived:" + id, "true", timestamp);
+    return true;
+  }
+  const deleteIntelPortal = (id: string) => runInImmediateTransaction(() => archivePortal(id));
+  const restoreIntelPortal = (id: string) =>
+    runInImmediateTransaction(() => {
+      if (!getIntelPortal(id)?.archived) throw new LibraryValidationError("id", "此来源未归档。");
+      db.prepare("DELETE FROM reading_preferences WHERE scope_key=?").run("intel:archived:" + id);
+      return changePortal(id, false);
+    });
 
   const recordIntelPortalRun = (input: {
     readonly id: string;
@@ -1319,6 +1388,42 @@ export function createWagentStorageMethods(deps: {
     }
   };
 
+  // These exact legacy reasons were written by the deterministic category
+  // gate. Other reasons are model decisions and survive subsequent edits.
+  function reconcileCategories(rules: readonly IntelCategoryRuleRecord[]) {
+    type Row = Pick<
+      IntelItemRow,
+      "id" | "category" | "title" | "original_title" | "raw_excerpt" | "filter_reason" | "filtered_out"
+    > & { rowid: number };
+    const page = db.prepare(
+      `SELECT rowid, id, category, title, original_title, raw_excerpt, filter_reason, filtered_out
+       FROM intel_items WHERE rowid > ? AND (filtered_out=0 OR filter_reason IN ('命中排除规则','未匹配必含关键词'))
+       ORDER BY rowid LIMIT 128`,
+    );
+    const update = db.prepare("UPDATE intel_items SET filtered_out=?,filter_reason=? WHERE id=?");
+    let cursor = 0;
+    // Long feeds can contain thousands of large abstracts. Re-evaluate in
+    // bounded pages inside the same transaction as the new rule revision.
+    while (true) {
+      const rows = page.all(cursor) as unknown as Row[];
+      for (const row of rows) {
+        cursor = row.rowid;
+        const reason = categoryReason(
+          {
+            category: row.category,
+            title: row.title,
+            originalTitle: row.original_title,
+            rawExcerpt: row.raw_excerpt,
+          },
+          { categoryRules: rules },
+        );
+        if (Boolean(row.filtered_out) !== Boolean(reason) || (reason && row.filter_reason !== reason))
+          update.run(reason ? 1 : 0, reason, row.id);
+      }
+      if (rows.length < 128) return;
+    }
+  }
+
   const applyIntelProfilePatch = (input: {
     readonly baseRevision: number;
     readonly patch: IntelProfilePatchRecord;
@@ -1338,6 +1443,44 @@ export function createWagentStorageMethods(deps: {
           "baseRevision",
           `Profile revision changed (expected r${input.baseRevision}, current r${current.revision}).`,
         );
+      }
+
+      if (input.messageId) {
+        const message = getDirectorMessage(input.messageId);
+        const saved = db
+          .prepare("SELECT value_json FROM reading_preferences WHERE scope_key = ?")
+          .get("intel:proposal:" + input.messageId) as { value_json: string } | undefined;
+        if (
+          !message ||
+          message.role !== "assistant" ||
+          message.patchStatus !== "pending" ||
+          !isDeepStrictEqual(message.proposedPatch, JSON.parse(JSON.stringify(input.patch)))
+        ) {
+          throw new LibraryValidationError("messageId", "这条采编提案已处理或内容发生变化，请刷新后重试。");
+        }
+        const stamp = parseJsonOr<number | { revision?: number; portalRevision?: string | null } | null>(
+          saved?.value_json ?? "null",
+          null,
+        );
+        if ((typeof stamp === "number" ? stamp : stamp?.revision) !== current.revision)
+          throw new LibraryValidationError(
+            "baseRevision",
+            "生成提案后采编规则已变更，请按当前规则重新生成提案。",
+          );
+        if (
+          input.patch.upsertPortals?.length ||
+          input.patch.togglePortalIds?.length ||
+          input.patch.deletePortalIds?.length
+        ) {
+          const latest = db
+            .prepare("SELECT value_json FROM reading_preferences WHERE scope_key='intel:portal-revision'")
+            .get() as { value_json: string } | undefined;
+          if (typeof stamp !== "object" || !stamp || stamp.portalRevision !== (latest?.value_json ?? null))
+            throw new LibraryValidationError(
+              "messageId",
+              "来源设置已经变更或旧提案缺少版本信息，请重新生成提案。",
+            );
+        }
       }
 
       let nextFocus = input.patch.replaceFocus
@@ -1367,11 +1510,19 @@ export function createWagentStorageMethods(deps: {
         ruleByCat.set(rule.category, rule);
       }
       const nextRules = [...ruleByCat.values()];
+      if (input.patch.upsertCategoryRules?.length && !isDeepStrictEqual(current.categoryRules, nextRules))
+        reconcileCategories(nextRules);
 
       const nextFormat: IntelDigestFormatRecord = {
         ...current.digestFormat,
         ...(input.patch.digestFormatPatch?.strictFocus !== undefined
           ? { strictFocus: input.patch.digestFormatPatch.strictFocus }
+          : {}),
+        ...(input.patch.digestFormatPatch?.blockedSubjectsInExcerpt !== undefined
+          ? { blockedSubjectsInExcerpt: input.patch.digestFormatPatch.blockedSubjectsInExcerpt }
+          : {}),
+        ...(input.patch.digestFormatPatch?.blockedSubjects !== undefined
+          ? { blockedSubjects: input.patch.digestFormatPatch.blockedSubjects }
           : {}),
         ...(input.patch.digestFormatPatch?.excludedTopics
           ? { excludedTopics: input.patch.digestFormatPatch.excludedTopics }
@@ -1392,51 +1543,9 @@ export function createWagentStorageMethods(deps: {
           ? input.patch.preferredModel
           : current.preferredModel;
 
-      for (const spec of input.patch.upsertPortals ?? []) {
-        const nextId = spec.id?.trim() || NodeCrypto.randomUUID();
-        const existingPortal = getIntelPortal(nextId);
-        db.prepare(
-          `INSERT INTO intel_portals (
-             id, name, category, adapter, target, enabled, auth_mode, interval_minutes,
-             max_items, last_fetched_at, last_status, last_error, last_fetched_count,
-             created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 180, 15, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             name = excluded.name,
-             category = excluded.category,
-             adapter = excluded.adapter,
-             target = excluded.target,
-             enabled = excluded.enabled,
-             auth_mode = excluded.auth_mode,
-             updated_at = excluded.updated_at`,
-        ).run(
-          nextId,
-          spec.name.trim().slice(0, 200),
-          spec.category,
-          spec.adapter,
-          spec.target.trim().slice(0, 2048),
-          (spec.enabled ?? existingPortal?.enabled ?? true) ? 1 : 0,
-          spec.authMode ?? existingPortal?.authMode ?? "none",
-          existingPortal?.lastFetchedAt ?? null,
-          existingPortal?.lastStatus ?? "idle",
-          existingPortal?.lastError ?? null,
-          existingPortal?.lastFetchedCount ?? 0,
-          existingPortal?.createdAt ?? timestamp,
-          timestamp,
-        );
-      }
-
-      for (const toggle of input.patch.togglePortalIds ?? []) {
-        db.prepare("UPDATE intel_portals SET enabled = ?, updated_at = ? WHERE id = ?").run(
-          toggle.enabled ? 1 : 0,
-          timestamp,
-          toggle.id,
-        );
-      }
-
-      for (const delId of input.patch.deletePortalIds ?? []) {
-        db.prepare("DELETE FROM intel_portals WHERE id = ?").run(delId);
-      }
+      for (const spec of input.patch.upsertPortals ?? []) writePortal(spec);
+      for (const toggle of input.patch.togglePortalIds ?? []) changePortal(toggle.id, toggle.enabled);
+      for (const id of input.patch.deletePortalIds ?? []) archivePortal(id);
 
       renameMatches(current.currentFocus, nextFocus);
       const nextRevision = current.revision + 1;
@@ -1497,6 +1606,7 @@ export function createWagentStorageMethods(deps: {
       }
       const current = getIntelProfile();
       renameMatches(current.currentFocus, rowToProfile(targetRow).currentFocus);
+      reconcileCategories(rowToProfile(targetRow).categoryRules);
       const nextRevision = current.revision + 1;
       db.prepare(
         `INSERT INTO intel_profile_revisions (
@@ -1591,6 +1701,15 @@ export function createWagentStorageMethods(deps: {
     return row ? getIntelItem(row.id) : null;
   };
 
+  // The physical records keep their own reading state and library links.
+  // Dismissal, however, belongs to the visible story across sources.
+  const otherStories = db.prepare(
+    "SELECT id, portal_id AS portalId, url FROM intel_items WHERE dismissed=? AND url IS NOT NULL",
+  );
+  type StoryIdentity = Pick<IntelItemRecord, "id" | "portalId" | "url">;
+  const matchingState = (dismissed: boolean) =>
+    otherStories.all(dismissed ? 1 : 0) as unknown as StoryIdentity[];
+
   const upsertIntelItems = (
     items: ReadonlyArray<UpsertIntelItemRecordInput>,
   ): ReadonlyArray<IntelItemRecord> => {
@@ -1598,13 +1717,14 @@ export function createWagentStorageMethods(deps: {
     const savedIds: string[] = [];
     runInImmediateTransaction(() => {
       const findStmt = db.prepare("SELECT id FROM intel_items WHERE dedupe_key = ?");
+      let dismissedStories: Set<string> | undefined;
       const insertStmt = db.prepare(
         `INSERT INTO intel_items (
            id, dedupe_key, portal_id, portal_name, category, title, original_title, url, author, published_at,
            fetched_at, raw_excerpt, digest_bullets_json, why_it_matters, relevance_score,
            matched_focus_json, filtered_out, filter_reason, saved_entry_id, saved_to_module_id,
            sent_to_t3_at, dismissed
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)
          ON CONFLICT(dedupe_key) DO UPDATE SET
            portal_name = excluded.portal_name,
            title = excluded.title,
@@ -1625,6 +1745,14 @@ export function createWagentStorageMethods(deps: {
       for (const item of items) {
         const existing = findStmt.get(item.dedupeKey) as { readonly id: string } | undefined;
         const id = existing?.id ?? NodeCrypto.randomUUID();
+        const url = item.url?.slice(0, 2048) || null;
+        let dismissed = false;
+        if (!existing && url) {
+          // Read inside the insertion transaction so a dismissal made while
+          // this feed was downloading wins, even in another desktop process.
+          dismissedStories ??= new Set(matchingState(true).map(storyKey));
+          dismissed = dismissedStories.has(storyKey({ id, portalId: item.portalId, url }));
+        }
         insertStmt.run(
           id,
           item.dedupeKey,
@@ -1633,7 +1761,7 @@ export function createWagentStorageMethods(deps: {
           item.category,
           item.title.slice(0, 400),
           item.originalTitle?.trim().slice(0, 400) || null,
-          item.url ? item.url.slice(0, 2048) : null,
+          url,
           item.author ? item.author.slice(0, 200) : null,
           item.publishedAt ? item.publishedAt.slice(0, 64) : null,
           item.fetchedAt,
@@ -1644,6 +1772,7 @@ export function createWagentStorageMethods(deps: {
           JSON.stringify(item.matchedFocus.slice(0, 16).map((m) => m.slice(0, 200))),
           item.filteredOut ? 1 : 0,
           item.filterReason ? item.filterReason.slice(0, 300) : null,
+          dismissed ? 1 : 0,
         );
         savedIds.push(id);
       }
@@ -1704,6 +1833,14 @@ export function createWagentStorageMethods(deps: {
       }
       const timestamp = now().toISOString();
       const nextDismissed = input.dismissed !== undefined ? input.dismissed : existing.dismissed;
+      if (input.dismissed !== undefined && existing.url) {
+        const identity = storyKey(existing);
+        const apply = db.prepare("UPDATE intel_items SET dismissed=? WHERE id=?");
+        for (const candidate of matchingState(!nextDismissed)) {
+          if (candidate.id !== existing.id && storyKey(candidate) === identity)
+            apply.run(nextDismissed ? 1 : 0, candidate.id);
+        }
+      }
       const nextSavedEntryId =
         input.savedEntryId !== undefined ? input.savedEntryId : existing.savedEntryId;
       const nextSavedToModuleId =
@@ -1824,27 +1961,43 @@ export function createWagentStorageMethods(deps: {
     readonly role: "user" | "assistant";
     readonly content: string;
     readonly proposedPatch?: IntelProfilePatchRecord | null | undefined;
+    readonly proposalBase?: { revision: number; portalRevision: string | null };
     readonly patchStatus?: "none" | "pending" | "applied" | "ignored" | undefined;
   }): IntelDirectorMessageRecord => {
     const id = NodeCrypto.randomUUID();
     const createdAt = now().toISOString();
     const patch = input.proposedPatch ?? null;
     const patchStatus = input.patchStatus ?? (patch ? "pending" : "none");
-    db.prepare(
-      `INSERT INTO intel_director_messages (
-         id, role, content, proposed_patch_json, patch_status, resulting_revision, created_at
-       ) VALUES (?, ?, ?, ?, ?, NULL, ?)`,
-    ).run(
-      id,
-      input.role,
-      input.content.slice(0, 8_000),
-      patch ? JSON.stringify(patch) : null,
-      patchStatus,
-      createdAt,
-    );
-    const saved = getDirectorMessage(id);
-    if (!saved) throw new LibraryNotFoundError(id);
-    return saved;
+    ensureIntelSeeded();
+    return runInImmediateTransaction(() => {
+      db.prepare(
+        `INSERT INTO intel_director_messages (
+           id, role, content, proposed_patch_json, patch_status, resulting_revision, created_at
+         ) VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+      ).run(
+        id,
+        input.role,
+        input.content.slice(0, 8_000),
+        patch ? JSON.stringify(patch) : null,
+        patchStatus,
+        createdAt,
+      );
+      if (patch && patchStatus === "pending") {
+        // Capture both parts of the proposal version atomically with the message,
+        // including direct callers that did not need to wait for a model.
+        const portal = db
+          .prepare("SELECT value_json FROM reading_preferences WHERE scope_key='intel:portal-revision'")
+          .get() as { value_json: string } | undefined;
+        const base = input.proposalBase ?? {
+          revision: getIntelProfile().revision,
+          portalRevision: portal?.value_json ?? null,
+        };
+        putPortalPreference.run("intel:proposal:" + id, JSON.stringify(base), createdAt);
+      }
+      const saved = getDirectorMessage(id);
+      if (!saved) throw new LibraryNotFoundError(id);
+      return saved;
+    });
   };
 
   const listIntelDirectorMessages = (limit = 60): ReadonlyArray<IntelDirectorMessageRecord> => {
@@ -1889,6 +2042,7 @@ export function createWagentStorageMethods(deps: {
     upsertIntelPortal,
     toggleIntelPortal,
     deleteIntelPortal,
+    restoreIntelPortal,
     recordIntelPortalRun,
     getIntelProfile,
     listIntelProfileRevisions,

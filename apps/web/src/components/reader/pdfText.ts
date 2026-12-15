@@ -24,35 +24,113 @@ function locateParagraph(fullText: string, text: string, from: number) {
   return { start: first, end: last + 14 };
 }
 
-export function mapPdfText(spans: readonly HTMLElement[], paragraphs: readonly DocumentParagraph[]) {
+interface TextRun {
+  span: HTMLElement;
+  text: string;
+  start: number;
+  end: number;
+}
+
+interface TextIndex {
+  fullText: string;
+  runs: TextRun[];
+}
+
+function indexSpans(spans: readonly HTMLElement[]): TextIndex {
   let fullText = "";
-  const runs = [];
+  const runs: TextRun[] = [];
   for (const span of spans) {
     const text = normalized(span.textContent ?? "");
     if (!text) continue;
-    runs.push({ span, start: fullText.length, end: fullText.length + text.length });
+    runs.push({ span, text, start: fullText.length, end: fullText.length + text.length });
     fullText += text;
   }
+  return { runs, fullText };
+}
 
+function spansInRange(index: TextIndex, range: { start: number; end: number }) {
+  // Binary-search the first intersecting run. Highly fragmented PDF pages
+  // can contain tens of thousands of individually positioned glyphs.
+  let low = 0,
+    high = index.runs.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (index.runs[mid]!.end <= range.start) low = mid + 1;
+    else high = mid;
+  }
+  const result: HTMLElement[] = [];
+  for (let i = low; i < index.runs.length; i++) {
+    const run = index.runs[i]!;
+    if (run.start >= range.end) break;
+    if (!run.span.dataset.anchor) result.push(run.span);
+  }
+  return result;
+}
+
+function columnIndexes(runs: readonly TextRun[]) {
+  const layer = runs[0]?.span.closest<HTMLElement>(".dr-pdf-text");
+  if (!layer) return [];
+  const bounds = layer.getBoundingClientRect();
+  if (!bounds.width) return [];
+  const center = bounds.left + bounds.width / 2;
+  const left: HTMLElement[] = [];
+  const right: HTMLElement[] = [];
+  for (const { span } of runs) {
+    const rect = span.getBoundingClientRect();
+    if (!rect.width) continue;
+    // Never split or duplicate a token which straddles the center line.
+    if (rect.right <= center) left.push(span);
+    else if (rect.left >= center) right.push(span);
+  }
+  if (left.length < 3 || right.length < 3) return [];
+  return [indexSpans(left), indexSpans(right)];
+}
+
+/** PDF.js preserves paint order, whereas extraction may restore newspaper
+ * column order. Only permit a fallback when a complete, unique, multi-word
+ * paragraph exists in one column and all its runs are still unclaimed. */
+function uniqueColumnMatch(indexes: readonly TextIndex[], text: string) {
+  let result: HTMLElement[] = [];
+  for (const index of indexes) {
+    const start = index.fullText.indexOf(text);
+    if (start < 0) continue;
+    if (result.length || start !== index.fullText.lastIndexOf(text)) return [];
+    const matches = spansInRange(index, { start, end: start + text.length });
+    if (!matches.length || !normalized(matches.map((span) => span.textContent).join("")).includes(text))
+      return [];
+    result = matches;
+  }
+  return result;
+}
+
+export function mapPdfText(spans: readonly HTMLElement[], paragraphs: readonly DocumentParagraph[]) {
+  const index = indexSpans(spans);
   const mapped = new Map<string, HTMLElement[]>();
+  const unresolved: { anchor: string; text: string }[] = [];
   let cursor = 0;
+  const assign = (anchor: string, matches: HTMLElement[]) => {
+    if (!matches.length) return;
+    for (const span of matches) span.dataset.anchor = anchor;
+    mapped.set(anchor, matches);
+  };
   for (const paragraph of paragraphs) {
     const text = normalized(paragraph.original);
     if (!text) continue;
-    const range = locateParagraph(fullText, text, cursor) ?? locateParagraph(fullText, text, 0);
-    if (!range) continue;
-    cursor = Math.max(cursor, range.end);
-    const matches = [];
-    for (const run of runs) {
-      if (run.start >= range.end) break;
-      if (run.end <= range.start || run.span.dataset.anchor) continue;
-      run.span.dataset.anchor = paragraph.anchor;
-      matches.push(run.span);
+    const range = locateParagraph(index.fullText, text, cursor) ?? locateParagraph(index.fullText, text, 0);
+    if (!range) {
+      if (text.length >= 28) unresolved.push({ anchor: paragraph.anchor, text });
+      continue;
     }
-    if (matches.length) mapped.set(paragraph.anchor, matches);
+    cursor = Math.max(cursor, range.end);
+    assign(paragraph.anchor, spansInRange(index, range));
+  }
+  if (unresolved.length) {
+    const columns = columnIndexes(index.runs);
+    for (const paragraph of unresolved) assign(paragraph.anchor, uniqueColumnMatch(columns, paragraph.text));
   }
   return mapped;
 }
+
 /** Only reproduce regions with a unique, complete match. Other pages keep their text and source link. */
 export async function pdfExcerptRect(page: PDFPageProxy, paragraph: Pick<DocumentParagraph, "original">) {
   if (page.rotate !== 0) return null;

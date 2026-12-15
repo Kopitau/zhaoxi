@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
+  FolderInput,
   Layers,
   Pencil,
   Plus,
@@ -22,7 +23,9 @@ import type {
   StudyModule,
   LibraryEntrySummary,
 } from "../../../../packages/research-library/src/types.ts";
-import { requestJson } from "../api.ts";
+import { requestJson, type OpenLocation } from "../api.ts";
+import { CourseEditor, loadStudyOverview, MaterialRole, StagePanel } from "./StudyPracticePanel.tsx";
+import type { StudyOverview } from "../../../../packages/research-library/src/studyPractice.ts";
 import { Dialog, Notice, errorText } from "./Dialog.tsx";
 import { shortBookTitle } from "./reader/bookLabels.ts";
 import { DocumentCover } from "./reader/DocumentCover.tsx";
@@ -33,13 +36,14 @@ type Edit =
   | { kind: "plan"; parent: string; record?: StudyPlan }
   | { kind: "module"; parent: string; record?: StudyModule }
   | { kind: "assign"; parent: string }
+  | { kind: "move"; item: StudyItem; target?: string }
   | { kind: "remove"; target: "subject" | "plan" | "module" | "item"; id: string; name: string };
 interface Props {
   active: boolean;
   libraryChangedAt: string | null;
   searchQuery: string;
   clearSearch: () => void;
-  onRead: (id: string) => void;
+  onRead: (id: string, location?: OpenLocation) => void;
   onLibrary: () => void;
 }
 const labels = { subject: "科目", plan: "学习计划或知识库", module: "模块", item: "资料" };
@@ -53,6 +57,7 @@ const kinds: Record<string, string> = {
   file: "文档",
   wechat: "公众号",
   video: "视频",
+  audio: "音频",
 };
 const queryTree = () => requestJson<StudyTree>("/api/study");
 const mutate = (payload: Record<string, unknown>) =>
@@ -132,12 +137,7 @@ function FirstCollection({
             </label>
             <div className="row wrap collection-mode">
               <label>
-                <input
-                  type="radio"
-                  name="mode"
-                  checked={mode === "plan"}
-                  onChange={() => setMode("plan")}
-                />
+                <input type="radio" name="mode" checked={mode === "plan"} onChange={() => setMode("plan")} />
                 学习计划
               </label>
               <label>
@@ -225,15 +225,19 @@ function FirstCollection({
   );
 }
 
-export function StudyView({
-  active,
-  libraryChangedAt,
-  searchQuery,
-  onRead,
-  onLibrary,
-  clearSearch,
-}: Props) {
+export function StudyView({ active, libraryChangedAt, searchQuery, onRead, onLibrary, clearSearch }: Props) {
   const [tree, setTree] = useState<StudyTree | null>(null);
+  const [overview, setOverview] = useState<StudyOverview>({
+    stages: [],
+    courses: [],
+    roles: [],
+    cards: [],
+    sources: [],
+  });
+  const loadSequence = useRef(0);
+  const [lastOpened, setLastOpened] = useState<string | null>(null);
+  const dragging = useRef<StudyItem | null>(null);
+  const [dropTarget, setDropTarget] = useState("");
   const [subjectId, setSubjectId] = useState(() => localStorage.getItem("wagent.subject") || "");
   const [edit, setEdit] = useState<Edit | null>(null);
   const rail = useRef<HTMLElement>(null);
@@ -244,7 +248,21 @@ export function StudyView({
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [adding, setAdding] = useState(new Set<string>());
   const query = searchQuery.trim().toLocaleLowerCase();
-  const load = useCallback(async () => setTree(await queryTree()), []);
+  const load = useCallback(async () => {
+    const request = ++loadSequence.current;
+    const [current, details] = await Promise.all([queryTree(), loadStudyOverview()]);
+    if (request !== loadSequence.current) return;
+    setTree(current);
+    setOverview(details);
+  }, []);
+  function openItem(item: StudyItem, location?: OpenLocation) {
+    if (!item.entry) return;
+    setLastOpened(item.id);
+    if (item.status === "todo") {
+      void mutate({ action: "opened", id: item.id }).catch((err) => setFailure(errorText(err)));
+    }
+    onRead(item.entryId, { ...location, studyModuleId: item.moduleId });
+  }
   useEffect(() => {
     if (!active) return;
     const timer = setTimeout(() => void load().catch((e) => setFailure(errorText(e))), tree ? 160 : 0);
@@ -295,8 +313,47 @@ export function StudyView({
       void save(() => mutate({ action: "order", moduleId: item.moduleId, orderedItemIds: order }));
     }
     return (
-      <div className="study-item" key={item.id}>
-        <button className="study-open" disabled={!active} onClick={() => onRead(item.entryId)}>
+      <div
+        className="study-item"
+        key={item.id}
+        data-study-id={item.id}
+        onDragOver={(event) => {
+          if (!dragging.current || saving || dragging.current.moduleId !== item.moduleId) return;
+          event.stopPropagation();
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          setDropTarget(item.id);
+        }}
+        data-drop={dropTarget === item.id || undefined}
+        onDrop={(event) => {
+          const source = dragging.current;
+          if (!source || source.moduleId !== item.moduleId || saving) return;
+          event.stopPropagation();
+          event.preventDefault();
+          const origin = items.findIndex((i) => i.id === source.id);
+          setDropTarget("");
+          dragging.current = null;
+          if (origin < 0 || origin === index) return;
+          const order = items.map((i) => i.id);
+          order.splice(index, 0, order.splice(origin, 1)[0]!);
+          void save(() => mutate({ action: "order", moduleId: item.moduleId, orderedItemIds: order }));
+        }}
+      >
+        <button
+          className="study-open"
+          disabled={!active}
+          onClick={() => openItem(item)}
+          draggable={!saving && !!active}
+          onDragStart={(event) => {
+            dragging.current = item;
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("application/x-zhaoxi-study-item", "move");
+          }}
+          onDragEnd={() => {
+            dragging.current = null;
+            setDropTarget("");
+          }}
+        >
           <span className="study-number">{String(index + 1).padStart(2, "0")}</span>
           {active && <DocumentCover entry={active} />}
           <span className="study-details">
@@ -304,6 +361,7 @@ export function StudyView({
             {active && (
               <small>
                 {[
+                  item.addedFrom === "intel" && item.status === "todo" ? "资讯新收录" : "",
                   kinds[active.kind] ?? "文档",
                   active.pageCount > 1
                     ? item.status === "reading" && active.lastReadPage
@@ -337,6 +395,18 @@ export function StudyView({
           >
             <ArrowDown size={14} />
           </button>
+          {(tree?.modules.length ?? 0) > 1 && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="移动到其他模块"
+              title="移动到其他模块"
+              disabled={saving || !active}
+              onClick={() => setEdit({ kind: "move", item })}
+            >
+              <FolderInput size={15} />
+            </button>
+          )}
           <button
             className="icon-btn"
             aria-label="从模块移除"
@@ -348,6 +418,12 @@ export function StudyView({
             <X size={15} />
           </button>
         </div>
+        <MaterialRole
+          item={item}
+          disabled={saving || !active}
+          role={overview.roles.find((r) => r.itemId === item.id)?.role}
+          onChange={(role) => void save(() => mutate({ action: "material-role", id: item.id, role }))}
+        />
         {item.status === "reading" && item.progressPct > 0 && <small>{item.progressPct}%</small>}
         <select
           className={`study-status ${item.status}`}
@@ -361,8 +437,7 @@ export function StudyView({
                 action: "progress",
                 id: item.id,
                 status,
-                progressPct:
-                  status === "done" ? 100 : status === "todo" ? 0 : Math.min(item.progressPct, 99),
+                progressPct: status === "done" ? 100 : status === "todo" ? 0 : Math.min(item.progressPct, 99),
               }),
             );
           }}
@@ -387,34 +462,76 @@ export function StudyView({
         )}
       </div>
     );
-  const matches = (...values: (string | undefined)[]) =>
-    values.some((v) => v?.toLowerCase().includes(query));
+  const matches = (...values: (string | undefined)[]) => values.some((v) => v?.toLowerCase().includes(query));
   const moduleMatches = (m: StudyModule) =>
-    matches(m.name, m.goal, m.notesMd) ||
+    matches(m.name, m.goal, m.notesMd, overview.stages.find((s) => s.moduleId === m.id)?.summary) ||
+    overview.cards.some((card) => card.moduleId === m.id && matches(card.question, card.answer)) ||
     tree.items.some((i) => i.moduleId === m.id && matches(i.entry?.title));
   const planMatches = (p: StudyPlan) =>
-    matches(p.name) || tree.modules.some((m) => m.planId === p.id && moduleMatches(m));
+    matches(p.name) ||
+    overview.courses.some((c) => c.planId === p.id && matches(c.instructor, c.provider)) ||
+    tree.modules.some((m) => m.planId === p.id && moduleMatches(m));
   const subjects = tree.subjects.filter(
     (s) =>
       !query || matches(s.name, s.goal) || tree.plans.some((p) => p.subjectId === s.id && planMatches(p)),
   );
   const subject = subjects.find((s) => s.id === subjectId) ?? subjects[0];
   const plans = tree.plans.filter((p) => p.subjectId === subject?.id);
+  const finished = tree.items.find(
+    (item) => item.id === lastOpened && item.status === "reading" && item.progressPct >= 99,
+  );
   const planItems = (id: string) =>
     tree.items.filter((i) => tree.modules.some((m) => m.planId === id && m.id === i.moduleId));
   const label = edit
     ? edit.kind === "assign"
       ? "从书库添加资料"
-      : edit.kind === "remove"
-        ? "确认移除"
-        : (edit.record ? "编辑" : "新建") + labels[edit.kind]
+      : edit.kind === "move"
+        ? "移动到其他模块"
+        : edit.kind === "remove"
+          ? "确认移除"
+          : (edit.record ? "编辑" : "新建") + labels[edit.kind]
     : "";
   const existing =
     edit?.kind === "assign"
       ? new Set(tree.items.filter((i) => i.moduleId === edit.parent).map((i) => i.entryId))
       : new Set<string>();
+  const destinations =
+    edit?.kind === "move"
+      ? tree.modules
+          .filter((m) => m.id !== edit.item.moduleId)
+          .map((m) => {
+            const plan = tree.plans.find((p) => p.id === m.planId);
+            const subject = tree.subjects.find((s) => s.id === plan?.subjectId);
+            const assigned = tree.items.some((i) => i.entryId === edit.item.entryId && i.moduleId === m.id);
+            return {
+              id: m.id,
+              name: [subject?.name, plan?.name, m.name].join(" › "),
+              assigned,
+              subjectId: subject?.id,
+            };
+          })
+      : [];
   function submit(form: FormData) {
     if (!edit) return;
+    if (edit.kind === "move") {
+      const target = destinations.find((d) => d.id === form.get("moduleId") && !d.assigned);
+      if (!target) return;
+      return void save(async () => {
+        await mutate({
+          action: "move",
+          id: edit.item.id,
+          fromModuleId: edit.item.moduleId,
+          moduleId: target.id,
+        });
+        setCollapsed((old) => {
+          const next = new Set(old);
+          next.delete(target.id);
+          return next;
+        });
+        if (target.subjectId) select(target.subjectId);
+        clearSearch();
+      });
+    }
     if (edit.kind === "remove")
       return void save(() => mutate({ action: "remove", kind: edit.target, id: edit.id }));
     if (edit.kind === "assign")
@@ -549,6 +666,26 @@ export function StudyView({
                 </button>
               </div>
               {subject.goal && <p className="subject-goal">{subject.goal}</p>}
+              {finished?.entry && (
+                <div className="notice study-finished">
+                  <span>已读到《{finished.entry.title}》末尾，标记为已读完吗？</span>
+                  <button type="button" className="btn" onClick={() => setLastOpened(null)}>
+                    暂不
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={saving}
+                    onClick={() =>
+                      void save(() =>
+                        mutate({ action: "progress", id: finished.id, status: "done", progressPct: 100 }),
+                      )
+                    }
+                  >
+                    标记已读完
+                  </button>
+                </div>
+              )}
               {plans.length > 1 && <Progress items={plans.flatMap((p) => planItems(p.id))} />}
               {!plans.length && (
                 <div className="subtle-state">
@@ -567,7 +704,8 @@ export function StudyView({
                     .filter((item) => item.status === "reading")
                     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ??
                   ordered.find((item) => item.status === "todo");
-                const label = p.mode === "plan" ? "学习计划" : "知识库";
+                const course = overview.courses.find((c) => c.planId === p.id);
+                const label = course ? "课程" : p.mode === "plan" ? "学习计划" : "知识库";
                 return (
                   <section className="plan" key={p.id}>
                     <header>
@@ -586,9 +724,7 @@ export function StudyView({
                           className="icon-btn"
                           title="移除计划"
                           aria-label="移除计划"
-                          onClick={() =>
-                            setEdit({ kind: "remove", target: "plan", id: p.id, name: p.name })
-                          }
+                          onClick={() => setEdit({ kind: "remove", target: "plan", id: p.id, name: p.name })}
                         >
                           <Trash2 size={14} />
                         </button>
@@ -599,13 +735,17 @@ export function StudyView({
                       </button>
                     </header>
                     <div className="plan-meta">
+                      {course && (course.provider || course.instructor) && (
+                        <span>{[course.provider, course.instructor].filter(Boolean).join(" · ")}</span>
+                      )}
+                      <CourseEditor plan={p} course={course} refresh={load} />
                       {p.targetDate && <span>目标日期 {p.targetDate}</span>}
                       <Progress items={ordered} />
                       {resume && p.mode === "plan" && (
                         <button
                           className="next-reading"
                           title={resume.entry?.title}
-                          onClick={() => onRead(resume.entryId)}
+                          onClick={() => openItem(resume)}
                         >
                           {resume.status === "reading"
                             ? "继续阅读"
@@ -619,10 +759,34 @@ export function StudyView({
                     {!modules.length && <p className="help-text">先建一个模块，再从书库选择资料。</p>}
                     {modules.map((m) => {
                       const list = tree.items.filter((i) => i.moduleId === m.id);
-                      if (query && !matches(subject.name, subject.goal, p.name) && !moduleMatches(m))
+                      if (
+                        query &&
+                        !matches(subject.name, subject.goal, p.name, course?.instructor, course?.provider) &&
+                        !moduleMatches(m)
+                      )
                         return null;
                       return (
-                        <section className="study-module" key={m.id}>
+                        <section
+                          className="study-module"
+                          key={m.id}
+                          data-drop={dropTarget === m.id || undefined}
+                          onDragOver={(event) => {
+                            if (!dragging.current || saving || dragging.current.moduleId === m.id) return;
+                            event.preventDefault();
+                            event.dataTransfer.dropEffect = "move";
+                            setDropTarget(m.id);
+                          }}
+                          onDrop={(event) => {
+                            const item = dragging.current;
+                            if (!item || saving || item.moduleId === m.id) return;
+                            event.preventDefault();
+                            setDropTarget("");
+                            dragging.current = null;
+                            if (list.some((row) => row.entryId === item.entryId))
+                              setFailure("这个模块已包含该资料。");
+                            else setEdit({ kind: "move", item, target: m.id });
+                          }}
+                        >
                           <header>
                             <div className="row">
                               <button
@@ -635,11 +799,7 @@ export function StudyView({
                                   setCollapsed(next);
                                 }}
                               >
-                                {collapsed.has(m.id) ? (
-                                  <ChevronRight size={16} />
-                                ) : (
-                                  <ChevronDown size={16} />
-                                )}
+                                {collapsed.has(m.id) ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
                                 {m.name}
                                 <small>{list.length}</small>
                               </button>
@@ -679,6 +839,13 @@ export function StudyView({
                                   <p>{m.notesMd}</p>
                                 </details>
                               )}
+                              <StagePanel
+                                module={m}
+                                items={list}
+                                overview={overview}
+                                refresh={load}
+                                onRead={openItem}
+                              />
                               {list.map(renderItem)}
                             </>
                           )}
@@ -707,10 +874,38 @@ export function StudyView({
             }}
           >
             {failure && <Notice text={failure} error />}
-            {edit.kind === "remove" ? (
+            {edit.kind === "move" ? (
+              <>
+                <p>移动《{edit.item.entry?.title}》并保留原文、批注、资料用途和阅读进度。</p>
+                <label className="field">
+                  目标模块
+                  <select
+                    className="select"
+                    required
+                    name="moduleId"
+                    aria-label="目标模块"
+                    defaultValue={edit.target ?? destinations.find((target) => !target.assigned)?.id}
+                  >
+                    {destinations.map((target) => (
+                      <option key={target.id} value={target.id} disabled={target.assigned}>
+                        {target.name}
+                        {target.assigned ? "（已加入）" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {destinations.every((target) => target.assigned) && <p>所有其他模块都已有这份资料。</p>}
+                {overview.cards.some((c) => c.itemId === edit.item.id) && (
+                  <p className="help-text">
+                    已关联的问题和练习记录将保留在原阶段，移动后会解除与这份资料的关联。
+                  </p>
+                )}
+              </>
+            ) : edit.kind === "remove" ? (
               <p>
-                移除{labels[edit.target]}「{edit.name}」{edit.target !== "item" ? "及其下级分组" : ""}
-                ？原始资料和阅读笔记会保留在书库。
+                移除{labels[edit.target]}「{edit.name}」{edit.target !== "item" ? "及其下级分组" : ""}？
+                {edit.target !== "item" && "相关阶段小结、问题和练习记录也会移除。"}
+                原始资料和阅读笔记会保留在书库。
               </p>
             ) : edit.kind === "assign" ? (
               <>
@@ -806,13 +1001,19 @@ export function StudyView({
               </button>
               <button
                 className={edit.kind === "remove" ? "btn danger" : "btn btn-primary"}
-                disabled={saving || (edit.kind === "assign" && !adding.size)}
+                disabled={
+                  saving ||
+                  (edit.kind === "assign" && !adding.size) ||
+                  (edit.kind === "move" && destinations.every((t) => t.assigned))
+                }
               >
                 {edit.kind === "remove"
                   ? "确认移除"
-                  : edit.kind === "assign"
-                    ? `添加 ${adding.size} 份资料`
-                    : "保存"}
+                  : edit.kind === "move"
+                    ? "确认移动"
+                    : edit.kind === "assign"
+                      ? `添加 ${adding.size} 份资料`
+                      : "保存"}
               </button>
             </div>
           </form>

@@ -1,3 +1,4 @@
+import { sourcePosition, recoverSourcePosition } from "./sourcePosition.ts";
 import { useEffect, useRef, useState } from "react";
 
 import { wagentApi, type DocumentParagraph, type DocumentView } from "../../api.ts";
@@ -10,6 +11,8 @@ export type FlowLanguage = "bilingual" | "translation" | "original";
 export interface ReadingPoint {
   readonly page: number;
   readonly anchor: string | null;
+  // One stored PDF paragraph may contain a dozen separate bibliography entries.
+  readonly reference?: number;
 }
 
 export interface ReaderSettings {
@@ -19,6 +22,9 @@ export interface ReaderSettings {
   readonly font: "serif" | "sans";
   readonly lineSpacing: 1.65 | 1.9 | 2.2;
   readonly dim: boolean;
+  readonly bookFlow: "chapter" | "continuous";
+  readonly margin: "narrow" | "regular" | "wide";
+  readonly resumeChapters: boolean;
 }
 
 export function isReadingBody(p: DocumentParagraph) {
@@ -87,14 +93,24 @@ export function headingTranslation(text: string) {
 }
 
 export function firstReadingPoint(
-  doc: Pick<DocumentView, "totalPages" | "physicalPage" | "locationJson" | "paragraphs">,
+  doc: Pick<DocumentView, "totalPages" | "physicalPage" | "locationJson" | "paragraphs"> &
+    Partial<Pick<DocumentView, "entry" | "sections">>,
 ): ReadingPoint {
   const page = Math.max(1, Math.min(doc.totalPages, doc.physicalPage || 1));
   if (doc.locationJson) {
     try {
       const location = JSON.parse(doc.locationJson);
       const saved = doc.paragraphs.find((p) => p.physicalPage === page && p.anchor === location?.anchor);
-      if (saved) return { page, anchor: saved.anchor };
+      if (saved) {
+        const reference = location.reference;
+        return Number.isSafeInteger(reference) && reference > 0 && reference <= 9999
+          ? { page, anchor: saved.anchor, reference }
+          : { page, anchor: saved.anchor };
+      }
+      if (location && typeof location === "object") {
+        const fallback = recoverSourcePosition(doc, location);
+        if (fallback) return fallback;
+      }
     } catch {
       // A position saved by a different reader can still be restored by page number.
     }
@@ -125,6 +141,9 @@ function readSettings(): ReaderSettings {
     font: saved?.font === "sans" ? "sans" : "serif",
     lineSpacing: saved?.lineSpacing === 1.65 || saved?.lineSpacing === 2.2 ? saved.lineSpacing : 1.9,
     dim: saved?.dim !== false,
+    bookFlow: saved?.bookFlow === "continuous" ? "continuous" : "chapter",
+    margin: saved?.margin === "wide" || saved?.margin === "narrow" ? saved.margin : "regular",
+    resumeChapters: saved?.resumeChapters !== false,
   };
 }
 
@@ -168,16 +187,28 @@ export function useRememberPosition(
 
   useEffect(() => {
     const flush = () => {
-      const { page, anchor } = current.current;
-      if (submitted.current.page === page && submitted.current.anchor === anchor) return;
+      const { page, anchor, reference } = current.current;
+      if (
+        submitted.current.page === page &&
+        submitted.current.anchor === anchor &&
+        submitted.current.reference === reference
+      )
+        return;
       const { paragraphs, totalPages } = documentRef.current;
       const index = paragraphs.findIndex((p) => p.anchor === anchor);
       const portion = index >= 0 ? (index + 1) / paragraphs.length : page / Math.max(1, totalPages);
       const progressPct = Math.min(99, Math.max(0, Math.round(portion * 100)));
+      const context = sourcePosition(documentRef.current, page, anchor);
       const previous = submitted.current;
       submitted.current = current.current;
       const write = Promise.resolve(writes.get(id))
-        .then(() => wagentApi.saveReadingPosition(id, page, JSON.stringify({ anchor, progressPct })))
+        .then(() =>
+          wagentApi.saveReadingPosition(
+            id,
+            page,
+            JSON.stringify({ anchor, progressPct, reference, ...context }),
+          ),
+        )
         .catch(() => {
           if (writes.get(id) === write) {
             submitted.current = previous;

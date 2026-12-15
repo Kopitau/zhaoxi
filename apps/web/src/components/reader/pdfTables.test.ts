@@ -62,6 +62,17 @@ describe("PDF table reading", () => {
     }
   });
 
+  it("recognizes a column label extracted as a heading without making it the selected data row", () => {
+    const caption = row(10, "Table 2. Comparisons.");
+    const heading = row(11, "Method", { kind: "heading" });
+    const data = row(12, "Car Bus [6,424] [6,088] Baseline 41.3/57.9 18.2/37.8");
+    const table = pdfTables([caption, heading, data]);
+    expect(table.get(data.anchor)?.original).toBe(heading.original + "\n" + data.original);
+    expect(table.get(heading.anchor)?.primary).toBe(data);
+    expect(pdfTables([caption, { ...heading, note: "Keep my note" }, data]).size).toBe(0);
+    expect(pdfTables([caption, { ...heading, original: "Results" }, data]).size).toBe(0);
+  });
+
   it("does not hide an annotated or edited row inside another paragraph", () => {
     for (const patch of [{ note: "Review" }, { edited: true }, { marked: true }, { highlighted: true }]) {
       expect(pdfTables([header, { ...first, ...patch }, last]).size).toBe(0);

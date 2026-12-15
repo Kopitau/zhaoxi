@@ -7,7 +7,7 @@ import { createWagentMcpServer } from "./createWagentMcpServer.ts";
 async function main() {
   process.umask(0o077);
   const runtime = createWagentRuntime();
-  const server = createWagentMcpServer(runtime);
+  const server = createWagentMcpServer(runtime, "stdio");
   const transport = new StdioServerTransport();
 
   const cleanup = () => {

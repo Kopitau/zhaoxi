@@ -8,6 +8,8 @@ export interface HandoffPayload {
   readonly title: string;
   readonly prompt: string;
   readonly entryId?: string;
+  readonly linkedPdf?: { itemId: string; version: string; title: string };
+  readonly passage?: string;
 }
 
 export function HandoffModal({ payload, onClose }: { payload: HandoffPayload; onClose: () => void }) {
@@ -15,6 +17,9 @@ export function HandoffModal({ payload, onClose }: { payload: HandoffPayload; on
   const [selected, setSelected] = useState<CodingHarnessInfo["id"]>("t3code");
   const [dir, setDir] = useState(() => localStorage.getItem("wagent.lastProject") || "");
   const [prompt, setPrompt] = useState(payload.prompt);
+  const [httpAccess, setAccess] = useState<"off" | "read" | "write">();
+  const [includeEntry, setIncludeEntry] = useState(!!payload.entryId && !payload.linkedPdf);
+  const attach = !!payload.entryId && includeEntry && (httpAccess === "read" || httpAccess === "write");
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -31,6 +36,7 @@ export function HandoffModal({ payload, onClose }: { payload: HandoffPayload; on
       .then((res) => {
         if (!active) return;
         setTargets(res.targets);
+        setAccess(res.httpAccess);
         setSelected(res.targets.find((t) => t.available)?.id ?? "t3code");
       })
       .catch((e) => setMessage({ error: true, text: errorText(e) }));
@@ -45,6 +51,22 @@ export function HandoffModal({ payload, onClose }: { payload: HandoffPayload; on
     setCopied(false);
     setPrepared("");
   }
+  async function openProject() {
+    if (!copied || selected !== "t3code" || !dir.trim() || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    try {
+      await wagentApi.openDraftProject(dir.trim(), controller.signal);
+      localStorage.setItem("wagent.lastProject", dir.trim());
+      setMessage({ text: "已请求打开项目。请在新会话或当前会话中粘贴草稿，核对后发送。" });
+    } catch (e) {
+      if (!controller.signal.aborted) setMessage({ text: errorText(e), error: true });
+    } finally {
+      pending.current = null;
+      setBusy(false);
+    }
+  }
   async function send(dryRun: boolean) {
     if (pending.current) return;
     setBusy(true);
@@ -57,7 +79,11 @@ export function HandoffModal({ payload, onClose }: { payload: HandoffPayload; on
           target: selected,
           title: payload.title,
           prompt,
-          entryId: payload.entryId,
+          entryId: attach ? payload.entryId : undefined,
+          localPdf:
+            attach && payload.linkedPdf
+              ? { itemId: payload.linkedPdf.itemId, version: payload.linkedPdf.version }
+              : undefined,
           workdir: dir.trim() || undefined,
           dryRun,
         },
@@ -133,7 +159,7 @@ export function HandoffModal({ payload, onClose }: { payload: HandoffPayload; on
         </div>
         <p className="help-text">
           {selected === "t3code"
-            ? "填写已在 T3 Code 中打开的项目目录。派发时会创建新会话。"
+            ? "复制任务可在 T3 Code 的当前会话或新会话中粘贴草稿。填写项目目录并点击发送任务，会直接新建会话执行。"
             : selected === "orca"
               ? "在 Orca 的仓库目录中新建工作树并启动任务。"
               : "在指定目录运行所选助手，等待它的回复。"}
@@ -151,8 +177,63 @@ export function HandoffModal({ payload, onClose }: { payload: HandoffPayload; on
             }}
           />
         </label>
+        {payload.passage && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy || prompt.includes(payload.passage)}
+            onClick={() => {
+              reset();
+              setPrompt((text) => text + "\n\n" + payload.passage);
+            }}
+          >
+            插入当前原文片段
+          </button>
+        )}
         {payload.entryId && (
-          <p className="help-text">将附带书库条目 ID。助手可以通过 zhaoxi MCP 读取原文、译文和笔记。</p>
+          <div>
+            {httpAccess === "off" ? (
+              <p className="help-text">HTTP 助手接口已关闭。仅使用上方任务说明，不附带书库条目。</p>
+            ) : (
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={attach}
+                  disabled={busy || !httpAccess}
+                  onChange={(e) => {
+                    reset();
+                    setIncludeEntry(e.target.checked);
+                  }}
+                />
+                {payload.linkedPdf
+                  ? "附带本机关联 PDF《" + payload.linkedPdf.title + "》的条目 ID"
+                  : "附带当前资料的书库条目 ID"}
+              </label>
+            )}
+            {attach ? (
+              <p className="help-text">
+                助手可通过本机 MCP 读取原文、译文和笔记。
+                {httpAccess === "read" ? "当前为只读。" : "允许写入笔记。"}不会直接附上文件。
+              </p>
+            ) : (
+              httpAccess !== "off" && (
+                <p className="help-text">未附带书库条目。复制或发送时仅使用标题和上方任务说明。</p>
+              )
+            )}
+          </div>
+        )}
+        {copied && selected === "t3code" && target?.available && (
+          <div className="row wrap">
+            <button
+              className="btn"
+              type="button"
+              disabled={busy || !dir.trim()}
+              onClick={() => void openProject()}
+            >
+              打开 T3 Code 项目
+            </button>
+            <span className="help-text">仅打开项目，草稿留在剪贴板。</span>
+          </div>
         )}
         {message && (
           <div ref={feedbackRef}>
@@ -166,6 +247,10 @@ export function HandoffModal({ payload, onClose }: { payload: HandoffPayload; on
             rows={5}
             className="textarea"
             value={prepared}
+            onCopy={(e) => {
+              if (e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === prepared.length)
+                setCopied(true);
+            }}
             onFocus={(e) => e.target.select()}
           />
         )}

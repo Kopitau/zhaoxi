@@ -20,6 +20,8 @@ export interface ChatMessage {
 }
 
 export interface GenerateTextRequest {
+  /** Runs immediately before each provider attempt. Throw to stop the chain. */
+  readonly beforeAttempt?: () => void;
   readonly prompt: string;
   readonly system?: string;
   readonly provider?: ProviderId;
@@ -35,6 +37,8 @@ export interface GenerateJsonRequest<T = unknown> extends GenerateTextRequest {
 }
 
 export interface StreamChatRequest {
+  /** Re-check live permissions before sending content, including on failover. */
+  readonly beforeAttempt?: (provider: ProviderId, model: string) => void;
   readonly messages: readonly ChatMessage[];
   readonly provider?: ProviderId;
   readonly model?: string;

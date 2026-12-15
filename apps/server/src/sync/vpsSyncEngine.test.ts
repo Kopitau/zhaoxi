@@ -58,6 +58,8 @@ function fixture(
     if (endpoint === "devices/me") return Response.json({ role: "desktop", status: "active" });
     if (endpoint === "hub/intel") return Response.json({ items: [], profile_revision: 1 });
     if (endpoint === "hub/bilingual/index?limit=400") return Response.json({ items: [] });
+    if (endpoint.startsWith("hub/bilingual?key="))
+      return Response.json({ status: 404, code: "not_found" }, { status: 404 });
     if (endpoint === "sources" || endpoint.endsWith("/annotations")) return Response.json([]);
     if (endpoint === "hub/mac/sync-bilingual") {
       const payload = JSON.parse(String(init.body)) as { bundles: unknown[] };
@@ -144,6 +146,112 @@ describe("zhaoxi relay contract", () => {
     expect(writes).toEqual([]);
   });
 
+  it.each(["host", "path", "token", "clear"])(
+    "saves a replaced connection without carrying over any grants (%s)",
+    async (change) => {
+      const { db, engine, writes, calls, fetchFn, configPath } = fixture(undefined, {
+        syncMode: "push_and_pull",
+        syncLibrary: true,
+        syncNotes: true,
+        syncOriginals: true,
+        syncProgress: true,
+      });
+      db.saveEntry({ kind: "note", title: "Private", body: "This belongs only to the old destination." });
+      engine.updateConfig({ coordinateIntel: true });
+      const old = engine.getStatus().config;
+      expect(old).toMatchObject({
+        enabled: true,
+        syncLibrary: true,
+        syncNotes: true,
+        syncOriginals: true,
+        syncProgress: true,
+        coordinateIntel: true,
+      });
+      const saved = engine.updateConfig({
+        ...old,
+        vpsUrl:
+          change === "host"
+            ? "https://second.example.test/reading"
+            : change === "path"
+              ? destination + "/other"
+              : destination,
+        deviceToken: change === "token" ? "replacement" : token,
+        clearDeviceToken: change === "clear",
+      });
+      const empty = {
+        enabled: false,
+        syncLibrary: false,
+        syncIntel: false,
+        syncNotes: false,
+        syncOriginals: false,
+        syncProgress: false,
+        coordinateIntel: false,
+        syncMode: "pull_only",
+      };
+      expect(saved.config).toMatchObject(empty);
+      expect(saved.config.connectionId).not.toEqual(old.connectionId);
+      expect(() => engine.updateConfig({ ...old, enabled: true })).toThrow("连接已更换");
+      expect((await engine.syncNow(true)).ok).toBe(false);
+      expect((await engine.pushBilingualBundles()).pushedCount).toBe(0);
+      const reopened = new VpsSyncEngine({ db, fetchFn, configPath });
+      try {
+        expect(reopened.getStatus().config).toMatchObject(empty);
+        expect(() => reopened.updateConfig({ ...old })).toThrow("连接已更换");
+        if (change === "clear")
+          expect(
+            reopened.updateConfig({ enabled: true, deviceToken: "new-after-clear", syncNotes: true }).config,
+          ).toMatchObject(empty);
+        expect(calls).toEqual([]);
+        reopened.updateConfig({ enabled: true, syncLibrary: true });
+        expect((await reopened.syncNow()).ok).toBe(true);
+        expect(writes).toEqual([]);
+      } finally {
+        reopened.stopBackgroundPolling();
+      }
+    },
+  );
+
+  it("preserves legacy checkpoints until the first token change and isolates them after explicit reauthorization", async () => {
+    const { db, engine, writes, fetchFn, configPath } = fixture(
+      (ep) =>
+        ep === "actions/library.add_text"
+          ? Response.json({ status: "done", result: { source_id: "fixture", version_id: "v1" } })
+          : undefined,
+      { syncIntel: false, syncLibrary: true, syncNotes: true, syncOriginals: true, syncMode: "push_only" },
+    );
+    db.saveEntry({ kind: "note", title: "Test", body: "A user-authorized note." });
+    expect((await engine.syncNow()).originalsPushed).toBe(1);
+    const old = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    delete old.connectionId;
+    fs.writeFileSync(configPath, JSON.stringify(old));
+    const reopened = new VpsSyncEngine({ db, fetchFn, configPath });
+    try {
+      const original = reopened.getStatus().config;
+      const same = reopened.updateConfig({ ...original, vpsUrl: destination + "/", deviceToken: token });
+      expect(same.config).toMatchObject({
+        enabled: true,
+        syncOriginals: true,
+        syncNotes: true,
+        syncMode: "push_only",
+      });
+      expect((await reopened.syncNow()).originalsPushed).toBe(0);
+      reopened.updateConfig({ ...original, deviceToken: "new-user" });
+      expect((await reopened.syncNow()).ok).toBe(false);
+      expect(writes.filter((w) => w.endpoint === "actions/library.add_text")).toHaveLength(1);
+      reopened.updateConfig({
+        enabled: true,
+        syncMode: "push_only",
+        syncLibrary: true,
+        syncNotes: true,
+        syncOriginals: true,
+      });
+      expect((await reopened.syncNow()).originalsPushed).toBe(1);
+      expect(writes.filter((w) => w.endpoint === "actions/library.add_text")).toHaveLength(2);
+    } finally {
+      reopened.stopBackgroundPolling();
+    }
+  });
+
   it("stops an in-flight run when switching accounts and coalesces simultaneous manual requests", async () => {
     let resume!: (response: Response) => void;
     const waiting = new Promise<Response>((resolve) => {
@@ -199,7 +307,7 @@ describe("zhaoxi relay contract", () => {
         category: "blog",
         title: "本机博客",
         url: "https://example.test/post",
-        rawExcerpt: "",
+        rawExcerpt: "强化学习与后训练",
         author: null,
         publishedAt: null,
         fetchedAt: "2026-12-08",
@@ -490,6 +598,80 @@ describe("zhaoxi relay contract", () => {
     expect(JSON.stringify(writes)).not.toContain("私密采编聊天");
   });
 
+  it.each(["blocked", "dismissed", "changed-during-read"])(
+    "does not export a rejected article through its previous briefing, attached original, or bilingual push (%s)",
+    async (reason) => {
+      let reads = 0;
+      const { db, engine, writes, calls } = fixture(
+        (ep) => {
+          if (ep === "hub/intel" && ++reads === 2 && reason === "changed-during-read") block();
+          return undefined;
+        },
+        { syncIntel: true, syncLibrary: true, syncOriginals: true, syncNotes: true },
+      );
+      db.ensureIntelSeeded();
+      db.applyIntelProfilePatch({
+        baseRevision: db.getIntelProfile().revision,
+        patch: {
+          summary: "测试",
+          replaceFocus: [{ id: "rl", label: "强化学习", weight: 2, expiresAt: null }],
+          digestFormatPatch: { strictFocus: true, blockedSubjects: [] },
+        },
+      });
+      const block = () =>
+        db.applyIntelProfilePatch({
+          baseRevision: db.getIntelProfile().revision,
+          patch: { summary: "排除推荐", digestFormatPatch: { blockedSubjects: ["recommendations"] } },
+        });
+      const { entry } = translated(db, "隐藏的正文译文");
+      const [hidden, allowed] = db.upsertIntelItems(
+        [true, false].map((privateArticle) => ({
+          dedupeKey: privateArticle ? "hidden" : "allowed",
+          portalId: db.listIntelPortals()[0]!.id,
+          portalName: "学术文章",
+          category: "paper" as const,
+          title: privateArticle ? "强化学习推荐系统" : "机器人与强化学习",
+          rawExcerpt: privateArticle ? "A hidden recommender." : "Robotics",
+          url: privateArticle ? url : "https://allowed.example.test/rl",
+          author: null,
+          publishedAt: null,
+          fetchedAt: "2026-12-08",
+          digestBullets: ["摘要"],
+          matchedFocus: ["强化学习"],
+          whyItMatters: "",
+          relevanceScore: 90,
+          filteredOut: false,
+          filterReason: null,
+        })),
+      );
+      db.updateIntelItemState({ id: hidden!.id, savedEntryId: entry.id });
+      const original = publishIssue(db, "强化学习推荐系统", undefined, "隐藏的前言");
+      if (reason === "blocked") block();
+      if (reason === "dismissed") db.updateIntelItemState({ id: hidden!.id, dismissed: true });
+      const result = await engine.syncNow();
+      if (reason === "changed-during-read") {
+        expect(result.warnings.join("")).toContain("关注规则");
+        expect(writes).toEqual([]);
+        expect((await engine.syncNow()).ok).toBe(true);
+      } else expect(result.ok).toBe(true);
+      expect((await engine.pushBilingualBundles()).pushedCount).toBe(0);
+      expect(writes.map((row) => row.endpoint)).toEqual(["hub/mac/sync-intel"]);
+      const payload = writes[0]!.body;
+      expect(payload.items).toMatchObject([{ id: allowed!.id }]);
+      expect(payload.brief).toMatchObject({
+        headline: allowed!.title,
+        overviewBullets: [allowed!.title],
+        itemIds: [allowed!.id],
+      });
+      const sent = JSON.stringify(writes);
+      expect(sent).not.toMatch(/强化学习推荐系统|隐藏的前言|隐藏的正文译文|hidden recommender/u);
+      expect(sent).not.toContain(hidden!.id);
+      expect(sent).not.toContain(entry.id);
+      expect(calls.some((path) => path.includes("paper.example.test"))).toBe(false);
+      expect(db.getLatestIntelBrief()).toEqual(original);
+    },
+  );
+
   it("excludes signed and credentialed URLs from local sources, briefs, catalogs and bilingual exports", async () => {
     const { db, engine, writes } = fixture(undefined, { syncMode: "push_only", syncOriginals: true });
     db.ensureIntelSeeded();
@@ -524,7 +706,7 @@ describe("zhaoxi relay contract", () => {
         publishedAt: null,
         fetchedAt: "2026-12-08",
         digestBullets: ["提要"],
-        matchedFocus: [],
+        matchedFocus: [db.getIntelProfile().currentFocus[0]!.label],
         whyItMatters: "",
         relevanceScore: 92,
         filteredOut: false,
@@ -566,12 +748,12 @@ describe("zhaoxi relay contract", () => {
         category: "paper",
         title: "公开文章",
         url,
-        rawExcerpt: "公开摘录",
+        rawExcerpt: "强化学习与后训练的公开摘录",
         author: null,
         publishedAt: null,
         fetchedAt: "2026-12-08",
         digestBullets: [],
-        matchedFocus: [],
+        matchedFocus: [db.getIntelProfile().currentFocus[0]!.label],
         whyItMatters: "",
         relevanceScore: 92,
         filteredOut: false,
@@ -588,6 +770,297 @@ describe("zhaoxi relay contract", () => {
     expect(JSON.stringify(writes)).not.toContain(note.id);
     expect(JSON.stringify(writes)).not.toMatch(/个人研究记录|Private linked Markdown/u);
   });
+
+  it.each([false, true])(
+    "keeps paginated Markdown behind note consent and never registers resource previews as originals (%s)",
+    async (versioned) => {
+      const { db, engine, writes } = fixture(
+        (ep) => {
+          if (ep === "devices/me" && versioned)
+            return Response.json(
+              { role: "desktop", status: "active" },
+              { headers: { "x-wagent-sync": "1" } },
+            );
+          if (ep === "hub/mac/sync-index") return Response.json([]);
+        },
+        { syncMode: "push_only", syncIntel: false, syncOriginals: true },
+      );
+      const pages = [quote, "A very long Markdown appendix."].map((text, i) => ({
+        physicalPage: i + 1,
+        text,
+        extractionStatus: "ok" as const,
+      }));
+      const note = db.saveEntry({
+        title: "Private Markdown",
+        kind: "file",
+        body: quote,
+        tags: ["markdown"],
+        pages,
+      });
+      const block = splitEntryIntoParagraphBlocks(note, pages)[0]!;
+      db.upsertReadingParagraph({
+        entryId: note.id,
+        physicalPage: 1,
+        quote: block.text,
+        anchor: block.anchor,
+        analysisPatch: { translation: "文稿手改", edited: true },
+      });
+      const resource = { digest: "a".repeat(64), size: 8, mime: "application/octet-stream" };
+      db.saveWithResources(
+        { title: "Private unlabelled note", kind: "file", body: quote, pages },
+        { assets: [{ ...resource, role: "source", name: "private.MD" }] },
+      );
+      expect((await engine.syncNow()).ok).toBe(true);
+      expect((await engine.pushBilingualBundles()).pushedCount).toBe(0);
+      expect(writes).toEqual([]);
+      db.saveWithResources(
+        { title: "Office", kind: "note", body: "Office text" },
+        { assets: [{ ...resource, role: "source", name: "slides.pptx" }] },
+      );
+      db.saveEntry({ title: "Video", kind: "video", body: "Transcript only" });
+      db.saveWithResources(
+        { title: "With image", kind: "note", body: "See the image" },
+        { assets: [{ ...resource, role: "image", name: "figure.png" }] },
+      );
+      engine.updateConfig({ syncNotes: true });
+      const result = await engine.syncNow();
+      expect(result).toMatchObject({ ok: true, originalsPushed: 0, bilingualPushed: 1 });
+      expect(writes.map((w) => w.endpoint)).toEqual(["hub/mac/sync-library", "hub/mac/sync-bilingual"]);
+      expect(writes.at(-1)?.body.bundles).toMatchObject([{ kind: "note" }]);
+      expect(JSON.stringify(writes)).not.toMatch(/Office text|Transcript only|figure.png|private.MD/u);
+    },
+  );
+
+  it.each(["txt", "md", "markdown", "html", "htm", "doc", "docx", "ppt", "pptx", "srt", "vtt"])(
+    "keeps local documents private at any length, even after relabelling (%s)",
+    async (suffix) => {
+      const { db, engine, writes, calls } = fixture(undefined, {
+        syncIntel: false,
+        syncMode: "push_only",
+        syncOriginals: true,
+        syncNotes: false,
+      });
+      const pages = [quote, "A document tail."].map((text, i) => ({
+        physicalPage: i + 1,
+        text,
+        extractionStatus: "ok" as const,
+      }));
+      db.saveEntry({ kind: "note", title: "Short", body: "Secret", tags: [suffix] });
+      db.saveEntry({ kind: "file", title: "Labelled", body: quote, pages, tags: [suffix] });
+      const unlabelled = db.saveWithResources(
+        { kind: "file", title: "File", body: quote, pages },
+        {
+          assets: [
+            {
+              role: "source",
+              name: "Private." + suffix.toUpperCase(),
+              mime: "application/octet-stream",
+              size: 20,
+              digest: "a".repeat(64),
+            },
+          ],
+        },
+      );
+      const block = splitEntryIntoParagraphBlocks(unlabelled, pages)[0]!;
+      db.upsertReadingParagraph({
+        entryId: unlabelled.id,
+        physicalPage: 1,
+        anchor: block.anchor,
+        quote: block.text,
+        analysisPatch: { translation: "尚未授权", edited: true },
+      });
+      expect((await engine.syncNow()).ok).toBe(true);
+      await engine.pushBilingualBundles();
+      expect(writes).toEqual([]);
+      expect(calls.some((e) => e.startsWith("hub/bilingual?key="))).toBe(false);
+    },
+  );
+
+  it.each(["mobile", "pull_only"])(
+    "never probes an unshared private URL or ID when the Hub index is capped (%s)",
+    async (mode) => {
+      const items = Array.from({ length: 400 }, (_, i) => ({ bundle_key: "opaque:" + i, kind: "paper" }));
+      const { db, engine, writes, calls } = fixture(
+        (ep) => {
+          if (mode === "mobile" && ep === "devices/me")
+            return Response.json({ role: "mobile", status: "active" });
+          if (ep.startsWith("hub/bilingual/index")) return Response.json({ items });
+        },
+        { syncMode: mode === "mobile" ? "push_and_pull" : "pull_only", syncIntel: false },
+      );
+      translated(db);
+      db.saveEntry({ kind: "file", title: "Private local ID", body: quote });
+      await engine.syncNow();
+      expect(writes).toEqual([]);
+      expect(calls).toEqual(["devices/me", "sources", "hub/bilingual/index?limit=400"]);
+    },
+  );
+
+  it.each(["short", "reordered"])(
+    "checks a new legacy key just before publishing when an index missed an edit (%s)",
+    async (mode) => {
+      const key = "url:" + url;
+      const items = Array.from({ length: mode === "short" ? 399 : 400 }, (_, i) => ({
+        bundle_key: "opaque:" + i,
+        kind: "paper",
+      }));
+      const { db, engine, writes, calls } = fixture(
+        (ep) => {
+          if (ep === "hub/bilingual/index?limit=400")
+            return Response.json(mode === "short" ? { items } : { items, total: 401, has_more: true });
+          if (ep === "hub/bilingual/index?limit=400&offset=400")
+            return Response.json({
+              items: [{ bundle_key: "last", kind: "paper" }],
+              total: 401,
+              has_more: false,
+            });
+          if (ep.startsWith("hub/bilingual?key="))
+            return Response.json({
+              bundle_key: key,
+              url,
+              kind: "web",
+              updated_at: "after-list",
+              paragraphs: [{ original: quote, translation: "刚刚保存的手改", edited: true }],
+            });
+        },
+        { syncIntel: false },
+      );
+      const { entry } = translated(db, "本机版本");
+      expect((await engine.syncNow()).warnings.join("")).toContain("冲突");
+      expect(db.getEntry(entry.id)?.note).toContain("刚刚保存的手改");
+      expect(calls).toContain("hub/bilingual?key=" + encodeURIComponent(key));
+      expect((await engine.pushBilingualBundles()).pushedCount).toBe(0);
+      expect(writes.some((w) => w.endpoint.endsWith("sync-bilingual"))).toBe(false);
+    },
+  );
+
+  it.each(["proxy", "route", "null", "wrong-key"])(
+    "requires authoritative absence before creating a legacy bundle (%s)",
+    async (mode) => {
+      const { db, engine, writes } = fixture(
+        (ep) => {
+          if (!ep.startsWith("hub/bilingual?key=")) return;
+          if (mode === "proxy") return new Response("<h1>no route</h1>", { status: 404 });
+          if (mode === "route") return Response.json({ detail: "Not Found" }, { status: 404 });
+          if (mode === "null") return Response.json(null);
+          return Response.json({ bundle_key: "incorrect", paragraphs: [] });
+        },
+        { syncIntel: false },
+      );
+      translated(db);
+      expect((await engine.syncNow()).ok).toBe(false);
+      expect(writes.some((w) => w.endpoint.endsWith("sync-bilingual"))).toBe(false);
+    },
+  );
+
+  it.each(["paged", "capped", "push"])(
+    "preserves another device's edit beyond entry 400 (%s)",
+    async (mode) => {
+      const key = "url:" + url;
+      const hidden = {
+        bundle_key: key,
+        kind: "web",
+        title: "Article",
+        url,
+        updated_at: "new",
+        paragraphs: [{ original: quote, translation: "另一端的手改", edited: true }],
+      };
+      const first = Array.from({ length: 400 }, (_, i) => ({ bundle_key: "opaque:" + i, kind: "paper" }));
+      const { db, engine, calls, writes } = fixture(
+        (ep) => {
+          if (ep === "hub/bilingual/index?limit=400")
+            return Response.json(
+              mode === "paged" ? { items: first, has_more: true, total: 401 } : { items: first },
+            );
+          if (ep === "hub/bilingual/index?limit=400&offset=400")
+            return Response.json({ items: [hidden], has_more: false, total: 401 });
+          if (ep === "hub/bilingual?key=" + encodeURIComponent(key)) return Response.json(hidden);
+        },
+        { syncIntel: false, syncMode: mode === "push" ? "push_only" : "push_and_pull" },
+      );
+      const saved = translated(db, "本机手改");
+      const result = await engine.syncNow();
+      expect(result.warnings.join("")).toContain("冲突");
+      if (mode !== "push") expect(db.getEntry(saved.entry.id)?.note).toContain("另一端的手改");
+      expect(calls.includes("hub/bilingual/index?limit=400&offset=400")).toBe(mode === "paged");
+      expect(calls).toContain("hub/bilingual?key=" + encodeURIComponent(key));
+      expect((await engine.pushBilingualBundles()).pushedCount).toBe(0);
+      expect(writes.some((w) => w.endpoint.endsWith("/sync-bilingual"))).toBe(false);
+    },
+  );
+
+  it("checks the actual legacy paragraph edits before posting even when the timestamp is reused", async () => {
+    let reads = 0;
+    const key = "url:" + url;
+    const head = { bundle_key: key, kind: "web", url, updated_at: "same" };
+    const { db, engine, writes } = fixture(
+      (ep) => {
+        if (ep.startsWith("hub/bilingual/index")) return Response.json({ items: [head] });
+        if (ep.startsWith("hub/bilingual?key=")) {
+          const edited = ++reads > 1;
+          return Response.json({
+            ...head,
+            paragraphs: [{ original: quote, translation: edited ? "云端手改" : "旧机翻", edited }],
+          });
+        }
+      },
+      { syncIntel: false },
+    );
+    translated(db, "本机手改");
+    const result = await engine.syncNow();
+    expect(result.warnings.join("")).toContain("更新了译文");
+    expect(reads).toBe(2);
+    expect(writes.some((w) => w.endpoint.endsWith("/sync-bilingual"))).toBe(false);
+  });
+
+  it("uses a conditional create on a versioned Hub after a capped index and an exact 404", async () => {
+    const items = Array.from({ length: 400 }, (_, i) => ({ bundle_key: "opaque:" + i, kind: "paper" }));
+    const { db, engine, writes, calls } = fixture(
+      (ep) => {
+        if (ep === "devices/me")
+          return Response.json({ role: "desktop", status: "active" }, { headers: { "x-wagent-sync": "1" } });
+        if (ep === "hub/mac/sync-index") return Response.json([]);
+        if (ep.startsWith("hub/bilingual/index")) return Response.json({ items });
+        if (ep === "hub/mac/sync-bilingual") return Response.json({}, { status: 409 });
+      },
+      { syncIntel: false },
+    );
+    translated(db);
+    expect((await engine.syncNow()).ok).toBe(false);
+    expect(calls).toContain("hub/bilingual?key=" + encodeURIComponent("url:" + url));
+    const requests = writes.filter((w) => w.endpoint.endsWith("/sync-bilingual"));
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.body.bundles).toMatchObject([{ expected_updated_at: "" }]);
+  });
+
+  it.each(["repeat", "incomplete", "wrong-key", "not-found"])(
+    "does not treat an uncertain bilingual index as permission to replace a bundle (%s)",
+    async (mode) => {
+      const items = Array.from({ length: 400 }, (_, i) => ({ bundle_key: "opaque:" + i, kind: "paper" }));
+      const { db, engine, writes } = fixture(
+        (ep) => {
+          if (ep.startsWith("hub/bilingual/index")) {
+            if (mode === "repeat") return Response.json({ items, total: 401, has_more: true });
+            if (mode === "incomplete") return Response.json({ items, total: 401, has_more: false });
+            return Response.json({ items });
+          }
+          if (ep.startsWith("hub/bilingual?key=") && mode === "not-found")
+            return Response.json({}, { status: 404 });
+          if (ep.startsWith("hub/bilingual?key=") && mode === "wrong-key")
+            return Response.json({
+              bundle_key: "another",
+              paragraphs: [{ original: quote, translation: "other" }],
+            });
+        },
+        { syncIntel: false },
+      );
+      translated(db);
+      const result = await engine.syncNow();
+      expect(result.ok).toBe(false);
+      expect(result.warnings.join("")).toMatch(/双语|目录/u);
+      expect(writes.some((w) => w.endpoint.endsWith("/sync-bilingual"))).toBe(false);
+    },
+  );
 
   it("rejects a signed link embedded inside otherwise public text before posting an original", async () => {
     const { db, engine, writes } = fixture(undefined, { syncOriginals: true, syncMode: "push_only" });
@@ -1666,7 +2139,7 @@ describe("zhaoxi relay contract", () => {
       }
       if (endpoint.startsWith("hub/bilingual/index"))
         return Response.json({ items: bundle ? [bundle] : [] });
-      if (endpoint.startsWith("hub/bilingual?")) return Response.json(bundle);
+      if (endpoint.startsWith("hub/bilingual?") && bundle) return Response.json(bundle);
       return undefined;
     };
     const primary = fixture(relay, { workerId: "primary", syncOriginals: true, syncNotes: true });
@@ -2364,7 +2837,7 @@ describe("Recovering earlier zhaoxi editions", () => {
 });
 
 it("imports only a preview of the remote interests without overwriting local choices", async () => {
-  const topic = { id: "cloud", label: "论文", weight: 1, expiresAt: null };
+  const topic = { id: "cloud", label: "论文", weight: 1, quota: 3, expiresAt: null };
   const { db, engine } = fixture(
     (endpoint) =>
       endpoint === "hub/intel"
@@ -2392,4 +2865,144 @@ it("imports only a preview of the remote interests without overwriting local cho
   expect(engine.getSharedFocus()).toBeNull();
   engine.updateConfig({ syncIntel: false });
   expect(engine.getSharedFocus()).toBeNull();
+});
+
+describe("cross-device editorial conflicts", () => {
+  const localTopic = { id: "a", label: "后训练", weight: 10, expiresAt: null };
+  const cloudTopic = { id: "b", label: "强化学习", weight: 8, expiresAt: null };
+  const edit = (db: LibraryDatabase, label: string) => {
+    db.applyIntelProfilePatch({
+      baseRevision: db.getIntelProfile().revision,
+      patch: { replaceFocus: [{ ...localTopic, label }], summary: "本机编辑" },
+    });
+  };
+  function pair() {
+    let remote: Json = {
+      profile_revision: 2,
+      profile: {
+        focusTopics: [cloudTopic],
+        digestFormat: { strictFocus: true, excludedTopics: ["广告"] },
+        customFlag: "preserve",
+      },
+      items: [],
+    };
+    const local = fixture(
+      (endpoint, init) => {
+        if (endpoint === "hub/intel") return Response.json(remote);
+        if (endpoint === "hub/mac/sync-intel") {
+          remote = JSON.parse(String(init.body));
+          return Response.json(remote);
+        }
+      },
+      { syncLibrary: false },
+    );
+    local.db.ensureIntelSeeded();
+    return { ...local, remote: () => remote };
+  }
+  it("does not overwrite unrelated cloud choices solely because the local revision is higher", async () => {
+    const { engine, db, remote } = pair();
+    edit(db, "分析");
+    edit(db, localTopic.label);
+    publishIssue(db, "本机改了简报");
+    expect((await engine.syncNow()).ok).toBe(true);
+    expect(remote().profile).toMatchObject({ focusTopics: [cloudTopic] });
+    expect(db.getIntelProfile().currentFocus).toEqual([localTopic]);
+  });
+
+  it("publishes only the confirmed focus fields then propagates subsequent edits from the common base", async () => {
+    const { engine, db, remote } = pair();
+    edit(db, localTopic.label);
+    expect((await engine.syncNow()).ok).toBe(true);
+    const conflict = engine.getStatus().focusConflict!;
+    expect(conflict.current.focusTopics).toEqual([localTopic]);
+    expect(conflict.incoming.focusTopics).toEqual([cloudTopic]);
+    expect((await engine.publishSharedFocus(conflict.confirmation)).focusConflict).toBeUndefined();
+    expect(remote().profile).toMatchObject({ customFlag: "preserve", focusTopics: [localTopic] });
+    expect(remote().profile).not.toHaveProperty("preferredModel");
+    expect(remote().profile_revision).toBe(3);
+    edit(db, "新方向");
+    expect((await engine.syncNow()).ok).toBe(true);
+    expect(remote().profile).toMatchObject({ focusTopics: [{ label: "新方向" }] });
+    expect(remote().profile_revision).toBe(4);
+  });
+
+  it("a focus-only confirmation leaves a new unsynced issue and unrelated remote metadata alone", async () => {
+    const { engine, db, remote } = pair();
+    edit(db, localTopic.label);
+    await engine.syncNow();
+    const approval = engine.getStatus().focusConflict!.confirmation;
+    publishIssue(db, "稍后同步的本机简报");
+    const portals = [{ id: "cloud", name: "远端来源" }];
+    const messages = [{ role: "user", text: "远端记录" }];
+    remote().portals = portals;
+    remote().director_messages = messages;
+    await engine.publishSharedFocus(approval);
+    expect(remote()).toMatchObject({
+      profile: { focusTopics: [localTopic] },
+      items: [],
+      brief: null,
+      portals,
+      director_messages: messages,
+    });
+    expect(db.getLatestIntelBrief()?.headline).toBe("稍后同步的本机简报");
+  });
+
+  it("does not publish a signed link embedded in an editorial rule", async () => {
+    const { engine, db, remote } = pair();
+    edit(db, "https://example.test/feed?token=LOCAL_SECRET");
+    publishIssue(db, "普通简报");
+    await engine.syncNow();
+    expect(JSON.stringify(remote())).not.toContain("LOCAL_SECRET");
+    expect(engine.getStatus().focusConflict).toBeUndefined();
+  });
+
+  it("keeps a legacy omission distinct from explicitly clearing blocked subjects", async () => {
+    const { engine, db, remote } = pair();
+    const set = (blockedSubjects: ("recommendations" | "databases")[]) =>
+      db.applyIntelProfilePatch({
+        baseRevision: db.getIntelProfile().revision,
+        patch: {
+          summary: "主题排除",
+          digestFormatPatch: { blockedSubjects, blockedSubjectsInExcerpt: false },
+        },
+      });
+    edit(db, localTopic.label);
+    set(["databases"]);
+    await engine.syncNow();
+    expect(engine.getSharedFocus()).not.toHaveProperty("blockedSubjects");
+    expect(engine.getSharedFocus()).not.toHaveProperty("blockedSubjectsInExcerpt");
+    expect(db.getIntelProfile().digestFormat.blockedSubjects).toEqual(["databases"]);
+    await engine.publishSharedFocus(engine.getStatus().focusConflict!.confirmation);
+    expect(remote().profile).toMatchObject({
+      digestFormat: { blockedSubjects: ["databases"], blockedSubjectsInExcerpt: false },
+    });
+    set([]);
+    expect((await engine.syncNow()).ok).toBe(true);
+    expect(remote().profile).toMatchObject({ digestFormat: { blockedSubjects: [] } });
+    const settings = (remote().profile as Json).digestFormat as Json;
+    settings.blockedSubjects = ["recommendations"];
+    settings.blockedSubjectsInExcerpt = true;
+    await engine.syncNow();
+    expect(engine.getStatus().focusConflict?.incoming.blockedSubjects).toEqual(["recommendations"]);
+    expect(engine.getStatus().focusConflict?.incoming.blockedSubjectsInExcerpt).toBe(true);
+    expect(db.getIntelProfile().digestFormat.blockedSubjectsInExcerpt).toBe(false);
+    expect(db.getIntelProfile().digestFormat.blockedSubjects).toEqual([]);
+  });
+
+  it("rejects outdated approvals after remote, local or device changes", async () => {
+    const { engine, db, remote, writes } = pair();
+    edit(db, localTopic.label);
+    await engine.syncNow();
+    const staleRemote = engine.getStatus().focusConflict!.confirmation;
+    remote().profile_revision = 20;
+    await expect(engine.publishSharedFocus(staleRemote)).rejects.toThrow("变化");
+    const staleLocal = engine.getStatus().focusConflict!.confirmation;
+    edit(db, "另一方向");
+    await expect(engine.publishSharedFocus(staleLocal)).rejects.toThrow("变化");
+    const staleDevice = engine.getStatus().focusConflict!.confirmation;
+    engine.updateConfig({ deviceToken: "another-device" });
+    await expect(engine.publishSharedFocus(staleDevice)).rejects.toThrow("变化");
+    expect(writes).toEqual([]);
+    expect(remote().profile).toMatchObject({ focusTopics: [cloudTopic] });
+  });
 });

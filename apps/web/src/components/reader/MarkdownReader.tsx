@@ -1,4 +1,5 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { localTarget } from "../../../../../packages/research-library/src/localPath.ts";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -6,7 +7,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import GithubSlugger from "github-slugger";
 import { ArrowLeft, List, Minus, Plus, BookOpen, Pencil, Copy, Check } from "lucide-react";
-import { wagentApi, type DocumentView } from "../../api.ts";
+import { requestJson, wagentApi, type DocumentView } from "../../api.ts";
 import { setPaperFrame } from "../../platform.ts";
 import { useReaderSettings } from "./reading.ts";
 import { displayError } from "./ReaderDialog.tsx";
@@ -90,10 +91,16 @@ const Page = memo(function Page({
   text,
   dark,
   images,
+  fileName,
+  siblings,
+  onNavigate,
 }: {
   text: string;
   dark: boolean;
   images: Map<string, string>;
+  fileName: string;
+  siblings: Map<string, string>;
+  onNavigate?: (id: string, location?: import("../../api.ts").OpenLocation) => void;
 }) {
   return (
     <Markdown
@@ -106,28 +113,47 @@ const Page = memo(function Page({
       ]}
       urlTransform={(url, key) => {
         if (key === "src") return url;
-        return /^(?:#|https?:\/\/)/i.test(url) ? url : "";
+        return /^(?:#|https?:\/\/)/i.test(url) || siblings.has(localTarget(fileName, url) ?? "") ? url : "";
       }}
       components={{
-        a: ({ href, children, id }) =>
-          href?.startsWith("#") ? (
-            <a id={id} href={href}>
+        a: ({ href, children, id }) => {
+          if (href?.startsWith("#"))
+            return (
+              <a id={id} href={href}>
+                {children}
+              </a>
+            );
+          if (href && /^https?:\/\//iu.test(href))
+            return (
+              <a href={href} target="_blank" rel="noreferrer">
+                {children}
+              </a>
+            );
+          const docId = href && siblings.get(localTarget(fileName, href) ?? "");
+          if (!docId || !href || !onNavigate) return <span>{children}</span>;
+          return (
+            <a
+              href="#local-document"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                let heading = href.split("#")[1];
+                try {
+                  if (heading) heading = decodeURIComponent(heading);
+                } catch {
+                  heading = undefined;
+                }
+                onNavigate(docId, heading ? { heading } : undefined);
+              }}
+            >
               {children}
             </a>
-          ) : href ? (
-            <a href={href} target="_blank" rel="noreferrer">
-              {children}
-            </a>
-          ) : (
-            <span>{children}</span>
-          ),
+          );
+        },
         img: ({ src, alt }) => {
           const path = typeof src === "string" ? src : "";
-          let local = path;
-          try {
-            local = decodeURIComponent(path).replace(/^\.\//, "");
-          } catch {}
-          const url = images.get(local);
+          const local = localTarget(fileName, path);
+          const url = local && images.get(local);
           return url ? (
             <img src={url} alt={alt ?? ""} loading="lazy" />
           ) : (
@@ -173,12 +199,16 @@ export default function MarkdownReader({
   onBack,
   onRead,
   onSaved,
+  initialHeading,
+  onNavigate,
   returnLabel,
 }: {
   doc: DocumentView;
   onBack: () => void;
   onRead: () => void;
   onSaved: (doc: DocumentView) => void;
+  initialHeading?: string;
+  onNavigate?: (id: string, location?: import("../../api.ts").OpenLocation) => void;
   returnLabel?: string | undefined;
 }) {
   const { entry } = doc;
@@ -188,9 +218,60 @@ export default function MarkdownReader({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [discard, setDiscard] = useState(false);
+  const [staleRef, setStaleRef] = useState<{ id: string; title: string }>();
+  const checking = useRef<AbortController | null>(null);
+  useEffect(() => () => checking.current?.abort(), [entry.id]);
+  async function followSource(ordinal: number) {
+    checking.current?.abort();
+    const controller = new AbortController();
+    checking.current = controller;
+    setError("");
+    setStaleRef(undefined);
+    try {
+      const ref = await requestJson<{
+        id: string;
+        page: number;
+        title: string;
+        anchor: string | null;
+        seconds?: number | null;
+        moved: boolean;
+      }>("/api/knowledge/reference", {
+        method: "POST",
+        signal: controller.signal,
+        body: JSON.stringify({ noteId: entry.id, ordinal }),
+      });
+      if (controller.signal.aborted) return;
+      if (ref.moved) {
+        setStaleRef(ref);
+        return;
+      }
+      onNavigate?.(ref.id, { page: ref.page, anchor: ref.anchor, seconds: ref.seconds ?? undefined });
+    } catch (error) {
+      if (!controller.signal.aborted) setError(displayError(error));
+    }
+  }
   const [toc, setToc] = useState(window.innerWidth > 900);
+  useEffect(() => {
+    const narrow = window.matchMedia("(max-width: 900px)");
+    const collapse = () => {
+      if (narrow.matches) setToc(false);
+    };
+    narrow.addEventListener("change", collapse);
+    return () => narrow.removeEventListener("change", collapse);
+  }, []);
   const [headings, setHeadings] = useState<{ id: string; label: string; level: number }[]>([]);
   const [images, setImages] = useState(new Map<string, string>());
+  const fileName = doc.localFiles?.folder?.name ?? "document.md";
+  const siblings = useMemo(
+    () => new Map(doc.localFiles?.folder?.files.map((item) => [item.name, item.id])),
+    [doc.localFiles],
+  );
+  const allImages = useMemo(
+    () =>
+      new Map([...(doc.localFiles?.images.map((item) => [item.path, item.url] as const) ?? []), ...images]),
+    [doc.localFiles, images],
+  );
+  const appliedHeading = useRef<string | undefined>(undefined);
   const content = useRef<HTMLElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -215,12 +296,22 @@ export default function MarkdownReader({
       return { id: h.id, label, level: Number(h.tagName[1]) };
     });
     setHeadings(links);
+    if (initialHeading && appliedHeading.current !== initialHeading) {
+      appliedHeading.current = initialHeading;
+      const heading = links.find(
+        (link) => link.id === "md-" + initialHeading || link.label === initialHeading,
+      );
+      if (heading) {
+        jump(heading.id);
+        return;
+      }
+    }
     try {
       if (scroll.current) scroll.current.scrollTop = Number(localStorage.getItem(key) || 0);
     } catch {
       /* Private session */
     }
-  }, [entry.body, key, edit, settings.theme, images]);
+  }, [entry.body, key, edit, settings.theme, images, initialHeading]);
   function jump(id: string) {
     const target = document.getElementById(id);
     if (target && content.current?.contains(target)) {
@@ -262,7 +353,7 @@ export default function MarkdownReader({
     if (busy || !draft.trim()) return;
     setBusy(true);
     try {
-      await wagentApi.importMarkdown(entry.title.slice(0, 285) + "（副本）", draft);
+      await wagentApi.importMarkdown(entry.title.slice(0, 285) + "（副本）", draft, true, entry.id);
       onBack();
     } catch (e) {
       setError(displayError(e));
@@ -380,10 +471,18 @@ export default function MarkdownReader({
                 e.target.value = "";
               }}
             />
-            <button className="dr-tool" disabled={busy} onClick={() => setEdit(true)}>
-              <Pencil size={14} />
-              编辑
-            </button>
+            {doc.localFiles?.source && (
+              <a className="dr-tool" href={doc.localFiles.source.url} download={doc.localFiles.source.name}>
+                导出原件
+              </a>
+            )}
+            {(entry.kind === "note" ||
+              (entry.kind === "file" && /\.(?:md|markdown)$/iu.test(doc.localFiles?.source?.name ?? ""))) && (
+              <button className="dr-tool" disabled={busy} onClick={() => setEdit(true)}>
+                <Pencil size={14} />
+                编辑
+              </button>
+            )}
             <button className="dr-tool" disabled={busy} onClick={onRead}>
               <BookOpen size={15} />
               精读
@@ -394,6 +493,23 @@ export default function MarkdownReader({
       {error && (
         <div className="dr-feedback error" role="alert">
           {error}
+        </div>
+      )}
+      {staleRef && (
+        <div className="dr-feedback" role="alert">
+          《{staleRef.title}》已更新，原段落位置可能有变化。
+          <button
+            className="btn"
+            onClick={() => {
+              setStaleRef(undefined);
+              onNavigate?.(staleRef.id);
+            }}
+          >
+            打开当前版本
+          </button>
+          <button className="btn" onClick={() => setStaleRef(undefined)}>
+            留在笔记
+          </button>
         </div>
       )}
       {discard && (
@@ -464,11 +580,27 @@ export default function MarkdownReader({
                 e.preventDefault();
                 try {
                   const id = decodeURIComponent(href.slice(1));
+                  if (/^source-\d+$/u.test(id) && entry.tags.includes("知识笔记")) {
+                    const ref = doc.localFiles?.references?.find((r) => "source-" + r.ordinal === id);
+                    if (!ref || !onNavigate) {
+                      setError("这条来源未在当前书库中找到。");
+                      return;
+                    }
+                    void followSource(ref.ordinal);
+                    return;
+                  }
                   jump(id.startsWith("user-content-") ? id : "md-" + id);
                 } catch {}
               }}
             >
-              <Page text={entry.body ?? ""} dark={settings.theme === "dark"} images={images} />
+              <Page
+                text={entry.body ?? ""}
+                dark={settings.theme === "dark"}
+                images={allImages}
+                fileName={fileName}
+                siblings={siblings}
+                onNavigate={onNavigate}
+              />
             </article>
           </div>
         </div>

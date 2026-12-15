@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 type Lane = "curate" | "intel" | "entry";
+type RequestOrigin = "http" | "stdio" | "legacy";
 interface JobRow {
+  readonly mcp_channel: RequestOrigin | null;
   readonly explicit_retry: number;
   readonly lane: Lane;
   readonly target_id: string;
@@ -41,6 +43,16 @@ export function migrateBackgroundJobs(db: DatabaseSync): void {
     !db
       .prepare("PRAGMA table_info(background_jobs)")
       .all()
+      .some((column) => column.name === "mcp_channel")
+  ) {
+    db.exec(`ALTER TABLE background_jobs ADD COLUMN mcp_channel TEXT CHECK(mcp_channel IN ('http','stdio','legacy'));
+      UPDATE background_jobs SET mcp_channel='legacy'
+      WHERE lane='entry' AND length(source_hash)=64 AND state IN ('failed','pending')`);
+  }
+  if (
+    !db
+      .prepare("PRAGMA table_info(background_jobs)")
+      .all()
       .some((col) => col.name === "explicit_retry")
   ) {
     db.exec("ALTER TABLE background_jobs ADD COLUMN explicit_retry INTEGER NOT NULL DEFAULT 0");
@@ -56,12 +68,14 @@ export function createJobStore(db: DatabaseSync, transaction: <T>(fn: () => T) =
     "INSERT INTO background_jobs (lane,target_id,state,source_hash,provider,model,owner,pid,explicit_retry) " +
       "VALUES (?,?,'pending',?,?,?,?,?,?) ON CONFLICT(lane,target_id) DO UPDATE SET " +
       "state='pending',source_hash=excluded.source_hash,provider=excluded.provider,model=excluded.model, " +
-      "owner=excluded.owner,pid=excluded.pid,error=NULL,explicit_retry=excluded.explicit_retry",
+      "owner=excluded.owner,pid=excluded.pid,error=NULL,explicit_retry=excluded.explicit_retry, " +
+      "mcp_channel=CASE WHEN source_hash IS excluded.source_hash THEN mcp_channel ELSE NULL END",
   );
   const requestEntry = db.prepare(`
-    INSERT INTO background_jobs (lane, target_id, state, source_hash)
-      SELECT 'entry', id, 'pending', ? FROM entries WHERE id=?
-    ON CONFLICT(lane, target_id) DO UPDATE SET state='pending', source_hash=excluded.source_hash, error=NULL
+    INSERT INTO background_jobs (lane, target_id, state, source_hash, mcp_channel)
+      SELECT 'entry', id, 'pending', ?, ? FROM entries WHERE id=?
+    ON CONFLICT(lane, target_id) DO UPDATE SET state='pending', source_hash=excluded.source_hash,
+      mcp_channel=excluded.mcp_channel, error=NULL
     WHERE owner IS NULL AND (state='failed' OR (state='complete' AND source_hash IS NOT excluded.source_hash))
   `);
   const pendingImports = db.prepare(`
@@ -127,9 +141,15 @@ export function createJobStore(db: DatabaseSync, transaction: <T>(fn: () => T) =
   return {
     // stdio clients never claim work. Their request survives disconnects and
     // can be picked up by any desktop instance sharing this research library.
-    requestEntry: (id: string, hash: string) =>
+    requestChannel: (id: string) => {
+      const job = lookup.get("entry", id) as JobRow | undefined;
+      // An old stdio process can still insert a pre-migration job into a newer
+      // shared database. Such jobs must meet both interfaces' permissions.
+      return job?.mcp_channel ?? (job?.source_hash?.length === 64 ? ("legacy" as const) : null);
+    },
+    requestEntry: (id: string, hash: string, channel?: "http" | "stdio") =>
       transaction(() => {
-        requestEntry.run(hash, id);
+        requestEntry.run(hash, channel ?? null, id);
         const row = lookup.get("entry", id) as JobRow | undefined;
         return row?.state === "complete"
           ? ("complete" as const)

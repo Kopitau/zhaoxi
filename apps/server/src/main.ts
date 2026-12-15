@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { startWagentHttpServer } from "./httpServer.ts";
-import { createWagentRuntime } from "./runtime.ts";
+import { restoreOnStartup } from "./maintenance/backups.ts";
+import { createWagentRuntime, resolveLibraryDir } from "./runtime.ts";
 
 async function main() {
   process.umask(0o077);
   const host = process.env.WAGENT_HOST?.trim() || "127.0.0.1";
   const port = Number(process.env.WAGENT_PORT ?? 4789);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("无效的本机端口");
+  await restoreOnStartup(resolveLibraryDir(), () => console.log("[wagent-server] restoring library"));
   const runtime = createWagentRuntime({ enableBackgroundSync: true, enableScheduler: true });
   const httpServer = await startWagentHttpServer(runtime, {
     host,

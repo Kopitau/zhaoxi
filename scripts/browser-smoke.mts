@@ -17,7 +17,15 @@ const runtime = createWagentRuntime({
 const { db } = runtime;
 runtime.updateJobs({ paused: true });
 db.ensureIntelSeeded();
-const server = await startWagentHttpServer(runtime, { port: 0, webDistDir: path.resolve("apps/web/dist") });
+// This scenario tests navigating across a mixed, explicitly unfiltered feed.
+db.applyIntelProfilePatch({
+  baseRevision: db.getIntelProfile().revision,
+  patch: { summary: "查看全部演示材料", digestFormatPatch: { strictFocus: false } },
+});
+const server = await startWagentHttpServer(runtime, {
+  port: 0,
+  webDistDir: path.resolve(process.env.WAGENT_AUDIT_DIST || "apps/web/dist"),
+});
 const errors: string[] = [];
 const browser = await chromium
   .launch({
@@ -210,6 +218,16 @@ try {
   await page.locator(".issue-articles button").last().click();
   assert.equal(await page.locator(".story h2").textContent(), other!.title);
   assert.equal(await page.getByRole("link", { name: "访问原站" }).getAttribute("href"), other!.url);
+  const profileBeforeStudy = db.getIntelProfile();
+  const rowsBeforeStudy = db.listEntries().total;
+  const queueBeforeStudy = runtime.getJobs().reading.queued;
+  await button("加入学习模块").click();
+  await page.getByLabel("新科目名称").waitFor();
+  await audit("Study from feed");
+  await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(db.listEntries().total, rowsBeforeStudy);
+  assert.equal(runtime.getJobs().reading.queued, queueBeforeStudy);
+  assert.deepEqual(db.getIntelProfile(), profileBeforeStudy);
   await button("查看原文").click();
   const prose = page.locator(".torto-unit .torto-prose").first();
   await prose.waitFor();
@@ -226,6 +244,14 @@ try {
   await page.locator("dialog[open]").waitFor();
   await audit("Preferences");
   await page.getByRole("dialog").getByRole("button", { name: "收集与翻译", exact: true }).click();
+  await page.getByRole("checkbox", { name: "每日自动收集" }).check();
+  assert.equal(await page.getByLabel("每日收集时间", { exact: true }).inputValue(), "08:00");
+  await page.getByLabel("每日收集时间 2").fill("08:00");
+  assert(await button("保存收集时间").isDisabled());
+  await page.getByLabel("每日收集时间 2").fill("18:30");
+  await button("保存收集时间").click();
+  await page.getByText("收集时间已保存。").waitFor();
+  assert.deepEqual(runtime.getJobs().dailyTimes, ["08:00", "18:30"]);
   const fileOptIn = page.getByRole("checkbox", { name: "自动翻译新导入的 PDF 和 EPUB" });
   assert.equal(await fileOptIn.isChecked(), false);
   for (const enable of [true, false]) {

@@ -126,6 +126,24 @@ export class ModelRouter {
     return [...cli, ...api];
   }
 
+  /** An external client may only select a provider in the user's configured
+   * chain and a model the provider advertises or the user set explicitly. */
+  permitsExternalModel(provider?: ProviderId, model?: string): boolean {
+    if (!provider && !model) return true;
+    const allowed = new Set(this.config.failoverOrder ?? DEFAULT_FAILOVER_ORDER);
+    if (this.config.defaultProvider) allowed.add(this.config.defaultProvider);
+    const selected = provider ?? this.config.defaultProvider;
+    if (!selected || !allowed.has(selected)) return false;
+    if (!model?.trim()) return true;
+    const info = this.discoverProviders().find((p) => p.id === selected);
+    return (
+      !!info &&
+      (info.defaultModel === model ||
+        info.models.includes(model) ||
+        (this.config.defaultProvider === selected && this.config.defaultModel === model))
+    );
+  }
+
   private buildCandidateChain(
     requestedProvider?: ProviderId,
     requestedModel?: string,
@@ -176,6 +194,7 @@ export class ModelRouter {
     const attempts: ModelAttemptError[] = [];
     for (const { info, model } of candidates) {
       req.signal?.throwIfAborted();
+      req.beforeAttempt?.();
       try {
         const text = isCliProvider(info.id)
           ? await runCliProvider({
@@ -244,6 +263,7 @@ export class ModelRouter {
     const attempts: ModelAttemptError[] = [];
     for (const { info, model } of candidates) {
       req.signal?.throwIfAborted();
+      req.beforeAttempt?.();
       try {
         const rawText = isCliProvider(info.id)
           ? await runCliProvider({
@@ -325,6 +345,7 @@ export class ModelRouter {
     const attempts: ModelAttemptError[] = [];
     for (const { info, model } of candidates) {
       req.signal?.throwIfAborted();
+      req.beforeAttempt?.(info.id, model);
       let emittedAny = false;
       let leadingSpace = "";
       const safeOnDelta = req.onDelta

@@ -179,10 +179,7 @@ function* readXml(archive: Archive, fileName: string): Plan<string | undefined> 
   if (!content) return;
   if (content[0] === 0xff && content[1] === 0xfe) return content.toString("utf16le", 2);
   if (content[0] === 0xfe && content[1] === 0xff) return new TextDecoder("utf-16be").decode(content);
-  return content.toString(
-    "utf8",
-    content[0] === 0xef && content[1] === 0xbb && content[2] === 0xbf ? 3 : 0,
-  );
+  return content.toString("utf8", content[0] === 0xef && content[1] === 0xbb && content[2] === 0xbf ? 3 : 0);
 }
 
 function decodeXmlEntities(input: string): string {
@@ -385,6 +382,38 @@ function extractChapterTitleAndText(
   };
 
   const withFiguresAndTables = stripped
+    .replace(/<pre\b([^>]*)>([\s\S]*?)<\/pre>/giu, (all, attrs: string, inner: string) => {
+      if (/<(?:img|svg|table)\b/iu.test(inner)) return all;
+      const source = decodeXmlEntities(inner.replace(/<br\s*\/?>/giu, "\n").replace(/<[^>]+>/gu, ""))
+        .replace(/\r\n?/gu, "\n")
+        .replace(/^\n|\n$/gu, "");
+      if (!source.trim()) return "";
+      const language =
+        /\b(?:language|lang)-([\w#+.-]{1,48})/iu.exec(
+          attrs + " " + (/^\s*<code\b[^>]*>/iu.exec(inner)?.[0] ?? ""),
+        )?.[1] ?? "";
+      let width = 3;
+      for (const token of source.matchAll(/^`{3,}[ \t]*$/gmu))
+        width = Math.max(width, token[0].trim().length + 1);
+      if (width > 64) return stashBlock(source);
+      const fence = "`".repeat(width);
+      return stashBlock(fence + language + "\n" + source + "\n" + fence);
+    })
+    .replace(
+      /<(?:\w+:)?math\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?math>/giu,
+      (full, attrs: string, inner: string) => {
+        const tex =
+          /<(?:\w+:)?annotation\b[^>]*\bencoding=["'](?:application\/x-tex|text\/latex)["'][^>]*>([^<>]{1,4096})<\/(?:\w+:)?annotation>/iu.exec(
+            inner,
+          )?.[1];
+        const expression = (tex ? decodeXmlEntities(tex) : extractXmlAttr(attrs, "alttext"))?.trim();
+        if (!expression || expression.length > 4096) return full;
+        const display = extractXmlAttr(attrs, "display") === "block";
+        const formula = expression.replace(/^\$\$?([\s\S]*?)\$\$?$/u, "$1").trim();
+        if (display || formula.includes("\n")) return stashBlock("$$" + formula + "$$");
+        return "$" + formula.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;") + "$";
+      },
+    )
     // Scanned books commonly wrap an entire page in an SVG image. Preserve the
     // archive reference without materializing any raster data or SVG markup.
     .replace(/<(?:svg:)?svg\b[^>]*>([\s\S]*?)<\/(?:svg:)?svg>/giu, (_, inner: string) => {
@@ -402,28 +431,37 @@ function extractChapterTitleAndText(
       return blocks.join("\n");
     })
     .replace(/<table\b[^>]*>([\s\S]*?)<\/table>/giu, (_, tableInner: string) => {
-      const mdTable = htmlTableToMarkdownBlock(tableInner, chapterDir).trim();
-      return mdTable ? stashBlock(mdTable) : "";
+      // Keep titles as independent, searchable blocks. Captions can have
+      // inline markup and must go through the same sanitizing path as prose.
+      const captions: string[] = [];
+      const body = tableInner.replace(/<caption\b[^>]*>([\s\S]*?)<\/caption>/giu, (_all, inner: string) => {
+        captions.push("\n\n" + inner + "\n\n");
+        return "";
+      });
+      const mdTable = htmlTableToMarkdownBlock(body, chapterDir).trim();
+      return captions.join("") + (mdTable ? stashBlock(mdTable) : "");
     })
-    .replace(/<figure\b[^>]*>([\s\S]*?)<\/figure>/giu, (full, inner: string) => {
-      const imgMatches = [...inner.matchAll(/<img\b([^>]*?)\/?>/giu)];
-      if (imgMatches.length === 0) return full;
+    .replace(/<figure\b[^>]*>([\s\S]*?)<\/figure>/giu, (_full, inner: string) => {
+      // An image's alt text describes the image. The visible caption, credit
+      // and other siblings are separate content and retain their reading order.
       const capMatch = /<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/iu.exec(inner);
-      const capText = capMatch?.[1]
-        ? decodeXmlEntities(capMatch[1].replace(/<[^>]+>/gu, ""))
-            .replace(/\s+/gu, " ")
-            .trim()
-        : "";
-      const blocks: string[] = [];
-      for (const m of imgMatches) {
-        const srcAttr = extractXmlAttr(m[1] ?? "", "src");
+      const capText =
+        capMatch?.[1] && !capMatch[1].includes("\u0000")
+          ? decodeXmlEntities(capMatch[1].replace(/<[^>]+>/gu, ""))
+              .replace(/\s+/gu, " ")
+              .trim()
+          : "";
+      const result = inner.replace(/<img\b([^>]*?)\/?>/giu, (_image, attrs: string) => {
+        const srcAttr = extractXmlAttr(attrs, "src");
         const mdSrc = srcAttr ? resolveImgMarkdownSrc(chapterDir, srcAttr) : null;
-        if (!mdSrc) continue;
-        const altAttr = (extractXmlAttr(m[1] ?? "", "alt") ?? "").trim();
+        if (!mdSrc) return "";
+        const altAttr = (extractXmlAttr(attrs, "alt") ?? "").trim();
+        // Keep the historical Markdown image label when alt was absent, so
+        // saved image quotes/annotations still match the same asset.
         const finalAlt = (altAttr || capText).replace(/[[\]\r\n]+/gu, " ").trim();
-        blocks.push(stashBlock(`![${finalAlt}](${mdSrc})`));
-      }
-      return blocks.length > 0 ? blocks.join("\n\n") : full;
+        return stashBlock(`![${finalAlt}](${mdSrc})`);
+      });
+      return "\n\n" + result.replace(/<\/?figcaption\b[^>]*>/giu, "\n\n") + "\n\n";
     })
     .replace(/<img\b([^>]*?)\/?>/giu, (_, attrs: string) => {
       const srcAttr = extractXmlAttr(attrs, "src");
@@ -434,6 +472,37 @@ function extractChapterTitleAndText(
     });
 
   const withMarkdownBlocks = withFiguresAndTables
+    .replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/giu, (full, inner: string) => {
+      if (inner.includes("\u0000")) return full;
+      const quote = decodeXmlEntities(inner.replace(/<br\s*\/?>|<\/p>/giu, "\n").replace(/<[^>]+>/gu, ""))
+        .trim()
+        .replace(/\n+/gu, "\n");
+      return quote
+        ? stashBlock(
+            quote
+              .split("\n")
+              .map((line) => "> " + line)
+              .join("\n"),
+          )
+        : "";
+    })
+    .replace(/<ol\b([^>]*)>([\s\S]*?)<\/ol>/giu, (full, attrs: string, inner: string) => {
+      if (/<(?:ol|ul)\b/iu.test(inner) || inner.includes("\u0000")) return full;
+      const first = extractXmlAttr(attrs, "start");
+      let number = first && /^\d{1,6}$/u.test(first) ? Number(first) : 1;
+      const items: string[] = [];
+      for (const row of inner.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/giu)) {
+        const label = decodeXmlEntities(row[1]!.replace(/<[^>]+>/gu, " "))
+          .replace(/\s+/gu, " ")
+          .trim();
+        if (label) items.push(number++ + ") " + label);
+      }
+      return items.length ? stashBlock(items.join("\n")) : full;
+    })
+    .replace(
+      /<h([456])\b[^>]*>([\s\S]*?)<\/h\1>/giu,
+      (_, level: string, inner: string) => "\n\n" + "#".repeat(Number(level)) + " " + inner + "\n\n",
+    )
     .replace(/<h1\b[^>]*>([\s\S]*?)<\/h1>/giu, "\n\n# $1\n\n")
     .replace(/<h2\b[^>]*>([\s\S]*?)<\/h2>/giu, "\n\n## $1\n\n")
     .replace(/<h3\b[^>]*>([\s\S]*?)<\/h3>/giu, "\n\n### $1\n\n")
@@ -751,11 +820,7 @@ function rasterMime(path: string, bytes: Buffer, acceptSize?: AcceptSize): strin
   return null;
 }
 
-function* imageFromArchive(
-  archive: Archive,
-  path: string,
-  acceptSize?: AcceptSize,
-): Plan<EpubImage | null> {
+function* imageFromArchive(archive: Archive, path: string, acceptSize?: AcceptSize): Plan<EpubImage | null> {
   if (/\.svg$/iu.test(path)) {
     const wrapper = archive.entries.get(path);
     if (!wrapper || Math.max(wrapper.compressedSize, wrapper.uncompressedSize) > 1024 * 1024) return null;

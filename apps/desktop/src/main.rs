@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod layout;
 mod update;
 use std::{
     env,
@@ -60,21 +61,6 @@ fn service_paths(root: &Path, home: &Path) -> Vec<PathBuf> {
         env::split_paths(&env::var_os("PATH").unwrap_or_default()).filter(|p| p.is_absolute()),
     );
     paths
-}
-
-#[cfg(windows)]
-fn window_size(app: &AppHandle) -> (f64, f64) {
-    let Some(monitor) = app.primary_monitor().ok().flatten() else {
-        return (1110., 690.);
-    };
-    let available = monitor
-        .work_area()
-        .size
-        .to_logical::<f64>(monitor.scale_factor());
-    (
-        (available.width - 36.).clamp(680., 1370.),
-        (available.height - 84.).clamp(430., 896.),
-    )
 }
 
 impl Service {
@@ -143,12 +129,22 @@ impl Service {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Some(ready) = line.strip_prefix("[wagent-server] listening on ") {
-                    let _ = tx.send(ready.to_string());
+                    let _ = tx.send(Some(ready.to_string()));
+                } else if line == "[wagent-server] restoring library" {
+                    let _ = tx.send(None);
                 }
             }
         });
         *self.0.lock().unwrap() = Some(child);
-        let url = Url::parse(&rx.recv_timeout(Duration::from_secs(30))?)?;
+        let mut timeout = Duration::from_secs(30);
+        let url = loop {
+            match rx.recv_timeout(timeout)? {
+                Some(ready) => break Url::parse(&ready)?,
+                // A verified restore can involve copying large, local media files.
+                // Keep the normal startup deadline for ordinary launches.
+                None => timeout = Duration::from_secs(180),
+            }
+        };
         if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") {
             return Err("Invalid local service address".into());
         }
@@ -165,6 +161,7 @@ impl Drop for Service {
 fn reveal(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
+        layout::recover(&window);
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -212,9 +209,14 @@ fn check_webview() -> bool {
 
 #[cfg(windows)]
 #[tauri::command]
-fn sync_frame(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
+fn sync_frame(
+    window: tauri::WebviewWindow,
+    dark: bool,
+    preference: Option<bool>,
+) -> Result<(), String> {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
     };
     let (theme, color) = if dark {
         (tauri::Theme::Dark, tauri::window::Color(29, 30, 33, 255))
@@ -224,19 +226,34 @@ fn sync_frame(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
             tauri::window::Color(254, 253, 249, 255),
         )
     };
+    if let Some(value) = preference {
+        layout::set_dark(window.app_handle(), value);
+    }
     window.set_theme(Some(theme)).map_err(|e| e.to_string())?;
     window
         .set_background_color(Some(color))
         .map_err(|e| e.to_string())?;
     let hwnd = window.hwnd().map_err(|e| e.to_string())?;
     let rgb = u32::from_le_bytes([color.0, color.1, color.2, 0]);
-    // Windows 11 supports explicit caption and border colors. Older versions
-    // ignore unsupported attributes and retain the native theme above.
-    for attr in [DWMWA_CAPTION_COLOR, DWMWA_BORDER_COLOR] {
-        // SAFETY: the window owns the handle and DWM reads a COLORREF synchronously.
-        unsafe {
-            DwmSetWindowAttribute(hwnd.0, attr as u32, (&rgb as *const u32).cast(), 4);
+    // Older systems can theme the title bar even without the Windows 11
+    // caption and border attributes. Keep the native theme as the fallback.
+    let mut supported = false;
+    for (attr, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+        (DWMWA_CAPTION_COLOR, rgb),
+        (DWMWA_BORDER_COLOR, rgb),
+    ] {
+        // SAFETY: the window owns the handle; DWM reads a 4-byte value synchronously.
+        let hr =
+            unsafe { DwmSetWindowAttribute(hwnd.0, attr as u32, (&value as *const u32).cast(), 4) };
+        if hr >= 0 {
+            supported = true;
+        } else if hr != 0x80070057u32 as i32 {
+            eprintln!("zhaoxi: DWM attribute {attr} returned {hr:#x}");
         }
+    }
+    if !supported {
+        eprintln!("zhaoxi: using the system window frame theme");
     }
     Ok(())
 }
@@ -257,6 +274,7 @@ fn main() {
         .manage(update::Updates::default())
         .manage(Service(Mutex::new(None)))
         .setup(|app| {
+            let prefs = layout::install(app.handle());
             let show = MenuItem::with_id(app, "show", "打开 zhaoxi", true, None::<&str>)?;
             let restart =
                 MenuItem::with_id(app, "restart", "重新启动本地服务", true, None::<&str>)?;
@@ -288,8 +306,11 @@ fn main() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => reveal(app),
                     "restart" => {
-                        app.state::<Service>().stop();
-                        app.restart()
+                        layout::save(app);
+                        if !update::restart_prepared(app) {
+                            app.state::<Service>().stop();
+                            app.restart()
+                        }
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -343,15 +364,22 @@ fn main() {
                 .initialization_script(
                     "Object.defineProperty(window,'__WAGENT_WINDOWS__',{value:true})",
                 )
+                .theme(Some(if prefs.dark {
+                    tauri::Theme::Dark
+                } else {
+                    tauri::Theme::Light
+                }))
                 .decorations(true)
                 .zoom_hotkeys_enabled(true);
-            #[cfg(windows)]
-            let size = window_size(app.handle());
-            #[cfg(not(windows))]
-            let size = (1370., 896.);
+            let background = if prefs.dark {
+                tauri::window::Color(29, 30, 33, 255)
+            } else {
+                tauri::window::Color(254, 253, 249, 255)
+            };
             let window = builder
-                .background_color(tauri::window::Color(254, 253, 249, 255))
-                .inner_size(size.0, size.1)
+                .visible(false)
+                .background_color(background)
+                .inner_size(1110., 690.)
                 .min_inner_size(680.0, 430.0)
                 .center()
                 .disable_drag_drop_handler()
@@ -377,12 +405,24 @@ fn main() {
                     NewWindowResponse::Deny
                 })
                 .build()?;
+            layout::restore(&window, &prefs);
+            #[cfg(windows)]
+            if let Err(error) = sync_frame(window.clone(), prefs.dark, None) {
+                eprintln!("zhaoxi: initial frame theme unavailable: {error}");
+            }
+            window.show()?;
+            layout::remember(&window);
             let handle = window.clone();
-            window.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            window.on_window_event(move |event| match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
+                    layout::remember(&handle);
+                    layout::save(handle.app_handle());
                     let _ = handle.hide();
                 }
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => layout::remember(&handle),
+                WindowEvent::ScaleFactorChanged { .. } => layout::recover(&handle),
+                _ => {}
             });
             Ok(())
         })
@@ -391,6 +431,7 @@ fn main() {
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => reveal(app),
+        RunEvent::ExitRequested { .. } => layout::save(app),
         RunEvent::Exit => {
             app.state::<Service>().stop();
             update::on_exit(app);

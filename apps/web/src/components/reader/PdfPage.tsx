@@ -84,6 +84,10 @@ export const PdfPage = memo(function PdfPage({
         await textLayer.render();
       } catch {
         // Scans and malformed text layers can still be read as rendered PDF pages.
+        if (!cancelled) {
+          setMapping(new Map());
+          onReady(number);
+        }
         return;
       }
       if (cancelled) return;
@@ -137,6 +141,15 @@ export const PdfPage = memo(function PdfPage({
       const highlight = paragraph.highlighted ? getHighlightSpec(paragraph.highlightColor).bg : "";
       for (const span of mapping.get(paragraph.anchor) ?? []) {
         span.style.setProperty("--dr-highlight", highlight);
+        if (paragraph.note) {
+          span.dataset.note = "true";
+          span.title = paragraph.note.slice(0, 240);
+        } else if (span.dataset.note) {
+          delete span.dataset.note;
+          span.removeAttribute("title");
+        }
+        if (paragraph.marked) span.dataset.marked = "true";
+        else delete span.dataset.marked;
         span.classList.toggle("dr-text-active", active === paragraph.anchor);
         span.classList.toggle("dr-text-hover", hover === paragraph.anchor);
       }
@@ -148,6 +161,7 @@ export const PdfPage = memo(function PdfPage({
       className="dr-pdf-sheet"
       role="group"
       data-pdf-page={number}
+      aria-busy={visible && !mapping && !error}
       ref={host}
       aria-label={`PDF 第 ${number} 页`}
       style={{ width, height: Math.round(width * ratio) }}

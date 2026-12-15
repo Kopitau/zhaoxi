@@ -1,3 +1,5 @@
+import { BackupSettings } from "./BackupSettings.tsx";
+import { McpControls } from "./McpControls.tsx";
 import { DesktopUpdate } from "./DesktopUpdate.tsx";
 import { portableWindows, windows, shortcut } from "../platform.ts";
 import { useEffect, useState } from "react";
@@ -5,7 +7,13 @@ import { ArrowDown, ArrowUp, Check, Copy, Pause, Play, RefreshCw } from "lucide-
 import { wagentApi, type ModelSettings, type JobStatus } from "../api.ts";
 import { Dialog, Notice, errorText } from "./Dialog.tsx";
 
-const pages = { general: "外观与快捷键", jobs: "收集与翻译", models: "模型服务", mcp: "连接助手" };
+const pages = {
+  general: "外观与快捷键",
+  jobs: "收集与翻译",
+  models: "模型服务",
+  mcp: "连接助手",
+  backup: "书库备份",
+};
 export type SettingsPage = keyof typeof pages;
 interface Props {
   page: SettingsPage;
@@ -24,24 +32,33 @@ const shortcuts = [
   ["上一条 / 下一条资讯", "K / J"],
   ["切换稍后读", "S"],
   ["打开精读", "Enter"],
+  ["采编偏好", shortcut(".")],
+  ["从资讯或精读交给助手", shortcut("Shift+T")],
   ["打开偏好设置", shortcut(",")],
   ["退出弹窗", "Esc"],
 ];
 
 function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
-  const [time, setTime] = useState(jobs?.dailyTime || "08:00");
-  const [daily, setDaily] = useState(Boolean(jobs?.dailyTime));
+  const [draftTimes, setDraftTimes] = useState<string[] | null>(null);
+  const stored = jobs?.dailyTimes ?? (jobs?.dailyTime ? [jobs.dailyTime] : []);
+  const dailyTimes = draftTimes ?? stored;
+  const invalidTimes = dailyTimes.some((t) => !t) || new Set(dailyTimes).size !== dailyTimes.length;
+  const daily = !!dailyTimes.length;
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [review, setReview] = useState<JobStatus["review"]>();
   const [onlyEligible, setOnlyEligible] = useState(false);
+  const [budgetDraft, setBudgetDraft] = useState<string | null>(null);
+  const budgetText = budgetDraft ?? String(jobs?.intel.budget?.limit ?? "");
   async function change(patch: Parameters<typeof wagentApi.jobs>[0], text: string) {
     setBusy(true);
     setMessage(null);
     try {
       const result = await wagentApi.jobs(patch);
       onJobs(result);
+      if (patch?.automaticAiLimit !== undefined) setBudgetDraft(null);
+      if (patch?.dailyTimes !== undefined) setDraftTimes(null);
       if (result.review || patch?.retry || patch?.backfill || patch?.retryReviewed) {
         setReview(result.review);
         setOnlyEligible(false);
@@ -96,6 +113,69 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
       <p className="help-text">
         新资讯先整理中文标题和摘要，再提取并翻译全文。打开资料时可以随时阅读已有译文。暂停会同时暂停每日收集。
       </p>
+      {intel.budget && (
+        <details className="config-section">
+          <summary>
+            本机每日后台模型预算 · 已用 {intel.budget.used} 次
+            {intel.budget.limit === null ? "（不限）" : " / " + intel.budget.limit + " 次"}
+          </summary>
+          <div className="form-stack">
+            <p className="help-text">
+              资讯整理、自动全文翻译和后台导入共用次数。每次向模型服务发起请求前计一次，失败、拆批和换模型重试均计入。
+              以本机日期为准，跨日后继续未完成的任务。手动单篇翻译、提问和分析不受此限制。
+            </p>
+            <label className="field">
+              每日调用上限（留空不限，0 表示只采集）
+              <input
+                className="input"
+                type="number"
+                min={0}
+                max={999999}
+                value={budgetText}
+                onChange={(e) => setBudgetDraft(e.target.value)}
+                placeholder="不限"
+              />
+            </label>
+            <div className="row wrap">
+              <button
+                className="btn"
+                disabled={busy || budgetDraft === null || !/^(?:0|[1-9]\d{0,5})?$/u.test(budgetText)}
+                onClick={() =>
+                  void change(
+                    { automaticAiLimit: budgetText === "" ? null : Number(budgetText) },
+                    "后台预算已保存。",
+                  )
+                }
+              >
+                保存后台预算
+              </button>
+            </div>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={!!intel.screenBeforeModel}
+                disabled={busy}
+                onChange={(e) => void change({ screenBeforeModel: e.target.checked }, "本地预筛设置已更新。")}
+              />
+              严格匹配时先在本机筛选，未命中关注主题不调用模型
+            </label>
+            <p className="help-text">
+              在「采编偏好」开启严格匹配后生效。按标题、摘录和常用同义词筛选，跨语言内容可能漏选。在「已忽略」中可检查原始条目。
+            </p>
+          </div>
+        </details>
+      )}
+      {intel.budget?.invalid && <Notice error text="预算设置损坏，已停止自动调用模型。请重新保存预算。" />}
+      {intel.budget?.exhausted && !intel.budget.invalid && (
+        <p className="help-text">
+          {intel.budget.limit === 0 ? "自动模型调用已关闭。" : "今日后台模型预算已用完。"}等待中的任务会保留。
+        </p>
+      )}
+      {intel.resumeAt && (
+        <p className="help-text">
+          采编模型暂不可用，将在 {new Date(intel.resumeAt).toLocaleTimeString()} 后重试剩余任务。
+        </p>
+      )}
       <div className="status-grid">
         {[
           ["资讯整理", intel.remaining, intel.completed, intel.failed],
@@ -249,32 +329,66 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
             type="checkbox"
             className="switch"
             checked={daily}
-            onChange={(e) => setDaily(e.target.checked)}
+            disabled={busy}
+            onChange={(e) =>
+              setDraftTimes(e.target.checked ? (stored.length ? stored : ["08:00", "18:00"]) : [])
+            }
           />
           每日自动收集
         </label>
         <span className="spacer" />
-        <input
-          aria-label="每日收集时间"
-          className="input time-field"
-          type="time"
-          value={time}
-          disabled={!daily}
-          onChange={(e) => setTime(e.target.value)}
-        />
+        {daily && dailyTimes.length < 24 && (
+          <button className="btn" disabled={busy} onClick={() => setDraftTimes([...dailyTimes, ""])}>
+            添加时刻
+          </button>
+        )}
         <button
           className="btn"
-          disabled={busy || (daily && !time) || (daily ? time : "") === jobs.dailyTime}
-          onClick={() => void change({ dailyTime: daily ? time : "" }, "收集时间已保存。")}
+          disabled={busy || invalidTimes || [...dailyTimes].sort().join() === stored.join()}
+          onClick={() => void change({ dailyTimes }, "收集时间已保存。")}
         >
-          保存
+          保存收集时间
         </button>
       </div>
+      {daily && (
+        <div className="row wrap">
+          {dailyTimes.map((time, i) => (
+            <div className="row" key={i}>
+              <input
+                aria-label={i === 0 ? "每日收集时间" : "每日收集时间 " + (i + 1)}
+                className="input time-field"
+                type="time"
+                value={time}
+                disabled={busy}
+                onChange={(e) => setDraftTimes(dailyTimes.map((v, j) => (i === j ? e.target.value : v)))}
+              />
+              <button
+                className="btn btn-ghost"
+                aria-label={"移除时刻 " + (i + 1)}
+                disabled={busy}
+                onClick={() => setDraftTimes(dailyTimes.filter((_, j) => i !== j))}
+              >
+                移除
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {invalidTimes && (
+        <p role="status" className="help-text">
+          请选择完整且不重复的收集时刻。
+        </p>
+      )}
+      {daily && (
+        <p className="help-text">
+          遵守各来源设置的最短间隔。错过多个时刻时，恢复运行后收集一次。临时失败的来源会单独重试。
+        </p>
+      )}
       <p className="help-text">
         {windows
           ? "按这台电脑的本地时间执行。关闭窗口后，zhaoxi 会留在系统托盘。右键单击托盘图标可退出。"
           : "按这台电脑的本地时间执行。关闭窗口后服务会留在菜单栏，退出应用后停止。"}
-        {jobs.lastRun && `最近运行于 ${jobs.lastRun}。`}
+        {jobs.lastRun && `最近运行的时段为 ${jobs.lastSlot?.replace("T", " ") || jobs.lastRun}。`}
       </p>
       {message && <Notice {...message} onDismiss={() => setMessage(null)} />}
     </div>
@@ -509,9 +623,9 @@ function Connections() {
   return (
     <div className="form-stack">
       <p className="help-text">
-        在 T3 Code、Orca 或其他编程助手中添加
-        zhaoxi，就可以按条目读取原文、译文和笔记，并将调研结论写回书库。
+        在 T3 Code、Orca 或其他编程助手中添加 zhaoxi。可以分别设置两个本机接口的访问范围。
       </p>
+      <McpControls />
       {endpoints.map(([label, value]) => (
         <div key={label} className="field">
           {label}
@@ -599,6 +713,7 @@ export function SettingsDialog(props: Props) {
           (models ? <Models models={models} onModels={props.onModels} /> : <p>正在读取模型服务…</p>)}
         {page === "jobs" && <JobSettings {...props} />}
         {page === "mcp" && <Connections />}
+        {page === "backup" && <BackupSettings />}
       </div>
     </Dialog>
   );

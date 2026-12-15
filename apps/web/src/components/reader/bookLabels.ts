@@ -1,3 +1,7 @@
+import {
+  structuralTags,
+  retainStructuralTags,
+} from "../../../../../packages/research-library/src/entryTags.ts";
 /** Keep the catalog title searchable, but omit store advertising on small spines. */
 export function shortBookTitle(title: string) {
   if (title.length < 24 || !/[（(](?:套装|全套|全\d+册|合集)[^）)]*[）)]/u.test(title)) return title;
@@ -14,20 +18,8 @@ export function binding(title: string) {
   return ((hash ^ (hash >>> 16)) >>> 0) % 9;
 }
 
-const relayTags = new Set([
-  "vps-sync",
-  "vps-book",
-  "vps-bilingual",
-  "vps-layout-2",
-  "vps-page-translations",
-  "vps-paper",
-]);
-function relayMetadata(tags: readonly string[]) {
-  return tags.includes("vps-sync") ? tags.filter((tag) => relayTags.has(tag)) : [];
-}
-
 export function editableBookTags(tags: readonly string[]) {
-  const reserved = new Set(relayMetadata(tags));
+  const reserved = new Set(structuralTags(tags));
   return tags.filter((tag) => !reserved.has(tag)).join("，");
 }
 
@@ -37,5 +29,5 @@ export function mergeBookTags(tags: readonly string[], draft: string) {
     .split(/[,，、\n]/u)
     .map((tag) => tag.trim())
     .filter(Boolean);
-  return [...new Set([...relayMetadata(tags), ...additions])];
+  return retainStructuralTags(tags, additions);
 }

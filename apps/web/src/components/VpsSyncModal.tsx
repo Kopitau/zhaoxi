@@ -1,3 +1,5 @@
+import { subjectLabels } from "../../../../packages/research-library/src/intake.ts";
+import { CoordinationSettings } from "./CoordinationSettings.tsx";
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { mobilePairingCode } from "./pairingCode.ts";
@@ -38,9 +40,17 @@ type DeviceAction = "approve" | "deny" | "revoke";
 const options = [
   ["syncIntel", "资讯、简报与关注规则", "含原文摘录、关联的双语全文。采编对话保留在本机。"],
   ["syncLibrary", "书库目录与双语正文", "含原文段落、机器翻译和手工改译。"],
-  ["syncOriginals", "上传文献原件", "保存完整 PDF、EPUB 和文章，供其他设备下载。"],
+  [
+    "syncOriginals",
+    "上传文献原件",
+    "支持 PDF、EPUB 和完整的文章或纯文本正文。Office、音视频、附件和分页文稿的原件请使用备份迁移。",
+  ],
   ["syncProgress", "同步本机阅读进度", "翻页后自动上传位置和百分比。遇到其他设备的新进度会先核对。"],
-  ["syncNotes", "上传本机笔记与批注", "含 Markdown、文档笔记、段落批注、标记与术语备注。"],
+  [
+    "syncNotes",
+    "上传本机笔记与批注",
+    "含 Markdown、TXT、Office、HTML、字幕及媒体文稿的目录与可同步文字，另含笔记、批注、标记和术语备注。分页文稿同样需要勾选。",
+  ],
 ] as const;
 const direction = { push_and_pull: "双向同步", pull_only: "仅拉取", push_only: "仅推送" };
 const actionNames = { approve: "批准", deny: "拒绝", revoke: "撤销" };
@@ -67,6 +77,7 @@ export function VpsSyncModal({
     else setTab("sync");
   }
   const [showCode, setShowCode] = useState(false);
+  const [confirmFocus, setConfirmFocus] = useState<string | null>(null);
   const [action, setAction] = useState<{
     device: VpsSyncDevice;
     action: DeviceAction;
@@ -141,11 +152,23 @@ export function VpsSyncModal({
     }
   }
   function patch(next: Partial<SyncConfig>) {
-    if (draft) setDraft({ ...draft, ...next });
+    setConfirmFocus(null);
+    if (draft) {
+      const cfg = { ...draft, ...next };
+      if (
+        !cfg.enabled ||
+        !cfg.syncIntel ||
+        cfg.syncMode !== "push_and_pull" ||
+        cfg.vpsUrl !== status?.config.vpsUrl
+      )
+        cfg.coordinateIntel = false;
+      setDraft(cfg);
+    }
     setResult(null);
   }
   const changed = !!draft && (JSON.stringify(draft) !== JSON.stringify(status?.config) || !!token || clear);
   const sameServer = status?.config.vpsUrl === draft?.vpsUrl.trim().replace(/\/+$/u, "");
+  const replacingConnection = !!status?.config.hasDeviceToken && (!sameServer || clear || !!token.trim());
   const canAuth =
     !!draft?.vpsUrl.trim() && (!!token.trim() || (!clear && sameServer && draft.hasDeviceToken));
   const uploadAllowed = draft?.syncMode !== "pull_only" && status?.deviceRole !== "mobile";
@@ -218,6 +241,7 @@ export function VpsSyncModal({
               onClick={() => {
                 setTab(k!);
                 setShowCode(false);
+                setConfirmFocus(null);
                 setResult(null);
                 setAction(null);
               }}
@@ -226,6 +250,11 @@ export function VpsSyncModal({
             </button>
           ))}
         </div>
+        {replacingConnection && tab !== "devices" && (
+          <p className="help-text" role="status">
+            更换服务器、服务路径或设备令牌后，会关闭自动同步并清空同步范围。请先保存连接，再为新目标选择同步内容和方向。
+          </p>
+        )}
         {result && <Notice {...result} onDismiss={() => setResult(null)} />}
         {!draft || !status ? (
           <p>{result ? "无法读取同步设置" : "正在读取同步设置…"}</p>
@@ -239,23 +268,104 @@ export function VpsSyncModal({
                       <input
                         type="checkbox"
                         className="switch"
-                        checked={draft.enabled}
+                        checked={!replacingConnection && draft.enabled}
+                        disabled={replacingConnection}
                         onChange={(e) => patch({ enabled: e.target.checked })}
                       />
                       自动同步
                     </label>
                     <span className="spacer" />
                     <span className="help-text" role="status">
-                      {changed ? (draft.enabled ? "保存后生效" : "修改待保存") : syncLabel(status)}
+                      {replacingConnection
+                        ? "请先保存连接"
+                        : changed
+                          ? draft.enabled
+                            ? "保存后生效"
+                            : "修改待保存"
+                          : syncLabel(status)}
                     </span>
                   </div>
                   {status.lastError && <Notice error text={`上次尝试未完成。 ${status.lastError}`} />}
+                  {!changed && status.focusConflict && (
+                    <details className="manual-connection">
+                      <summary>关注规则不同，已保留两端的选择</summary>
+                      {(
+                        [
+                          ["本机", status.focusConflict.current],
+                          ["云端", status.focusConflict.incoming],
+                        ] as const
+                      ).map(([label, focus]) => (
+                        <p key={label}>
+                          <b>{label}</b> ·{" "}
+                          {focus.focusTopics
+                            .map(
+                              (t) =>
+                                t.label +
+                                "（权重 " +
+                                t.weight +
+                                (t.quota ? "，每期 " + t.quota + " 篇" : "") +
+                                (t.expiresAt ? "，至 " + t.expiresAt.slice(0, 10) : "") +
+                                "）",
+                            )
+                            .join("、") || "无主题"}
+                          <br />
+                          严格匹配{focus.strictFocus ? "开启" : "关闭"} · 排除词{" "}
+                          {focus.excludedTopics.join("、") || "无"}
+                          <br />
+                          排除主题{" "}
+                          {focus.blockedSubjects === undefined
+                            ? "旧版未设置，填入时保留本机选择"
+                            : focus.blockedSubjects.map((id) => subjectLabels[id]).join("、") || "无"}
+                          <br />
+                          检查来源摘录 ·{" "}
+                          {focus.blockedSubjectsInExcerpt === undefined
+                            ? "保留本机选择"
+                            : focus.blockedSubjectsInExcerpt
+                              ? "开启"
+                              : "关闭"}
+                        </p>
+                      ))}
+                      <p className="help-text">
+                        可保持各自设置，或在「采编偏好 →
+                        关注主题」查看并填入云端规则。更新云端只替换上面显示的关注规则。
+                      </p>
+                      {confirmFocus === status.focusConflict.confirmation ? (
+                        <div className="row wrap">
+                          <button
+                            className="btn btn-primary"
+                            disabled={busy}
+                            onClick={() =>
+                              void run(async () => {
+                                receive(await wagentApi.publishSharedFocus(confirmFocus));
+                                setConfirmFocus(null);
+                                setResult({ text: "已将本机关注规则保存到云端。" });
+                              })
+                            }
+                          >
+                            确认替换云端关注规则
+                          </button>
+                          <button className="btn" onClick={() => setConfirmFocus(null)}>
+                            取消
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          className="btn"
+                          disabled={busy}
+                          onClick={() => setConfirmFocus(status.focusConflict!.confirmation)}
+                        >
+                          用本机关注规则更新云端
+                        </button>
+                      )}
+                    </details>
+                  )}
                   <div className="field-pair">
                     <label className="field">
                       同步方向
                       <select
                         className="select"
-                        value={draft.syncMode}
+                        value={replacingConnection ? "pull_only" : draft.syncMode}
+                        disabled={replacingConnection}
                         onChange={(e) => patch({ syncMode: e.target.value as SyncConfig["syncMode"] })}
                       >
                         {Object.entries(direction).map(([k, v]) => (
@@ -286,8 +396,10 @@ export function VpsSyncModal({
                         <label key={key} className="source-row check-label">
                           <input
                             type="checkbox"
-                            checked={draft[key]}
-                            disabled={extra && (!uploadAllowed || !draft.syncLibrary)}
+                            checked={!replacingConnection && draft[key]}
+                            disabled={
+                              replacingConnection || (extra && (!uploadAllowed || !draft.syncLibrary))
+                            }
                             onChange={(e) => patch({ [key]: e.target.checked })}
                           />
                           <span>
@@ -302,6 +414,12 @@ export function VpsSyncModal({
                   <p className="help-text">
                     配对后可在手机上续读和批注。上传原件、进度与笔记需开启书库同步。问答记录保留在本机。
                   </p>
+                  <CoordinationSettings
+                    status={status}
+                    draft={draft}
+                    disabled={busy || !!token || clear || !sameServer}
+                    patch={patch}
+                  />
                   {!canAuth ? (
                     <button className="btn btn-primary" onClick={() => setTab("connection")}>
                       {status.pairing ? "查看配对申请" : "连接这台电脑"}
@@ -313,7 +431,11 @@ export function VpsSyncModal({
                       !draft.syncOriginals ||
                       !draft.syncNotes ||
                       draft.syncMode !== "push_and_pull") && (
-                      <button className="btn" disabled={busy} onClick={chooseReadingSync}>
+                      <button
+                        className="btn"
+                        disabled={busy || replacingConnection}
+                        onClick={chooseReadingSync}
+                      >
                         选中原件、进度和笔记双向同步
                       </button>
                     )
@@ -425,7 +547,10 @@ export function VpsSyncModal({
                         placeholder={
                           draft.hasDeviceToken && sameServer ? "已保存，留空沿用" : "仅填写这台电脑的令牌"
                         }
-                        onChange={(e) => setToken(e.target.value)}
+                        onChange={(e) => {
+                          setToken(e.target.value);
+                          if (e.target.value.trim()) patch({ coordinateIntel: false });
+                        }}
                       />
                     </label>
                     {draft.hasDeviceToken && (
@@ -654,9 +779,15 @@ export function VpsSyncModal({
                     disabled={
                       busy ||
                       !changed ||
-                      (draft.enabled && !canAuth) ||
+                      (!replacingConnection &&
+                        draft.enabled &&
+                        (!canAuth || (!draft.syncIntel && !draft.syncLibrary))) ||
                       draft.pollIntervalMs < 5000 ||
-                      draft.pollIntervalMs > 300000
+                      draft.pollIntervalMs > 300000 ||
+                      (draft.coordinateIntel &&
+                        (!Number.isInteger(draft.coordinationLimit) ||
+                          draft.coordinationLimit < 1 ||
+                          draft.coordinationLimit > 50))
                     }
                     onClick={() =>
                       void run(async () => {
@@ -666,16 +797,23 @@ export function VpsSyncModal({
                           clearDeviceToken: clear,
                         });
                         receive(saved);
-                        if (saved.config.enabled && !status.config.enabled) revealProgress();
-                        setResult({ text: "同步设置已保存。" });
+                        const reset = saved.config.connectionId !== status.config.connectionId;
+                        if (reset || (saved.config.enabled && !status.config.enabled)) revealProgress();
+                        setResult({
+                          text: reset
+                            ? "连接已更换，自动同步已关闭。请为新连接重新选择方向和同步范围。"
+                            : "同步设置已保存。",
+                        });
                       })
                     }
                   >
                     {busy
                       ? "处理中…"
-                      : draft.enabled && !status.config.enabled
-                        ? "保存并开始同步"
-                        : "保存设置"}
+                      : replacingConnection
+                        ? "保存连接"
+                        : draft.enabled && !status.config.enabled
+                          ? "保存并开始同步"
+                          : "保存设置"}
                   </button>
                 </div>
               )}

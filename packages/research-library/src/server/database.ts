@@ -23,6 +23,8 @@ import {
   LIBRARY_FEED_MAX_ITEMS_PER_RUN,
   LIBRARY_FEED_MIN_INTERVAL_MINUTES,
   LIBRARY_MAX_DRAFT_ITEMS,
+  LIBRARY_MAX_BODY_CHARS,
+  LIBRARY_PDF_MAX_EXTRACT_CHARS,
   LIBRARY_MAX_LIST_LIMIT,
   LIBRARY_MCP_DEFAULT_READ_CHARS,
   LIBRARY_MCP_MAX_READ_CHARS,
@@ -86,6 +88,8 @@ import {
   type UpsertStudyPlanInput,
   type UpsertStudySubjectInput,
 } from "../types.ts";
+import { createStudyPractice, migrateStudyPractice } from "./studyPractice.ts";
+import { createResourceStore, migrateResources, type ResourceSet } from "./libraryResources.ts";
 import { createJobStore, migrateBackgroundJobs } from "./backgroundJobs.ts";
 import { isValidBlobSha256, resolveBlobPath } from "./blobs.ts";
 import { createWagentStorageMethods, migrateWagentWindowTables } from "./wagentStorage.ts";
@@ -100,7 +104,7 @@ import {
   validateTextImportFile,
 } from "../validation.ts";
 
-const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 13;
 const MAX_QUERY_TERMS = 8;
 const MAX_MATCHED_PAGES_PER_SUMMARY = 8;
 const VALID_PAGE_STATUSES: ReadonlySet<string> = new Set(LIBRARY_PAGE_EXTRACTION_STATUSES);
@@ -235,6 +239,10 @@ export interface SavedReadingPosition {
 
 export interface LibraryDatabase {
   readonly jobs: ReturnType<typeof createJobStore>;
+  readonly studyPractice: ReturnType<typeof createStudyPractice>;
+  readonly resources: ReturnType<typeof createResourceStore>;
+  readonly saveWithResources: (input: SaveLibraryEntryInput, resources: ResourceSet) => LibraryEntry;
+  readonly snapshot: (destination: string) => Promise<number>;
   readonly dbPath: string;
   readonly ftsEnabled: boolean;
   readonly close: () => void;
@@ -257,6 +265,12 @@ export interface LibraryDatabase {
     entryId: string,
     range?: { readonly pageStart?: number | undefined; readonly pageEnd?: number | undefined },
   ) => ReadonlyArray<LibraryEntryPage>;
+  readonly saveRecognizedPages: (
+    id: string,
+    expectedRevision: number,
+    digest: string,
+    pages: readonly { page: number; text: string; confidence: number }[],
+  ) => void;
   readonly countBlobReferences: (sha256: string) => number;
   readonly listReferencedBlobSha256s: () => ReadonlySet<string>;
   readonly listEntries: (input?: ListLibraryEntriesInput) => ListLibraryEntriesResult;
@@ -298,7 +312,7 @@ export interface LibraryDatabase {
     readonly modelId?: string | undefined;
   }) => LibraryReadingInsight;
   readonly getReadingPreference: (scopeKey: string) => string | null;
-  readonly setReadingPreference: (scopeKey: string, valueJson: string) => void;
+  readonly setReadingPreference: (scopeKey: string, valueJson: string, expectedValue?: string | null) => void;
   readonly getReadingNotesForMcp: (
     input: LibraryMcpReadingNotesInput,
   ) => LibraryMcpReadingNotesResult;
@@ -344,11 +358,12 @@ export interface LibraryDatabase {
   readonly updateStudyItemRecord: (input: UpdateStudyItemRecordInput) => StudyItem;
   readonly reorderStudyItems: (moduleId: string, orderedItemIds: ReadonlyArray<string>) => number;
   readonly ensureIntelSeeded: () => void;
-  readonly listIntelPortals: () => ReadonlyArray<IntelPortalRecord>;
+  readonly listIntelPortals: (options?: { includeArchived?: boolean }) => ReadonlyArray<IntelPortalRecord>;
   readonly getIntelPortal: (id: string) => IntelPortalRecord | null;
   readonly upsertIntelPortal: (input: UpsertIntelPortalRecordInput) => IntelPortalRecord;
   readonly toggleIntelPortal: (id: string, enabled: boolean) => IntelPortalRecord;
   readonly deleteIntelPortal: (id: string) => boolean;
+  readonly restoreIntelPortal: (id: string) => IntelPortalRecord;
   readonly recordIntelPortalRun: (input: {
     readonly id: string;
     readonly status: IntelPortalStatus;
@@ -405,6 +420,7 @@ export interface LibraryDatabase {
     readonly role: "user" | "assistant";
     readonly content: string;
     readonly proposedPatch?: IntelProfilePatchRecord | null | undefined;
+    readonly proposalBase?: { revision: number; portalRevision: string | null };
     readonly patchStatus?: "none" | "pending" | "applied" | "ignored" | undefined;
   }) => IntelDirectorMessageRecord;
   readonly listIntelDirectorMessages: (limit?: number) => ReadonlyArray<IntelDirectorMessageRecord>;
@@ -620,6 +636,8 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
       | undefined;
     const currentVersion = Number(versionRow?.user_version ?? 0);
 
+    if (currentVersion > SCHEMA_VERSION)
+      throw new LibraryValidationError("database", "书库由更新版本的朝夕创建，请更新应用后再打开。");
     if (currentVersion < SCHEMA_VERSION) {
       runInImmediateTransaction(db, () => {
         db.exec(`
@@ -767,11 +785,14 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
           ) STRICT;
         `);
         migrateWagentWindowTables(db);
+        migrateStudyPractice(db);
         migrateBackgroundJobs(db);
+        migrateResources(db);
         db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
       });
     }
 
+    const resources = createResourceStore(db);
     const jobs = createJobStore(db, (fn) => runInImmediateTransaction(db, fn));
     db.exec("CREATE INDEX IF NOT EXISTS idx_intel_items_library ON intel_items(saved_entry_id) WHERE saved_entry_id IS NOT NULL");
     db.exec(`CREATE INDEX IF NOT EXISTS idx_reading_personal ON reading_paragraphs(entry_id)
@@ -976,6 +997,9 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
       listAllEntrySummaries,
     });
 
+    const ocrPageIds = db.prepare(
+      "SELECT kind FROM reading_insights WHERE entry_id=? AND kind GLOB 'ocr:[0-9]*' AND model_id='tesseract-local'",
+    );
     const getEntryPages = (
       entryId: string,
       range?: { readonly pageStart?: number | undefined; readonly pageEnd?: number | undefined },
@@ -988,12 +1012,61 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
             Math.max(1, Math.floor(range?.pageEnd ?? 1_000_000)),
           )
         : selectPagesByEntryIdStmt.all(entryId)) as unknown as ReadonlyArray<PageRow>;
+      const recognized = new Set(ocrPageIds.all(entryId).map((row) => Number(String(row.kind).slice(4))));
       return rows.map((row) => ({
+        ...(recognized.has(row.physical_page) ? { ocr: true } : {}),
         physicalPage: row.physical_page,
         text: row.text,
         extractionStatus: row.extraction_status as LibraryPageExtractionStatus,
       }));
     };
+
+    const saveRecognizedPages: LibraryDatabase["saveRecognizedPages"] = (id, revision, digest, recognized) =>
+      runInImmediateTransaction(db, () => {
+        const entry = getEntry(id);
+        if (!entry) throw new LibraryNotFoundError(id);
+        if (entry.kind !== "pdf" || entry.revision !== revision || !digest || entry.blobSha256 !== digest)
+          throw new LibraryEditConflictError(id, revision, entry.revision);
+        if (!recognized.length) throw new LibraryValidationError("pages", "没有识别到可保存的正文。");
+        const update = db.prepare(`UPDATE entry_pages SET text=?, extraction_status='ok'
+          WHERE entry_id=? AND physical_page=? AND extraction_status='empty_scan' AND trim(text)=''`);
+        const mark = db.prepare(`INSERT OR REPLACE INTO reading_insights
+          (entry_id,kind,payload_json,model_id,updated_at) VALUES (?,?,?,'tesseract-local',?)`);
+        const timestamp = now().toISOString();
+        for (const row of recognized) {
+          const text = row.text.trim();
+          if (
+            !text ||
+            text.includes("\0") ||
+            !Number.isSafeInteger(row.page) ||
+            update.run(text, id, row.page).changes !== 1
+          )
+            throw new LibraryValidationError("page", "只可向尚无正文的扫描页添加识别结果。");
+          mark.run(id, "ocr:" + row.page, JSON.stringify({ confidence: row.confidence }), timestamp);
+        }
+        const pages = getEntryPages(id);
+        if (pages.reduce((sum, p) => sum + p.text.length, 0) > LIBRARY_PDF_MAX_EXTRACT_CHARS)
+          throw new LibraryValidationError("pages", "识别结果超过书库可存储的页文字上限。");
+        const body = pages
+          .filter((p) => p.text)
+          .map((p) => `[p.${p.physicalPage}]\n${p.text}`)
+          .join("\n\n");
+        // Preserve nonstandard bodies on older imported copies. Full-text search
+        // indexes the individual pages independently of the preview field.
+        const preview =
+          !entry.body || /^\[p\.\d+\]/u.test(entry.body) ? body.slice(0, LIBRARY_MAX_BODY_CHARS) : entry.body;
+        db.prepare("UPDATE entries SET body=?, updated_at=?, revision=revision+1 WHERE id=?").run(
+          preview,
+          timestamp,
+          id,
+        );
+        db.prepare(
+          "DELETE FROM reading_insights WHERE entry_id=? AND kind IN ('skim5','quiz5','figure_guides')",
+        ).run(id);
+        db.prepare("DELETE FROM background_jobs WHERE lane='entry' AND target_id=? AND state='complete'").run(
+          id,
+        );
+      });
 
     const countBlobReferences = (sha256: string): number => {
       const row = countBlobReferencesStmt.get(sha256) as { readonly count: number } | undefined;
@@ -1019,7 +1092,11 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
 
     const saveEntry = (input: SaveLibraryEntryInput): LibraryEntry => persistEntry(input);
 
-    const persistEntry = (input: SaveLibraryEntryInput, projection?:UpgradeProjection): LibraryEntry => {
+    const persistEntry = (
+      input: SaveLibraryEntryInput,
+      projection?: UpgradeProjection,
+      attachments?: ResourceSet,
+    ): LibraryEntry => {
       const kind = validateLibraryKind(input.kind);
       const title = normalizeLibraryTitle(input.title);
       const url = normalizeLibraryUrl(input.url);
@@ -1164,6 +1241,7 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
             insertPageStmt.run(id, page.physicalPage, page.text, page.extractionStatus);
           }
           wagentStorage.insertEntryChapters(id, input.chapters);
+          if (attachments) resources.attach(id, attachments);
           if (idempotencyKey) {
             db.prepare("INSERT INTO library_idempotency (key, entry_id, result_json, created_at) VALUES (?, ?, ?, ?)")
               .run(idempotencyKey, id, JSON.stringify({ importHash }), timestamp);
@@ -1314,6 +1392,7 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
       const hasTitle = input.title !== undefined;
       const hasUrl = input.url !== undefined;
       const hasBody = input.body !== undefined;
+      const textPages = input.textPages === undefined ? undefined : validatePages(input.textPages);
       const hasNote = input.note !== undefined;
       const hasTags = input.tags !== undefined;
 
@@ -1355,7 +1434,24 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
             }
           }
 
-          if (finalBody !== current.body) {
+          if (textPages) {
+            const local = resources.list(id);
+            const editable =
+              (current.kind === "video" && local.some((file) => file.role === "media")) ||
+              current.kind === "note" ||
+              (current.kind === "file" &&
+                local.some((file) => file.role === "source" && /\.(?:md|markdown)$/iu.test(file.name)));
+            if (!hasBody || !editable || textPages.some((page, index) => page.physicalPage !== index + 1))
+              throw new LibraryValidationError("pages", "只能替换本地文稿的连续分页。");
+            deletePagesByEntryStmt.run(id);
+            for (const page of textPages)
+              insertPageStmt.run(id, page.physicalPage, page.text, page.extractionStatus);
+            db.prepare("UPDATE entries SET page_count=? WHERE id=?").run(textPages.length, id);
+            db.prepare(
+              "UPDATE reading_positions SET physical_page=1,location_json=NULL WHERE entry_id=? AND physical_page>?",
+            ).run(id, Math.max(1, textPages.length));
+          }
+          if (textPages || finalBody !== current.body) {
             db.prepare(
               "DELETE FROM reading_insights WHERE entry_id=? AND kind IN ('skim5','quiz5','figure_guides')",
             ).run(id);
@@ -2014,6 +2110,12 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
       const timestamp = now().toISOString();
 
       return runInImmediateTransaction(db, () => {
+        if (input.expectedRevision !== undefined) {
+          const latest = getEntry(input.entryId);
+          if (!latest) throw new LibraryNotFoundError(input.entryId);
+          if (latest.revision !== input.expectedRevision)
+            throw new LibraryEditConflictError(input.entryId, input.expectedRevision, latest.revision);
+        }
         const existing = db
           .prepare(
             `SELECT blob_sha256, anchor_algo_version, quote, note, marked, highlighted,
@@ -2264,13 +2366,20 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
       return row?.value_json ?? null;
     };
 
-    const setReadingPreference = (scopeKey: string, valueJson: string): void => {
+    const setReadingPreference = (
+      scopeKey: string,
+      valueJson: string,
+      expectedValue?: string | null,
+    ): void => {
       const key = scopeKey.trim();
       if (!key || key.length > 128) {
         throw new LibraryValidationError("scopeKey", "scopeKey must be 1-128 chars.");
       }
       const timestamp = now().toISOString();
       runInImmediateTransaction(db, () => {
+        if (expectedValue !== undefined && getReadingPreference(key) !== expectedValue) {
+          throw new LibraryValidationError("scopeKey", "本机设置刚刚被修改，请刷新后重新确认。");
+        }
         db.prepare(
           `INSERT INTO reading_preferences (scope_key, value_json, updated_at)
            VALUES (?, ?, ?)
@@ -2928,6 +3037,10 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
 
     return {
       jobs,
+      studyPractice: createStudyPractice(db, (fn) => runInImmediateTransaction(db, fn), now),
+      resources,
+      snapshot: (destination) => NodeSqlite.backup(db, destination),
+      saveWithResources: (input, attachments) => persistEntry(input, undefined, attachments),
       dbPath,
       ftsEnabled,
       close,
@@ -2944,6 +3057,7 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
       getChapterLocations,
       getEntryChapters: wagentStorage.getEntryChapters,
       getEntryPages,
+      saveRecognizedPages,
       countBlobReferences,
       listReferencedBlobSha256s,
       listEntries,
@@ -2989,6 +3103,7 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
       upsertIntelPortal: wagentStorage.upsertIntelPortal,
       toggleIntelPortal: wagentStorage.toggleIntelPortal,
       deleteIntelPortal: wagentStorage.deleteIntelPortal,
+      restoreIntelPortal: wagentStorage.restoreIntelPortal,
       recordIntelPortalRun: wagentStorage.recordIntelPortalRun,
       getIntelProfile: wagentStorage.getIntelProfile,
       listIntelProfileRevisions: wagentStorage.listIntelProfileRevisions,

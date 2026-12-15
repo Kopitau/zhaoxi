@@ -141,8 +141,23 @@ describe("M2 Engines: Intel Director, DeepRead Pre-translation & Streaming Q&A, 
       body: JSON.stringify({ message: "重点增加 AI4Science 方向", autoApply: true }),
     });
     expect(dirRes.status).toBe(200);
-    const dirJson = (await dirRes.json()) as { appliedRevision: number | null };
-    expect(dirJson.appliedRevision).toBeGreaterThanOrEqual(2);
+    // Even old clients setting autoApply=true cannot authorize a generated patch.
+    const dirJson = (await dirRes.json()) as {
+      appliedRevision: number | null;
+      assistantMessage: { id: string; proposedPatch: unknown };
+    };
+    expect(dirJson.appliedRevision).toBeNull();
+    expect(runtime.db.getIntelProfile().revision).toBe(1);
+    const applied = await fetch(`${server.baseUrl}/api/intel/profile/apply`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        baseRevision: 1,
+        messageId: dirJson.assistantMessage.id,
+        patch: dirJson.assistantMessage.proposedPatch,
+      }),
+    });
+    expect(applied.ok).toBe(true);
 
     const boot = (await (await fetch(`${server.baseUrl}/api/intel/bootstrap`)).json()) as {
       profile: { currentFocus: Array<{ id: string }> };
@@ -282,6 +297,9 @@ describe("M2 Engines: Intel Director, DeepRead Pre-translation & Streaming Q&A, 
             JSON.stringify({ id: "dev_mob", name: "vivo Torto", code: "", status: "active", role: "mobile" }),
             { status: 200 },
           );
+        }
+        if (apiPath === "/api/v1/hub/bilingual" && u.searchParams.has("key")) {
+          return Response.json({ status: 404, code: "not_found" }, { status: 404 });
         }
         if (apiPath === "/api/v1/hub/mac/sync-bilingual") {
           const body = JSON.parse(String(init?.body ?? "{}")) as { bundles?: unknown[] };

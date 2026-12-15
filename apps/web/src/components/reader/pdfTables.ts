@@ -4,6 +4,7 @@ const label = /(?:\bTable|表格?)\s*([A-Z]?\d+)\s*[.:：。](?!\d)/iu;
 
 export interface PdfTable {
   rows: readonly DocumentParagraph[];
+  primary: DocumentParagraph;
   original: string;
   translation: string;
   caption: string;
@@ -23,7 +24,7 @@ function isHeader(text: string) {
   return (
     text.length < 110 &&
     !/[.。!?]$/u.test(text.trim()) &&
-    /%|\b(?:method|mean|score|variant|pairwise|overall|system)\b/iu.test(text)
+    /%|^(?:方法|模型)$|\b(?:method|mean|score|variant|pairwise|overall|system)\b/iu.test(text)
   );
 }
 
@@ -36,7 +37,8 @@ export function pdfTables(paragraphs: readonly DocumentParagraph[]) {
     const part = (index: number) => {
       const row = paragraphs[index];
       return row?.physicalPage === paragraph.physicalPage &&
-        row.kind === "paragraph" &&
+        (row.kind === "paragraph" ||
+          (row.kind === "heading" && /^(?:method|variant|system|方法|模型)$/iu.test(row.original.trim()))) &&
         !result.has(row.anchor) &&
         !label.test(row.original)
         ? row.original
@@ -58,7 +60,12 @@ export function pdfTables(paragraphs: readonly DocumentParagraph[]) {
     }
     if (start >= end) return;
     const rows = paragraphs.slice(start, end);
-    if (rows.slice(1).some((r) => r.note || r.marked || r.edited || r.highlighted)) return;
+    // A standalone table label like “Method” can be tagged as a section heading
+    // by the PDF extractor. Keep it in the crop while selecting the first data
+    // paragraph for keyboard actions, annotations and progress.
+    const primary = rows.find((r) => r.kind === "paragraph");
+    if (!primary || rows.some((r) => r !== primary && (r.note || r.marked || r.edited || r.highlighted)))
+      return;
     const original = rows.map((r) => r.original).join("\n");
     if (values(original) < 4) return;
     const translation = rows.some((r) => r.translation)
@@ -69,14 +76,15 @@ export function pdfTables(paragraphs: readonly DocumentParagraph[]) {
     );
     const table = {
       rows,
+      primary,
       original,
       translation,
       caption: tail ? paragraph.original.slice(match.index) : "",
       translatedCaption:
         tail && translatedLabel
           ? paragraph.translation.slice(translatedLabel.index)
-          : rows[0]?.edited
-            ? rows[0].translation
+          : primary.edited
+            ? primary.translation
             : "",
     };
     for (const row of rows) result.set(row.anchor, table);

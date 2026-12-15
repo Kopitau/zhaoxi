@@ -47,6 +47,16 @@ function fixture(requestHop: FetchWebArticleOptions["requestHop"], spawner: CliS
     },
   });
   db.ensureIntelSeeded();
+  // The legacy queue scenarios exercise unlimited collection, including
+  // unmatched headlines. Fresh-library defaults are covered separately.
+  db.applyIntelProfilePatch({
+    baseRevision: db.getIntelProfile().revision,
+    patch: {
+      summary: "Collect all test fixtures",
+      digestFormatPatch: { strictFocus: false, blockedSubjects: [] },
+    },
+  });
+  db.setReadingPreference("jobs:screenBeforeModel", "false");
   for (const portal of db.listIntelPortals()) db.toggleIntelPortal(portal.id, false);
   const source = intel.upsertPortal({
     category: "blog",
@@ -176,7 +186,14 @@ describe("automatic Chinese curation and document queue", () => {
     try {
       const result = await f.intel.refresh();
       expect(result.fetchedCount).toBe(30);
-      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().failed).toBe(30));
+      await vi.waitFor(() =>
+        expect(f.intel.getBackgroundStatus()).toMatchObject({
+          failed: 6,
+          remaining: 24,
+          resumeAt: expect.any(Number),
+        }),
+      );
+      expect(f.db.jobs.restore("curate").filter((job) => job.state === "pending")).toHaveLength(24);
       fail = false;
       f.intel.retryFailed();
       await vi.waitFor(() => expect(f.reading.getBackgroundStatus().completed).toBe(30));
@@ -204,9 +221,7 @@ describe("automatic Chinese curation and document queue", () => {
     const f = fixture(
       async ({ url }) =>
         url.pathname === "/rss"
-          ? response(
-              "<rss><item><title>A study</title><link>https://example.org/article</link></item></rss>",
-            )
+          ? response("<rss><item><title>A study</title><link>https://example.org/article</link></item></rss>")
           : response("The actual paper body goes here."),
       async (input) => {
         if (!first) return model(input);
@@ -663,22 +678,30 @@ describe("automatic Chinese curation and document queue", () => {
   });
 });
 
-it("strict mode removes off-topic results before full-text download and retains the originals", async()=>{
- const f=fixture(async ({url})=>{
-   if(url.pathname!=="/rss")throw Error("unexpected download");
-   return response("<rss><item><title>Databases</title><link>https://example.org/db</link></item></rss>","application/xml");
- });
- try{
-   const old=f.db.getIntelProfile();
-   f.intel.applyProfilePatch({baseRevision:old.revision,patch:{summary:"测试",digestFormatPatch:{strictFocus:true,excludedTopics:["databases"]}}});
-   await f.intel.refresh();
-   await vi.waitFor(()=>expect(f.intel.getBackgroundStatus().completed).toBe(1));
-   expect(f.intel.listDistinctItems({limit:5,offset:0})).toHaveLength(0);
-   expect(f.db.getLatestIntelBrief()?.itemIds).toEqual([]);
-   expect(f.db.listIntelItems()[0]?.savedEntryId).toBeNull();
-   f.intel.rollbackProfile(old.revision);
-   expect(f.intel.listDistinctItems({limit:5,offset:0})).toHaveLength(1);
- }finally{f.close();}
+it("strict mode removes off-topic results before full-text download and retains the originals", async () => {
+  const f = fixture(async ({ url }) => {
+    if (url.pathname !== "/rss") throw Error("unexpected download");
+    return response(
+      "<rss><item><title>Databases</title><link>https://example.org/db</link></item></rss>",
+      "application/xml",
+    );
+  });
+  try {
+    const old = f.db.getIntelProfile();
+    f.intel.applyProfilePatch({
+      baseRevision: old.revision,
+      patch: { summary: "测试", digestFormatPatch: { strictFocus: true, excludedTopics: ["databases"] } },
+    });
+    await f.intel.refresh();
+    expect(f.intel.getBackgroundStatus()).toMatchObject({ completed: 0, remaining: 0, failed: 0 });
+    expect(f.intel.listDistinctItems({ limit: 5, offset: 0 })).toHaveLength(0);
+    expect(f.db.getLatestIntelBrief()?.itemIds).toEqual([]);
+    expect(f.db.listIntelItems()[0]?.savedEntryId).toBeNull();
+    f.intel.rollbackProfile(old.revision);
+    expect(f.intel.listDistinctItems({ limit: 5, offset: 0 })).toHaveLength(1);
+  } finally {
+    f.close();
+  }
 });
 
 it("collects current and archival ICML without excluding a custom Chinese topic before curation", async () => {
@@ -915,3 +938,467 @@ it("keeps historical matches through a topic rename and rollback", () => {
     f.close();
   }
 });
+
+import { collectPublicSource } from "./intelEngine.ts";
+import { portalHealth, recordHealth } from "./portalHealth.ts";
+it("starts fresh profiles with sources disabled, preserves explicit changes and bounds retained health history", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zx-sources-"));
+  const dbPath = path.join(dir, "library.sqlite");
+  let db = openLibraryDatabase({ dbPath });
+  try {
+    const rows = db.listIntelPortals();
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.some((p) => p.enabled)).toBe(false);
+    const first = db.toggleIntelPortal(rows[0]!.id, true);
+    for (let i = 0; i < 95; i++) recordHealth(db, first, "ok", i);
+    expect(portalHealth(db, first).history).toHaveLength(90);
+    db.close();
+    db = openLibraryDatabase({ dbPath });
+    expect(
+      db
+        .listIntelPortals()
+        .filter((p) => p.enabled)
+        .map((p) => p.id),
+    ).toEqual([first.id]);
+    expect(portalHealth(db, first).history[0]?.count).toBe(5);
+    expect(portalHealth(db, { ...first, target: "https://new.example.org/" }).history).toEqual([]);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("distinguishes empty arXiv days from invalid pages, rate limiting and recovery without duplicate entries", async () => {
+  const mock = vi.fn<NonNullable<FetchWebArticleOptions["requestHop"]>>();
+  mock
+    .mockResolvedValueOnce(
+      response("<rss version='2.0'><channel><title>arXiv</title></channel></rss>", "application/xml"),
+    )
+    .mockResolvedValueOnce(response("<html>Not a feed</html>", "text/html"))
+    .mockResolvedValueOnce({ statusCode: 429, headers: {}, body: Buffer.alloc(0) })
+    .mockResolvedValue(
+      response(
+        "<rss><channel><item><title>New paper</title><link>https://arxiv.org/abs/2612.12345</link></item></channel></rss>",
+        "application/xml",
+      ),
+    );
+  const f = fixture(mock);
+  try {
+    f.intel.setBackgroundPaused(true);
+    f.intel.togglePortal(f.source.id, false);
+    const source = f.intel.upsertPortal({
+      category: "paper",
+      adapter: "rss",
+      target: "https://rss.arxiv.org/rss/cs.LG",
+      name: "arXiv",
+      intervalMinutes: 15,
+    });
+    expect(
+      (await f.intel.refresh({ scheduled: true, skipPortalIds: new Set([source.id]) })).fetchedCount,
+    ).toBe(0);
+    expect(mock).not.toHaveBeenCalled();
+    expect((await f.intel.refresh()).ok).toBe(true);
+    expect(portalHealth(f.db, source).history.at(-1)?.state).toBe("empty");
+    await f.intel.refresh({ scheduled: true });
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect((await f.intel.refresh()).ok).toBe(false);
+    expect(portalHealth(f.db, source).history.at(-1)?.state).toBe("error");
+    expect((await f.intel.refresh()).ok).toBe(false);
+    expect(portalHealth(f.db, source).history.at(-1)?.state).toBe("limited");
+    await f.intel.refresh({ scheduled: true });
+    expect(mock).toHaveBeenCalledTimes(3);
+    expect((await f.intel.refresh()).fetchedCount).toBe(1);
+    await f.intel.refresh();
+    expect(f.db.listIntelItems()).toHaveLength(1);
+    expect(f.db.getIntelPortal(source.id)?.lastError).toBeNull();
+    expect(portalHealth(f.db, source).history.map((h) => h.state)).toEqual([
+      "empty",
+      "error",
+      "limited",
+      "ok",
+      "ok",
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+it("uses explicit positive and negative interests in the collector without creating local jobs", async () => {
+  const f = fixture(async () =>
+    response(
+      "<rss><channel>" +
+        ["Reinforcement learning for agents", "Database GRPO", "Other tool"]
+          .map(
+            (title, i) =>
+              "<item><title>" + title + "</title><link>https://example.org/study" + i + "</link></item>",
+          )
+          .join("") +
+        "</channel></rss>",
+      "application/xml",
+    ),
+  );
+  try {
+    const profile = f.db.getIntelProfile();
+    const result = await collectPublicSource({
+      portal: f.source,
+      profile: {
+        ...profile,
+        currentFocus: [{ id: "a", label: "RL", weight: 1, expiresAt: null }],
+        digestFormat: { ...profile.digestFormat, strictFocus: true, excludedTopics: ["Database"] },
+      },
+      options: f.fetchOptions,
+    });
+    expect(result.rows.map((r) => r.title)).toEqual(["Reinforcement learning for agents"]);
+    expect(f.db.listIntelItems()).toEqual([]);
+    expect(f.db.jobs.restore("curate")).toEqual([]);
+    expect(f.db.getLatestIntelBrief()).toBeNull();
+  } finally {
+    f.close();
+  }
+});
+
+it("rechecks exclusions before a paused intake can send a queued headline to the model", async () => {
+  const calls = vi.fn<CliSpawner>(model);
+  const f = fixture(
+    async () =>
+      response(
+        "<rss><item><title>Database overview</title><link>https://example.org/db</link></item></rss>",
+        "application/xml",
+      ),
+    calls,
+  );
+  try {
+    f.intel.setBackgroundPaused(true);
+    await f.intel.refresh();
+    expect(f.intel.getBackgroundStatus().remaining).toBe(1);
+    f.intel.applyProfilePatch({
+      baseRevision: f.db.getIntelProfile().revision,
+      patch: { summary: "排除", digestFormatPatch: { excludedTopics: ["database"] } },
+    });
+    f.intel.setBackgroundPaused(false);
+    await vi.waitFor(() => expect(f.intel.getBackgroundStatus().remaining).toBe(0));
+    expect(calls).not.toHaveBeenCalled();
+    expect(f.db.jobs.restore("curate")).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+it("does not overwrite a legacy arXiv abstract or its annotations when a PDF is recovered", async () => {
+  const f = fixture(async () => response("mock pdf", "application/pdf"));
+  try {
+    const url = "https://arxiv.org/abs/2612.01234";
+    const old = f.db.saveEntry({
+      kind: "web",
+      title: "Paper",
+      url,
+      body: "Abstract: example",
+      note: "Private note.",
+    });
+    const original = f.reading.getDocumentView(old.id)!.paragraphs[0]!;
+    f.reading.saveManualTranslation({
+      entryId: old.id,
+      physicalPage: 1,
+      anchor: original.anchor,
+      quote: original.original,
+      note: "私有批注",
+      translation: "手工译文",
+      highlighted: true,
+    });
+    const pdf = f.db.saveEntry({ kind: "pdf", title: "Full", pageCount: 1 });
+    const ingest = vi.spyOn(f.reading, "ingestPdfBuffer").mockResolvedValue(pdf);
+    const result = await f.reading.saveUrl({ url, autoPretranslate: false });
+    expect(ingest).toHaveBeenCalledWith(expect.objectContaining({ url: "https://arxiv.org/pdf/2612.01234" }));
+    expect(result.entry.id).toBe(pdf.id);
+    expect(f.db.getEntry(old.id)).toEqual(old);
+    expect(f.reading.getDocumentView(old.id)!.paragraphs[0]).toMatchObject({
+      translation: "手工译文",
+      note: "私有批注",
+      highlighted: true,
+    });
+  } finally {
+    f.close();
+  }
+});
+
+it("reports a recoverable error if only the old abstract is available", async () => {
+  const f = fixture(async () => response("Abstract: No full text.", "text/html"));
+  try {
+    const url = "https://arxiv.org/abs/2612.01234";
+    const old = f.db.saveEntry({ kind: "web", title: "Paper", url, body: "Abstract: example", note: "Keep" });
+    await expect(f.reading.saveUrl({ url, autoPretranslate: false })).rejects.toThrow("已保留原摘要和笔记");
+    expect(f.db.getEntry(old.id)).toEqual(old);
+    expect(f.db.listEntries().total).toBe(1);
+  } finally {
+    f.close();
+  }
+});
+
+it.each([
+  ["https://aclanthology.org/2026.acl-long.1/", "/2026.acl-long.1.pdf"],
+  ["https://ijcai.org/proceedings/2026/1", "/proceedings/2026/0001.pdf"],
+  [
+    "https://ojs.aaai.org/index.php/AAAI/article/view/36958/40920",
+    "/index.php/AAAI/article/download/36958/40920",
+  ],
+  [
+    "https://proceedings.neurips.cc/paper_files/paper/2025/hash/abcd-Abstract-Conference.html",
+    "/paper_files/paper/2025/file/abcd-Paper-Conference.pdf",
+  ],
+])("does not write metadata as full text when the official source %s is offline", async (url, pdfPath) => {
+  const requests: string[] = [];
+  const f = fixture(async ({ url }) => {
+    requests.push(url.pathname);
+    throw Error("unavailable");
+  });
+  try {
+    await expect(f.reading.saveUrl({ url })).rejects.toThrow("未将摘要作为全文保存");
+    expect(requests).toEqual([pdfPath]);
+    expect(f.db.findEntryByUrl(url)).toBeNull();
+  } finally {
+    f.close();
+  }
+});
+
+it("respects user-selected local screening before curation and declines unrelated expensive calls", async () => {
+  const calls = vi.fn<CliSpawner>(model);
+  const f = fixture(
+    async () =>
+      response(
+        "<rss>" +
+          ["Optimal database keys", "Reinforcement learning on policy", "Teaching with art"]
+            .map(
+              (title, i) =>
+                "<item><title>" + title + "</title><link>https://example.org/" + i + "</link></item>",
+            )
+            .join("") +
+          "</rss>",
+        "application/xml",
+      ),
+    calls,
+  );
+  try {
+    f.reading.setBackgroundPaused(true);
+    f.db.setReadingPreference("jobs:screenBeforeModel", "true");
+    f.intel.applyProfilePatch({
+      baseRevision: f.db.getIntelProfile().revision,
+      patch: {
+        summary: "本地严格预筛",
+        replaceFocus: [{ id: "a", label: "强化学习", weight: 1, expiresAt: null }],
+        digestFormatPatch: { strictFocus: true, excludedTopics: ["database"] },
+      },
+    });
+    await f.intel.refresh();
+    await vi.waitFor(() => expect(f.intel.getBackgroundStatus().completed).toBe(1));
+    expect(calls).toHaveBeenCalledTimes(1);
+    const prompt = calls.mock.calls[0]![0].stdinText!;
+    expect(prompt).toContain("Reinforcement learning on policy");
+    expect(prompt).not.toContain("Teaching with art");
+    expect(prompt).not.toContain("Optimal database keys");
+    expect(f.db.listIntelItems()).toHaveLength(3);
+  } finally {
+    f.close();
+  }
+});
+
+it("keeps unattempted curation jobs pending at zero budget and allows an explicit article request", async () => {
+  const calls = vi.fn<CliSpawner>(model);
+  const f = fixture(
+    async () =>
+      response(
+        "<rss>" +
+          ["Study 1", "Study 2"]
+            .map((t, i) => "<item><title>" + t + "</title><link>https://example.org/" + i + "</link></item>")
+            .join("") +
+          "</rss>",
+        "application/xml",
+      ),
+    calls,
+  );
+  try {
+    f.reading.setBackgroundPaused(true);
+    f.db.setReadingPreference("jobs:automaticAiLimit", "0");
+    await f.intel.refresh();
+    expect(calls).not.toHaveBeenCalled();
+    expect(f.intel.getBackgroundStatus()).toMatchObject({ remaining: 2, completed: 0, failed: 0 });
+    expect(f.db.jobs.restore("curate").map((r) => r.state)).toEqual(["pending", "pending"]);
+    f.intel.enqueueItem(f.db.listIntelItems()[0]!.id);
+    await vi.waitFor(() => expect(f.intel.getBackgroundStatus().completed).toBe(1));
+    expect(f.intel.getBudgetStatus().used).toBe(0);
+    f.db.setReadingPreference("jobs:automaticAiLimit", "1");
+    f.intel.budgetChanged();
+    await vi.waitFor(() => expect(f.intel.getBackgroundStatus().completed).toBe(2));
+    expect(f.intel.getBudgetStatus().used).toBe(1);
+    expect(calls).toHaveBeenCalledTimes(2);
+  } finally {
+    f.close();
+  }
+});
+
+it("marks a bare X watchlist as needing login without trying an unconfigured service", async () => {
+  const spy = vi.fn<NonNullable<FetchWebArticleOptions["requestHop"]>>();
+  const f = fixture(spy);
+  try {
+    f.intel.togglePortal(f.source.id, false);
+    const p = f.db.listIntelPortals().find((p) => p.adapter === "x_watchlist")!;
+    f.intel.togglePortal(p.id, true);
+    await f.intel.refresh();
+    expect(f.db.getIntelPortal(p.id)).toMatchObject({
+      lastStatus: "needs_login",
+      lastError: expect.stringContaining("RSS"),
+    });
+    expect(spy).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+  }
+});
+
+it("rejects proposals that were altered, dismissed or created before a manual edit", async () => {
+  const patch = {
+    summary: "临时调整",
+    addFocus: [{ id: "test-user", label: "个人主题", weight: 1, expiresAt: null }],
+  };
+  const f = fixture(
+    async () => response(""),
+    async () => ({ exitCode: 0, stdout: JSON.stringify({ reply: "请确认主题", patch }), stderr: "" }),
+  );
+  try {
+    const ask = async () =>
+      (await f.intel.sendDirectorMessage({ message: "增加个人主题" })).assistantMessage.id;
+    const messageId = await ask();
+    expect(f.db.getIntelProfile().revision).toBe(2);
+    expect(() =>
+      f.intel.applyProfilePatch({
+        messageId,
+        baseRevision: 2,
+        patch: { ...patch, deletePortalIds: [f.source.id] },
+      }),
+    ).toThrow(/内容发生变化/);
+    f.db.ignoreIntelDirectorProposal(messageId);
+    expect(() => f.intel.applyProfilePatch({ messageId, baseRevision: 2, patch })).toThrow(/已处理/);
+    const pending = await ask();
+    f.intel.applyProfilePatch({
+      baseRevision: 2,
+      patch: { summary: "手动调整", digestFormatPatch: { strictFocus: true } },
+    });
+    expect(() => f.intel.applyProfilePatch({ messageId: pending, baseRevision: 3, patch })).toThrow(
+      /规则已变更/,
+    );
+    const latest = await ask();
+    const applied = f.intel.applyProfilePatch({ messageId: latest, baseRevision: 3, patch });
+    expect(applied.updatedMessage?.patchStatus).toBe("applied");
+    expect(() => f.intel.applyProfilePatch({ messageId: latest, baseRevision: 4, patch })).toThrow(/已处理/);
+    expect(f.db.getIntelPortal(f.source.id)).toBeTruthy();
+    expect(f.db.getIntelProfile().revision).toBe(4);
+  } finally {
+    f.close();
+  }
+});
+
+it("fills the collection limit after skipping already-known and excluded headlines", async () => {
+  const f = fixture(async () =>
+    response(
+      "<rss><channel>" +
+        ["GRPO in databases", "Known GRPO", "Fresh PPO", "New SFT", "Unrelated"]
+          .map(
+            (title, i) =>
+              "<item><title>" + title + "</title><link>https://example.org/study" + i + "</link></item>",
+          )
+          .join("") +
+        "</channel></rss>",
+      "application/xml",
+    ),
+  );
+  try {
+    const profile = f.db.getIntelProfile();
+    const result = await collectPublicSource({
+      portal: { ...f.source, maxItems: 2 },
+      profile: {
+        ...profile,
+        currentFocus: [{ id: "a", label: "RL", weight: 1, expiresAt: null }],
+        digestFormat: { ...profile.digestFormat, strictFocus: true, excludedTopics: ["Database"] },
+      },
+      known: new Set(["https://example.org/study1"]),
+      options: f.fetchOptions,
+    });
+    expect(result.rows.map((r) => r.title)).toEqual(["Fresh PPO", "New SFT"]);
+  } finally {
+    f.close();
+  }
+});
+
+it.each([
+  ["https://huggingface.co/models?sort=trending", "/api/models", "a/b"],
+  ["https://huggingface.co/api/datasets?sort=trendingScore", "/api/datasets", "datasets/a/b"],
+  ["https://huggingface.co/api/spaces?sort=trendingScore", "/api/spaces", "spaces/a/b"],
+])("collects the original HF address %s through its JSON endpoint", async (target, endpoint, href) => {
+  const f = fixture(async ({ url }) => {
+    expect(url.pathname).toBe(endpoint);
+    return response(JSON.stringify([{ id: "a/b", trendingScore: 4 }, { id: "a/.." }]), "application/json");
+  });
+  try {
+    const result = await collectPublicSource({
+      portal: { ...f.source, adapter: "hf_trending", category: "hf", target },
+      profile: f.db.getIntelProfile(),
+      options: f.fetchOptions,
+    });
+    expect(result.rows).toMatchObject([
+      { url: "https://huggingface.co/" + href, rawExcerpt: expect.stringContaining("趋势分 4") },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+it.each([
+  "org/repo",
+  "https://github.com/org/repo",
+  "https://github.com/org/repo/releases/",
+  "https://github.com/org/repo/releases.atom",
+])("reads releases from %s", async (target) => {
+  const f = fixture(async ({ url }) => {
+    expect(url.href).toBe("https://github.com/org/repo/releases.atom");
+    return response(
+      '<feed><entry><title>Version 2</title><link href="https://github.com/org/repo/releases/tag/v2"/></entry></feed>',
+      "application/atom+xml",
+    );
+  });
+  try {
+    const result = await collectPublicSource({
+      portal: { ...f.source, adapter: "github_releases", target },
+      profile: f.db.getIntelProfile(),
+      options: f.fetchOptions,
+    });
+    expect(result.rows).toMatchObject([{ url: "https://github.com/org/repo/releases/tag/v2" }]);
+  } finally {
+    f.close();
+  }
+});
+
+it.each([
+  [403, "HTTP 403"],
+  [429, "HTTP 429"],
+  [200, "来源返回了网页"],
+] as const)(
+  "requests PDF on every hop and explains a rejected paper response (%i)",
+  async (statusCode, detail) => {
+    const seen: Array<string | undefined> = [];
+    const f = fixture(async ({ url, accept }) => {
+      seen.push(accept);
+      if (url.pathname.startsWith("/index.php/")) {
+        return { statusCode: 302, headers: { location: "/registered-paper" }, body: Buffer.alloc(0) };
+      }
+      return { ...response("<html><title>Unavailable</title></html>", "text/html"), statusCode };
+    });
+    try {
+      const ingest = vi.spyOn(f.reading, "ingestPdfBuffer");
+      const url = "https://ojs.aaai.org/index.php/AAAI/article/view/38867/42829";
+      await expect(f.reading.saveUrl({ url })).rejects.toThrow(detail);
+      expect(seen).toEqual(["pdf", "pdf"]);
+      expect(ingest).not.toHaveBeenCalled();
+      expect(f.db.findEntryByUrl(url)).toBeNull();
+    } finally {
+      f.close();
+    }
+  },
+);

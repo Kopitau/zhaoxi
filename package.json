@@ -1,9 +1,9 @@
 {
   "name": "wagent-desktop",
   "private": true,
-  "version": "0.4.2",
+  "version": "0.5.0",
   "type": "module",
-  "description": "Standalone lightweight personal research, Timely Intel, DeepRead, and bidirectional MCP workspace",
+  "description": "朝夕 · Personal knowledge workspace for curated feeds, reading, notes and study",
   "scripts": {
     "dev:server": "pnpm --filter @wagent/server dev",
     "dev:web": "pnpm --filter @wagent/web dev",
@@ -12,6 +12,9 @@
     "mcp:stdio": "pnpm --filter @wagent/server mcp:stdio",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
+    "test:updates": "node --test scripts/update.test.mjs",
+    "test:acceptance": "pnpm build:web && tsx scripts/browser-smoke.mts && tsx scripts/intake-smoke.mts && tsx scripts/reader-smoke.mts && tsx scripts/pdf-range-smoke.mts && tsx scripts/knowledge-smoke.mts && tsx scripts/study-smoke.mts && tsx scripts/windows-ui-smoke.mts",
+    "test:service": "pnpm build:web && node scripts/bundle-service.mjs && tsx scripts/service-smoke.mts",
     "test:windows-ui": "pnpm build:web && tsx scripts/windows-ui-smoke.mts",
     "test:ui": "pnpm build:web && tsx scripts/browser-smoke.mts",
     "import:t3": "node scripts/import-from-t3.mjs",

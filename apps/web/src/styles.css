@@ -371,6 +371,19 @@ pre {
 .status-dot.waiting {
   background: var(--text-muted);
 }
+.status-dot.syncing {
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .status-dot.syncing {
+    animation: sync-progress 1.15s ease-in-out infinite alternate;
+  }
+  @keyframes sync-progress {
+    to {
+      opacity: 0.35;
+    }
+  }
+}
 .status-dot.issue {
   background: var(--warning);
 }

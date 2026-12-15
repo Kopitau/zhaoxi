@@ -1,6 +1,8 @@
+import { referenceMarker } from "./citationTarget.ts";
+import { boundsInPane, counterpartPosition } from "./pdfAlignment.ts";
 import { optionKey } from "../../platform.ts";
 import { AuthorLine } from "./AuthorLine.tsx";
-import { Languages, LoaderCircle, X } from "lucide-react";
+import { Languages, LoaderCircle, ScanText, X } from "lucide-react";
 import {
   Fragment,
   memo,
@@ -19,7 +21,7 @@ import { usePdfDocument } from "./PdfDocument.tsx";
 import { PdfPage } from "./PdfPage.tsx";
 import type { PdfTable } from "./pdfTables.ts";
 import { SourceText } from "./PdfSource.tsx";
-import { getHighlightSpec, RichMathText } from "./RichMathText.tsx";
+import { getHighlightSpec, RichMathText, TableCitations } from "./RichMathText.tsx";
 import { headingTranslation, isReadingBody, pdfTitleParts, type ReadingPoint } from "./reading.ts";
 
 const noParagraphs: readonly DocumentParagraph[] = [];
@@ -80,9 +82,12 @@ const TranslationPage = memo(function TranslationPage({
   actions,
   onSelect,
   onTranslate,
+  onScan,
   translating,
   peek,
   pageHeight,
+  renderContent,
+  ocr,
 }: {
   authors?: readonly string[];
   tables: ReadonlyMap<string, PdfTable>;
@@ -94,19 +99,49 @@ const TranslationPage = memo(function TranslationPage({
   actions: ReaderActions;
   onSelect: (paragraph: DocumentParagraph) => void;
   onTranslate: () => void;
+  onScan?: (page: number) => void;
   translating: boolean;
   peek: boolean;
   pageHeight: number;
+  renderContent: boolean;
+  ocr: boolean;
 }) {
+  const host = useRef<HTMLElement>(null);
+  const measured = useRef<{ min: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const element = host.current;
+    if (!element || !renderContent) return;
+    const record = () => {
+      if (element.offsetHeight > 0) measured.current = { min: pageHeight, height: element.offsetHeight };
+    };
+    record();
+    const observer = new ResizeObserver(record);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [renderContent, pageHeight]);
+  if (!renderContent) {
+    const height = measured.current?.min === pageHeight ? measured.current.height : pageHeight;
+    return (
+      <section
+        className="dr-split-page"
+        data-trans-page={page}
+        ref={host}
+        aria-hidden="true"
+        style={{ height }}
+      />
+    );
+  }
   const byline = authors?.length ? <AuthorLine authors={authors} paragraphs={paragraphs} /> : null;
   const title = paragraphs[0]?.kind === "heading" ? paragraphs[0] : null;
   const titleParts = pdfTitleParts(paragraphs);
   const count = paragraphs.filter((p) => p.translation).length;
   const total = paragraphs.filter((p) => p.translation || (p.translatable ?? p.kind !== "heading")).length;
   return (
-    <section className="dr-split-page" data-trans-page={page} style={{ minHeight: pageHeight }}>
+    <section className="dr-split-page" data-trans-page={page} ref={host} style={{ minHeight: pageHeight }}>
       <div className="dr-split-page-divider">
-        <span>第 {page} 页</span>
+        <span>
+          第 {page} 页{ocr && " · OCR 识别文字"}
+        </span>
         {total > 0 &&
           (total > count && !translating ? (
             <button type="button" onClick={onTranslate}>
@@ -119,7 +154,19 @@ const TranslationPage = memo(function TranslationPage({
             </span>
           ))}
       </div>
-      {paragraphs.length === 0 && <div className="dr-split-empty">此页没有可提取的文字。</div>}
+      {paragraphs.length === 0 && (
+        <div className="dr-split-empty">
+          此页没有可提取的文字。
+          {onScan && (
+            <div>
+              <button className="btn dr-scan-empty" type="button" onClick={() => onScan(page)}>
+                <ScanText size={15} />
+                识别第 {page} 页文字
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {!title && byline}
       {paragraphs.map((p) => {
         if (p.isAuthor && byline) return null;
@@ -129,11 +176,19 @@ const TranslationPage = memo(function TranslationPage({
         };
         if (p.frontMatter === "affiliation" || p.frontMatter === "resources") {
           return (
-            <div key={p.anchor} data-anchor={p.anchor} className="dr-byline" style={{ marginBottom: 6 }} onClick={select}>
+            <div
+              key={p.anchor}
+              data-anchor={p.anchor}
+              className="dr-byline"
+              style={{ marginBottom: 6 }}
+              onClick={select}
+            >
               {peek ? p.original : p.translation || p.original}
             </div>
           );
         }
+        const table = tables.get(p.anchor);
+        if (table && table.primary !== p) return null;
         if (p.kind === "heading") {
           return (
             <Fragment key={p.anchor}>
@@ -146,7 +201,9 @@ const TranslationPage = memo(function TranslationPage({
                       onClick={() => {
                         if (window.getSelection()?.isCollapsed !== false) onSelect(paragraph);
                       }}
-                    >{text}</span>
+                    >
+                      {text}
+                    </span>
                   ))}
                 </h3>
               ) : (
@@ -158,15 +215,14 @@ const TranslationPage = memo(function TranslationPage({
             </Fragment>
           );
         }
-        const table = tables.get(p.anchor);
-        if (table && table.rows[0] !== p) return null;
         const content = table ?? p;
         const rich = (text: string) => (
           <RichMathText
             text={text}
+            tableData={!!table}
             references={references}
             figures={figures}
-            onJumpToPage={actions.jump}
+            onJumpToPage={(page, anchor) => actions.jump(page, anchor, p)}
             onPreviewFormula={actions.preview}
           />
         );
@@ -195,6 +251,13 @@ const TranslationPage = memo(function TranslationPage({
                 {rich((peek ? content.original : content.translation) || content.original)}
               </div>
             </SourceText>
+            {table && (
+              <TableCitations
+                original={table.original}
+                references={references}
+                onJump={(page, anchor) => actions.jump(page, anchor, p)}
+              />
+            )}
             {p.note && <div className="dr-user-note">{p.note}</div>}
             <div className="dr-split-p-tools">
               {p.marked && <span>待弄懂</span>}
@@ -225,6 +288,7 @@ export function PdfSplitStage({
   onPoint,
   actions,
   onTranslate,
+  onScan,
   translating,
 }: {
   tables: ReadonlyMap<string, PdfTable>;
@@ -237,10 +301,13 @@ export function PdfSplitStage({
   onPoint: (point: ReadingPoint) => void;
   actions: ReaderActions;
   onTranslate: () => void;
+  onScan?: (page: number) => void;
   translating: boolean;
 }) {
   const { pdf, error, retry, ratio } = usePdfDocument();
-  const [width, setWidth] = useState(0);
+  const [layout, setLayout] = useState({ width: 0, height: 0, left: 0, right: 0 });
+  const { width } = layout;
+  const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set());
   const [hover, setHover] = useState<string | null>(null);
   const [peek, setPeek] = useState<Peek | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -252,6 +319,9 @@ export function PdfSplitStage({
   const pointRef = useRef(point);
   pointRef.current = point;
   const pendingJump = useRef<ReadingPoint | null>(null);
+  const restoring = useRef<ReadingPoint | null>(null);
+  const currentMarkers = useRef<Partial<Record<"left" | "right", HTMLElement>>>({});
+  const heldPage = useRef<{ node: HTMLElement; top: number; bottom: boolean } | null>(null);
   const lastTarget = useRef<ReadingPoint | null>(null);
   const programmatic = useRef(new WeakMap<HTMLElement, number>());
   const pages = useMemo(() => {
@@ -264,33 +334,94 @@ export function PdfSplitStage({
     return groups;
   }, [doc.paragraphs]);
   const numbers = useMemo(() => Array.from({ length: pdf?.numPages ?? 0 }, (_, index) => index + 1), [pdf]);
+  const windowed = numbers.length > 20 || doc.paragraphs.length > 800;
+  const scanPages = useMemo(() => new Set(doc.scanPages), [doc.scanPages]);
+  const ocrPages = useMemo(() => new Set(doc.ocrPages), [doc.ocrPages]);
+
+  // Keep the outer element for every physical page so the two scrollbars and
+  // direct jumps always address the same page. Only mount nearby text/tools.
+  useLayoutEffect(() => {
+    const root = right.current;
+    if (!split || !windowed || !root) return;
+    const observer = new IntersectionObserver(
+      (changes) => {
+        setVisiblePages((previous) => {
+          const next = new Set(previous);
+          for (const change of changes) {
+            const page = Number((change.target as HTMLElement).dataset.transPage);
+            if (change.isIntersecting) next.add(page);
+            else next.delete(page);
+          }
+          return next;
+        });
+      },
+      { root, rootMargin: "860px 0px" },
+    );
+    for (const page of root.children) observer.observe(page);
+    return () => observer.disconnect();
+  }, [split, windowed, numbers]);
 
   useLayoutEffect(() => {
     const element = left.current;
     if (!element) return;
     const measure = () => {
       const style = getComputedStyle(element);
-      const available =
-        element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      if (available > 0) setWidth(Math.floor((available * zoom) / 100));
+      const available = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      if (available <= 0) return;
+      const next = {
+        width: Math.floor((available * zoom) / 100),
+        height: element.clientHeight,
+        left: element.clientWidth,
+        right: right.current?.clientWidth ?? 0,
+      };
+      setLayout((old) =>
+        old.width === next.width &&
+        old.height === next.height &&
+        old.left === next.left &&
+        old.right === next.right
+          ? old
+          : next,
+      );
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    if (right.current) observer.observe(right.current);
     return () => observer.disconnect();
   }, [zoom, split]);
 
-  const scrollTo = useCallback((container: HTMLElement, offset: number) => {
-    container.scrollTop = Math.max(0, offset);
-    programmatic.current.set(container, container.scrollTop);
+  const rememberPage = useCallback((container: HTMLElement) => {
+    if (container !== right.current) return;
+    const page = elementAt(container, container.scrollTop + Math.min(140, container.clientHeight * 0.22));
+    if (!page) return;
+    heldPage.current = {
+      node: page,
+      top: page.offsetTop,
+      bottom:
+        container.scrollTop > 0 && container.scrollHeight - container.scrollTop - container.clientHeight <= 2,
+    };
   }, []);
+  const scrollTo = useCallback(
+    (container: HTMLElement, offset: number) => {
+      container.scrollTop = Math.max(0, offset);
+      programmatic.current.set(container, container.scrollTop);
+      rememberPage(container);
+    },
+    [rememberPage],
+  );
 
   const reveal = useCallback(
     (location: ReadingPoint, side: "left" | "right") => {
       const container = side === "left" ? left.current : right.current;
       const page = container?.children[location.page - 1] as HTMLElement | undefined;
       if (!container || !page) return false;
-      const element = location.anchor ? anchorSpan(page, location.anchor) : null;
+      const paragraph = location.anchor ? anchorSpan(page, location.anchor) : null;
+      const marker = paragraph ? referenceMarker(paragraph, location.reference) : undefined;
+      const previous = currentMarkers.current[side];
+      if (previous && previous !== marker) delete previous.dataset.currentCitation;
+      if (marker && location.reference) marker.dataset.currentCitation = String(location.reference);
+      currentMarkers.current[side] = marker;
+      const element = marker ?? paragraph;
       const offset = element
         ? anchorPosition(container, element) - Math.min(160, container.clientHeight * 0.22)
         : page.offsetTop - 12;
@@ -303,8 +434,10 @@ export function PdfSplitStage({
   // Absolute jumps wait for the target page's text layer, including after a mode or width change.
   const onPageReady = useCallback(
     (number: number) => {
-      const next = pendingJump.current;
-      if (!next || next.page !== number) return;
+      // A zoom or split-view switch replaces the old text layer after layout.
+      // Match the new glyphs even when an old marker was still in the DOM.
+      const next = pendingJump.current ?? restoring.current;
+      if (!next?.anchor || next.page !== number) return;
       reveal(next, "left");
       pendingJump.current = null;
     },
@@ -315,9 +448,10 @@ export function PdfSplitStage({
     if (!pdf || !width) return;
     const next = lastTarget.current === target ? pointRef.current : target;
     const firstOnPage = pages.get(next.page)?.find(isReadingBody);
-    const topOfPaper = next.page === 1 && firstOnPage?.anchor === next.anchor;
+    const topOfPaper = next.page === 1 && !next.reference && firstOnPage?.anchor === next.anchor;
     const location = topOfPaper ? { page: 1, anchor: null } : next;
     lastTarget.current = target;
+    restoring.current = location;
     cancelAnimationFrame(frame.current);
     const found = reveal(location, "left");
     pendingJump.current = found || !location.anchor ? null : location;
@@ -325,21 +459,64 @@ export function PdfSplitStage({
     setPeek(null);
     setPreviewOpen(false);
     setHover(null);
-  }, [pdf, target, split, width, reveal]);
+  }, [pdf, target, split, layout, reveal]);
+
+  useLayoutEffect(() => {
+    if (point.reference) return;
+    for (const node of Object.values(currentMarkers.current)) if (node) delete node.dataset.currentCitation;
+    currentMarkers.current = {};
+  }, [point]);
+
+  // Measure again after nearby virtual pages or a lazy table crop acquires
+  // its real height. Release the bookmark on the first user scroll.
+  useLayoutEffect(() => {
+    const container = right.current;
+    if (!split || !container || !pdf) return;
+    const stabilize = () => {
+      const position = restoring.current;
+      if (position) {
+        // The browser can deliver a wheel or scrollbar update between an
+        // IntersectionObserver callback and its resulting layout change.
+        const expected = programmatic.current.get(container);
+        if (expected !== undefined && Math.abs(expected - container.scrollTop) < 1) reveal(position, "right");
+        return;
+      }
+      const held = heldPage.current;
+      if (!held || !held.node.isConnected) return;
+      const delta = held.node.offsetTop - held.top;
+      if (held.bottom && container.scrollTop + container.clientHeight < container.scrollHeight - 1)
+        scrollTo(container, container.scrollHeight);
+      else if (delta && container.scrollTop > 0) scrollTo(container, container.scrollTop + delta);
+    };
+    const watcher = new ResizeObserver(stabilize);
+    for (const page of container.children) watcher.observe(page);
+    return () => watcher.disconnect();
+  }, [split, pdf, numbers, reveal, scrollTo]);
+
+  // Browsers can clamp scrollTop as soon as the text reflows, before a
+  // ResizeObserver reports the new size. That is a layout change, not user
+  // reading progress. The next measured layout will restore the same target.
+  const resized = () =>
+    left.current?.clientWidth !== layout.left ||
+    left.current?.clientHeight !== layout.height ||
+    (right.current?.clientWidth ?? 0) !== layout.right;
 
   const sync = (from: "left" | "right") => {
     const source = from === "left" ? left.current : right.current;
     const destination = from === "left" ? right.current : left.current;
-    if (!source || !pdf) return;
+    if (!source || !pdf || resized()) return;
     const expected = programmatic.current.get(source);
-    programmatic.current.delete(source);
     if (expected !== undefined && Math.abs(source.scrollTop - expected) < 1) return;
+    programmatic.current.delete(source);
+    restoring.current = null;
+    rememberPage(source);
     pendingJump.current = null;
     setPeek(null);
     setHover(null);
     window.clearTimeout(hoverTimer.current);
     cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => {
+      if (resized()) return;
       const offset = Math.min(140, source.clientHeight * 0.22);
       const y = source.scrollTop + offset;
       const pageElement = elementAt(source, y);
@@ -351,16 +528,12 @@ export function PdfSplitStage({
       onPoint({ page, anchor });
       const targetPage = destination?.children[page - 1] as HTMLElement | undefined;
       if (destination && targetPage) {
-        const fromEl = nearest && anchorSpan(pageElement, nearest);
-        const toEl = nearest && anchorSpan(targetPage, nearest);
-        let mapped = correspondingOffset(pageElement, targetPage, y) - offset;
-        if (fromEl && toEl) {
-          // Keep the start of the same paragraph in view even on figure-heavy pages.
-          const start = anchorPosition(source, fromEl);
-          const counterpart = anchorPosition(destination, toEl);
-          const progress = y - start;
-          mapped = counterpart + Math.max(0, Math.min(progress, targetPage.offsetHeight * 0.24)) - offset;
-        }
+        const fromBounds = nearest && boundsInPane(source, pageElement, nearest);
+        const toBounds = nearest && boundsInPane(destination, targetPage, nearest);
+        let mapped =
+          fromBounds && toBounds
+            ? counterpartPosition(y, fromBounds, toBounds) - offset
+            : correspondingOffset(pageElement, targetPage, y) - offset;
         // Keep fractional scroll positions on the same side of a physical page boundary.
         const minTop = targetPage.offsetTop - offset + 2;
         const maxTop = minTop + targetPage.offsetHeight - 4;
@@ -376,6 +549,7 @@ export function PdfSplitStage({
   const selectTranslation = useCallback(
     (paragraph: DocumentParagraph) => {
       const position = { page: paragraph.physicalPage, anchor: paragraph.anchor };
+      restoring.current = null;
       onPoint(position);
       if (!reveal(position, "left")) pendingJump.current = position;
     },
@@ -434,6 +608,7 @@ export function PdfSplitStage({
     window.clearTimeout(leaveTimer.current);
     setHover(anchor);
     if (pin) {
+      restoring.current = null;
       onPoint({ page, anchor });
       if (split) reveal({ page, anchor }, "right");
     }
@@ -470,6 +645,7 @@ export function PdfSplitStage({
     const rich = (text: string) => (
       <RichMathText
         text={text}
+        tableData={!!table}
         references={doc.references}
         figures={doc.figures}
         onJumpToPage={actions.jump}
@@ -542,6 +718,7 @@ export function PdfSplitStage({
       {split && (
         <div
           className="dr-split-trans"
+          data-windowed={windowed || undefined}
           ref={right}
           role="region"
           tabIndex={0}
@@ -562,6 +739,14 @@ export function PdfSplitStage({
               pageHeight={Math.round(width * ratio) + 14}
               onSelect={selectTranslation}
               onTranslate={onTranslate}
+              onScan={scanPages.has(page) ? onScan : undefined}
+              ocr={ocrPages.has(page)}
+              renderContent={
+                !windowed ||
+                visiblePages.has(page) ||
+                Math.abs(point.page - page) <= 1 ||
+                target.page === page
+              }
               translating={translating}
               peek={altPeek}
             />
@@ -569,7 +754,13 @@ export function PdfSplitStage({
         </div>
       )}
 
-      {!split && !!currentParagraphs.length && (
+      {!split && onScan && scanPages.has(point.page) && (
+        <button type="button" className="dr-peek-fab" onClick={() => onScan(point.page)}>
+          <ScanText size={15} />
+          识别本页文字
+        </button>
+      )}
+      {!split && !scanPages.has(point.page) && !!currentParagraphs.length && (
         <button
           type="button"
           className="dr-peek-fab"
@@ -581,7 +772,7 @@ export function PdfSplitStage({
           }}
         >
           <Languages size={15} />
-          {previewOpen ? "收起译文" : "本页译文"}
+          {previewOpen ? "收起译文" : ocrPages.has(point.page) ? "查看识别文字" : "本页译文"}
         </button>
       )}
       {previewVisible && (
@@ -601,7 +792,7 @@ export function PdfSplitStage({
           <div className="dr-peek-body">
             {currentParagraphs.map((p) => {
               const table = tables.get(p.anchor);
-              return !table || table.rows[0] === p ? renderPreview(p) : null;
+              return !table || table.primary === p ? renderPreview(p) : null;
             })}
           </div>
         </aside>

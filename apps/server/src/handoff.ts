@@ -21,6 +21,7 @@ export interface HandoffRequest {
   readonly entryId?: string;
   readonly workdir?: string;
   readonly mcpUrl?: string;
+  readonly mcpMode?: "read" | "write";
   readonly dryRun?: boolean;
   readonly signal?: AbortSignal;
 }
@@ -98,7 +99,10 @@ export function buildHandoffPrompt(req: HandoffRequest): string {
     lines.push(
       "",
       `> zhaoxi Library Entry ID: \`${req.entryId}\``,
-      `> Use zhaoxi MCP tools (\`library_read_item\`, \`library_get_reading_notes\`, \`library_append_note\`) at \`${req.mcpUrl ?? "http://127.0.0.1:4789/mcp"}\` to inspect the full paper, Chinese translations, and reading notes, and write conclusions back to zhaoxi.`,
+      `> Use zhaoxi MCP at ${req.mcpUrl ?? "http://127.0.0.1:4789/mcp"} to read the source, translations and notes with library_read_item and library_get_reading_notes.`,
+      req.mcpMode === "write"
+        ? "> Use library_append_note only if the user explicitly asks to save a note."
+        : "> This connection is read-only. Return your answer in this conversation.",
     );
   }
   lines.push("", req.prompt.trim());
@@ -224,4 +228,26 @@ export async function dispatchCodingHandoff(
     }
     return failed("无法确认 " + spec.label + " 是否接收任务，请检查安装、登录状态与项目路径。");
   }
+}
+
+// The desktop CLI can focus a project but cannot inject an unsubmitted
+// composer draft. Keep this route incapable of running or passing a task.
+export async function openDraftProject(
+  workdir: string,
+  signal?: AbortSignal,
+  locator: BinaryLocator = defaultBinaryLocator,
+) {
+  const raw = workdir.trim().replace(/^"([^"]+)"$/u, "$1");
+  const cwd = path.resolve(/^~(?:[\\/]|$)/u.test(raw) ? path.join(os.homedir(), raw.slice(2)) : raw);
+  const binary = findHarness("t3", locator);
+  if (!binary) throw Error("当前未找到 T3 Code 命令，请手动打开目标项目。");
+  if (!raw || !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
+    throw Error("请选择有效的本机项目目录。");
+  signal?.throwIfAborted();
+  const result = await runCliInDirectory(
+    { command: binary, args: ["app", cwd], signal, timeoutMs: 15000 },
+    cwd,
+  );
+  if (result.exitCode !== 0) throw Error("未能打开项目。可以在 T3 Code 中手动打开项目并粘贴草稿。");
+  return { opened: true, dispatched: false };
 }

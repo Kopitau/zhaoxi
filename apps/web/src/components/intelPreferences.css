@@ -1,0 +1,312 @@
+.source-history {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.source-history summary {
+  cursor: pointer;
+}
+.source-history ol {
+  list-style: none;
+  padding: 0;
+  margin: 5px 0;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.source-history li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 3px 4px;
+  border-bottom: 1px solid var(--rule);
+}
+.source-spark {
+  display: inline-flex;
+  vertical-align: middle;
+  gap: 2px;
+  margin-inline-start: 6px;
+}
+.source-spark > span {
+  display: inline-block;
+  background: var(--signal);
+  height: 10px;
+  width: 4px;
+  border-radius: 1px;
+}
+.source-spark [data-state="empty"] {
+  background: var(--text-muted);
+  height: 4px;
+}
+.source-spark [data-state="partial"],
+.source-spark [data-state="limited"] {
+  background: #bc8d3e;
+  height: 7px;
+}
+.source-spark [data-state="error"] {
+  background: #bf5556;
+  height: 5px;
+}
+.intel-rules textarea.input {
+  height: auto;
+  resize: vertical;
+  line-height: 1.55;
+}
+.intel-topic.topic-edit {
+  grid-template-columns: minmax(88px, 1fr) 92px 138px 80px 32px;
+}
+.intel-topic input,
+.intel-topic select {
+  min-width: 0;
+}
+.source-operations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.source-operations .select {
+  flex: 0 1 142px;
+  min-width: 110px;
+}
+.source-operations input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.source-batch {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.source-batch .check-label {
+  margin-right: auto;
+}
+.story-linked {
+  margin-top: 14px;
+}
+.story-linked h3 {
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+.story-linked button {
+  width: 100%;
+  display: block;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 6px 0;
+  color: var(--text-body);
+  border-top: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.story-linked button:hover {
+  color: var(--signal);
+}
+.story-linked span {
+  color: var(--text-muted);
+  margin-right: 8px;
+}
+.intel-conference {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  margin: 8px 0;
+}
+.intel-conference a,
+.catalog-picker a {
+  color: var(--signal);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.issue-comparison {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+  text-align: left;
+}
+.issue-comparison td,
+.issue-comparison th {
+  vertical-align: top;
+  border-bottom: 1px solid var(--rule);
+  padding: 8px;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.issue-comparison button {
+  text-align: left;
+  color: var(--signal);
+  font-weight: 600;
+}
+.issue-comparison th:first-child {
+  width: 36%;
+}
+@media (max-width: 740px) {
+  .intel-topic.topic-edit {
+    grid-template-columns: minmax(70px, 1fr) 76px 68px 32px;
+    gap: 6px;
+  }
+  .intel-topic.topic-edit input[type="date"] {
+    grid-row: 2;
+    grid-column: 1/4;
+  }
+  .intel-topic button {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .source-operations > .btn {
+    padding-inline: 6px;
+  }
+}
+.intel-pdf-link {
+  overflow-wrap: anywhere;
+}
+.intel-pdf-options {
+  max-height: min(32vh, 310px);
+  overflow: auto;
+}
+.intel-pdf-options label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 5px;
+  border-bottom: 1px solid var(--rule);
+  cursor: pointer;
+}
+.intel-pdf-options small {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-muted);
+}
+.intel-pdf-options label:focus-within {
+  outline: 2px solid var(--signal);
+  outline-offset: -2px;
+}
+
+.intel-blocks {
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--rule);
+  margin: 0;
+  min-width: 0;
+}
+.intel-blocks legend {
+  font-weight: 600;
+  font-size: 14px;
+  padding: 0 4px;
+}
+.intel-blocks .check-label {
+  margin: 4px 0 7px;
+}
+.proposal-changes {
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 10px 0;
+}
+.proposal-changes > div {
+  border-top: 1px solid var(--rule);
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+.proposal-changes dt {
+  font-weight: 650;
+}
+.proposal-changes dd {
+  margin: 3px 0;
+}
+.proposal-changes dd:first-of-type {
+  color: var(--text-muted);
+}
+.intel-upgrade {
+  border: 1px solid var(--rule);
+  padding: 9px 12px;
+  line-height: 1.6;
+}
+.intel-upgrade p {
+  margin: 0 0 6px;
+}
+.intel .nav-foot .legacy-focus {
+  color: var(--signal);
+  font-size: 12px;
+}
+@media (min-width: 1100px) {
+  .intel:has(.intel-director-dock) {
+    grid-template-columns: clamp(156px, 15%, 196px) clamp(258px, 24%, 384px) minmax(0, 1fr) clamp(
+        342px,
+        29vw,
+        456px
+      );
+  }
+  .intel:has(.intel-director-dock) .first-issue {
+    grid-column: 2/4;
+  }
+  .intel:has(.intel-director-dock) .story {
+    padding-inline: clamp(16px, 1.8vw, 36px);
+  }
+  .intel:has(.intel-director-dock) .detail-tools {
+    padding-inline: 10px;
+    gap: 4px;
+  }
+  .intel:has(.intel-director-dock) .feed-head {
+    padding-inline: 13px;
+  }
+}
+.intel-director-dock {
+  grid-column: 4;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-elev);
+  border-left: 1px solid var(--border);
+  padding: 18px 15px;
+  overflow-wrap: anywhere;
+}
+.intel-director-dock > header {
+  margin-bottom: 12px;
+}
+.intel-director-dock h2 {
+  font: 650 18px var(--font-title);
+  margin: 0;
+}
+.intel-director-dock .dialog-body {
+  overflow: visible;
+  padding: 0;
+  max-height: none;
+}
+.intel-director-dock .segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.intel-director-dock .field-pair {
+  grid-template-columns: minmax(0, 1fr);
+}
+.intel-director-dock .intel-topic.topic-edit {
+  grid-template-columns: minmax(0, 1fr) 82px 68px 30px;
+  gap: 4px;
+}
+.intel-director-dock .intel-topic.topic-edit input[type="date"] {
+  grid-row: 2;
+  grid-column: 1/4;
+}
+.intel-director-dock .intel-topic.topic-edit button {
+  grid-column: 4;
+  grid-row: 1;
+}
+.intel-director-dock .dialog-bubble {
+  max-width: 100%;
+}
+.intel-director-dock .conversation {
+  max-height: 40vh;
+}
+.intel-director-dock .proposal pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.intel-director-dock .catalog-picker .btn {
+  height: auto;
+  white-space: normal;
+}

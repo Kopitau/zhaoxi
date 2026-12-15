@@ -1,4 +1,14 @@
-import { focusReason } from "../../../packages/research-library/src/intake.ts";
+import { ParagraphChangedError } from "./reading/readingEngine.ts";
+import { retainStructuralTags } from "../../../packages/research-library/src/entryTags.ts";
+import { manageBackups } from "./maintenance/backups.ts";
+import { mcpAccess, saveMcpAccess } from "./mcp/access.ts";
+import { knowledgeRoute } from "./knowledge/routes.ts";
+import { importMaterial, paginatedText } from "./materials/importMaterial.ts";
+import { localPresentation } from "./materials/presentation.ts";
+import { resourcePath, sendResource } from "./materials/storage.ts";
+import { transcriptText } from "./materials/text.ts";
+import { projectedFocus } from "../../../packages/research-library/src/intake.ts";
+import { localPdfForView, openLocalPdf, setLocalPdf } from "./intel/localPdf.ts";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -26,13 +36,18 @@ import {
   resolveEpubBlobPath,
 } from "@wagent/research-library/server";
 import { MAX_EPUB_BYTES, MAX_PDF_BYTES } from "./reading/uploadLimits.ts";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import { modelPreferences, providerId, saveModelPreferences } from "./preferences.ts";
 import { updateStudy } from "./study.ts";
 
-import { dispatchCodingHandoff, discoverCodingHarnesses, type CodingHarnessTarget } from "./handoff.ts";
+import { dispatchCodingHandoff, discoverCodingHarnesses, openDraftProject } from "./handoff.ts";
 import { createWagentMcpServer } from "./mcp/createWagentMcpServer.ts";
-import { resolveReadingBlocks, extractStoredTranslation, type GlossaryTerm } from "./reading/readingEngine.ts";
+import {
+  quoteKey,
+  resolveReadingBlocks,
+  extractStoredTranslation,
+  type GlossaryTerm,
+} from "./reading/readingEngine.ts";
 import type { WagentRuntime } from "./runtime.ts";
 import type { VpsDeviceRole, VpsSyncMode } from "./sync/vpsSyncEngine.ts";
 
@@ -75,7 +90,7 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 4 * 1024 * 1024): P
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > maxBytes) {
-      throw new Error("Request body too large");
+      throw new LibraryUploadTooLargeError(maxBytes, total);
     }
     chunks.push(buf);
   }
@@ -100,6 +115,8 @@ function isLocalRequest(req: IncomingMessage, port: number): boolean {
   if (req.headers["sec-fetch-site"] === "cross-site") return false;
   if (req.method !== "GET" && req.method !== "OPTIONS" && req.method !== "DELETE") {
     const mime = req.headers["content-type"]?.split(";")[0]?.trim();
+    if (mime === "multipart/form-data" && req.method === "POST" && req.url === "/api/library/materials")
+      return !!origin && hosts.some((host) => origin === "http://" + host);
     if (
       !["application/json", "application/pdf", "application/epub+zip", "application/octet-stream"].includes(
         mime ?? "",
@@ -173,7 +190,11 @@ export async function startWagentHttpServer(
       const pathname = parsedUrl.pathname;
       // ---- Standard Streamable HTTP MCP endpoint ----
       if (pathname === "/mcp") {
-        const mcpServer = createWagentMcpServer(runtime);
+        if (mcpAccess(runtime.db).http === "off") {
+          sendJson(res, 403, { error: "本机已关闭 HTTP MCP。" });
+          return;
+        }
+        const mcpServer = createWagentMcpServer(runtime, "http");
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
         });
@@ -192,7 +213,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.4.2",
+          version: "0.5.0",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -200,6 +221,26 @@ export async function startWagentHttpServer(
         return;
       }
 
+      if (pathname === "/api/library/backups" && (req.method === "GET" || req.method === "POST")) {
+        sendJson(
+          res,
+          200,
+          await manageBackups(
+            runtime.db,
+            runtime.libraryDir,
+            req.method === "POST" ? await readJsonBody(req, 2048) : undefined,
+          ),
+        );
+        return;
+      }
+      if (pathname === "/api/preferences/mcp" && (req.method === "GET" || req.method === "PUT")) {
+        const value =
+          req.method === "GET"
+            ? mcpAccess(runtime.db)
+            : saveMcpAccess(runtime.db, await readJsonBody(req, 2048));
+        sendJson(res, 200, value);
+        return;
+      }
       if (req.method === "GET" && pathname === "/api/mcp/stdio-command") {
         // Return separate fields so spaces, localized paths and shell punctuation
         // never have to be interpreted as command syntax.
@@ -259,24 +300,80 @@ export async function startWagentHttpServer(
       if (req.method === "GET" && pathname === "/api/handoff/targets") {
         sendJson(res, 200, {
           targets: discoverCodingHarnesses(),
+          httpAccess: mcpAccess(runtime.db).http,
         });
         return;
       }
 
-      if (req.method === "POST" && pathname === "/api/handoff/send") {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const target = String(body.target ?? "t3code") as CodingHarnessTarget;
+      if (req.method === "POST" && pathname === "/api/handoff/open-project") {
+        const body = z
+          .object({
+            target: z.literal("t3code"),
+            workdir: z.string().trim().min(1).max(4096),
+            openProject: z.literal(true),
+          })
+          .strict()
+          .parse(await readJsonBody(req, 16384));
         const controller = new AbortController();
         res.once("close", () => {
           if (!res.writableEnded) controller.abort();
         });
+        sendJson(res, 200, await openDraftProject(body.workdir, controller.signal));
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/handoff/send") {
+        const body = z
+          .object({
+            target: z.enum(["t3code", "orca", "claude", "codex", "agy"]),
+            title: z.string().max(1000).default("zhaoxi Handoff"),
+            prompt: z.string().min(1).max(240000),
+            localPdf: z
+              .object({ itemId: z.string().min(1).max(256), version: z.string().uuid() })
+              .strict()
+              .optional(),
+            entryId: z.string().min(1).max(256).optional(),
+            workdir: z.string().max(4096).optional(),
+            dryRun: z.boolean(),
+          })
+          .strict()
+          .parse(await readJsonBody(req));
+        if (!body.dryRun && (!body.workdir?.trim() || !body.prompt.trim())) {
+          throw new LibraryValidationError("handoff", "请明确目标助手、任务内容与项目目录。");
+        }
+        const controller = new AbortController();
+        res.once("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const access = mcpAccess(runtime.db).http;
+        if (body.entryId && access === "off")
+          throw new LibraryValidationError(
+            "entryId",
+            "HTTP 助手接口已关闭。请取消附带资料，或在偏好设置中调整权限。",
+          );
+        if (body.entryId && !runtime.db.getEntry(body.entryId))
+          throw new LibraryValidationError("entryId", "书库资料已移除，请重新选择。");
+        if (body.localPdf) {
+          const item = runtime.db.getIntelItem(body.localPdf.itemId);
+          const view = item && localPdfForView(runtime.db, item);
+          if (
+            !item ||
+            !view ||
+            !("localPdf" in view) ||
+            view.localPdf.version !== body.localPdf.version ||
+            !body.entryId ||
+            openLocalPdf(runtime.db, runtime.reading, item)?.id !== body.entryId
+          )
+            throw new LibraryValidationError("entryId", "本机 PDF 关联已变更，请刷新资讯并重新选择。");
+        }
         const result = await dispatchCodingHandoff({
+          mcpMode: access === "write" ? "write" : "read",
           signal: controller.signal,
-          target,
-          title: String(body.title ?? "zhaoxi Handoff"),
-          prompt: String(body.prompt ?? ""),
-          entryId: typeof body.entryId === "string" ? body.entryId : undefined,
-          workdir: typeof body.workdir === "string" ? body.workdir : undefined,
+          target: body.target,
+          title: body.title,
+          prompt: body.prompt,
+          entryId: body.entryId,
+          workdir: body.workdir,
           mcpUrl: `http://${host}:${(server.address() as AddressInfo).port}/mcp`,
           dryRun: body.dryRun === true,
         });
@@ -301,8 +398,7 @@ export async function startWagentHttpServer(
           throw new LibraryValidationError("offset", "无效的起始位置。");
         const items = runtime.db.listIntelItems({ category, limit: 180, offset, includeDismissed: true });
         const itemsForView = items.map((item) => {
-          const reason = focusReason(item, state.profile);
-          return !item.filteredOut && reason ? { ...item, filteredOut: true, filterReason: reason } : item;
+          return localPdfForView(runtime.db, projectedFocus(item, state.profile));
         });
         sendJson(res, 200, {
           ...state,
@@ -326,6 +422,8 @@ export async function startWagentHttpServer(
             : undefined;
         const result = await runtime.intel.refresh({
           category,
+          portalId:
+            body.portalId === undefined ? undefined : z.string().trim().min(1).max(128).parse(body.portalId),
           provider: providerId(body.provider),
           model: typeof body.model === "string" ? body.model : undefined,
         });
@@ -342,7 +440,6 @@ export async function startWagentHttpServer(
         }
         const out = await runtime.intel.sendDirectorMessage({
           message,
-          autoApply: body.autoApply === true,
           provider: providerId(body.provider),
           model: typeof body.model === "string" ? body.model : undefined,
         });
@@ -384,10 +481,16 @@ export async function startWagentHttpServer(
       const portalToggleMatch = /^\/api\/intel\/portals\/([^/]+)\/toggle$/u.exec(pathname);
       if (req.method === "POST" && portalToggleMatch?.[1]) {
         const body = (await readJsonBody(req)) as { enabled?: boolean };
-        const portal = runtime.intel.togglePortal(
-          decodeURIComponent(portalToggleMatch[1]),
-          body.enabled !== false,
-        );
+        if (typeof body?.enabled !== "boolean")
+          throw new LibraryValidationError("enabled", "请选择启用或暂停信息源。");
+        const portal = runtime.intel.togglePortal(decodeURIComponent(portalToggleMatch[1]), body.enabled);
+        sendJson(res, 200, { portal });
+        return;
+      }
+
+      const portalRestore = /^\/api\/intel\/portals\/([^/]+)\/restore$/u.exec(pathname);
+      if (req.method === "POST" && portalRestore?.[1]) {
+        const portal = runtime.db.restoreIntelPortal(decodeURIComponent(portalRestore[1]));
         sendJson(res, 200, { portal });
         return;
       }
@@ -406,6 +509,27 @@ export async function startWagentHttpServer(
         return;
       }
 
+      const pdfLink = /^\/api\/intel\/items\/([^/]+)\/local-pdf$/u.exec(pathname);
+      if (req.method === "POST" && pdfLink?.[1]) {
+        const item = setLocalPdf(
+          runtime.db,
+          runtime.reading,
+          decodeURIComponent(pdfLink[1]),
+          await readJsonBody(req, 16384),
+        );
+        sendJson(res, 200, { item });
+        return;
+      }
+
+      const studyArticle = /^\/api\/intel\/items\/([^/]+)\/study-entry$/u.exec(pathname);
+      if (req.method === "POST" && studyArticle?.[1]) {
+        const material = await runtime.reading.prepareStudyMaterial(decodeURIComponent(studyArticle[1]));
+        sendJson(res, 200, {
+          entry: { id: material.entry.id, title: material.entry.title },
+          localPdf: "localPdf" in material && material.localPdf,
+        });
+        return;
+      }
       const intelOpenMatch = /^\/api\/intel\/items\/([^/]+)\/open$/u.exec(pathname);
       if (req.method === "POST" && intelOpenMatch?.[1]) {
         const opened = await runtime.reading.openIntelInDeepRead(decodeURIComponent(intelOpenMatch[1]));
@@ -416,18 +540,50 @@ export async function startWagentHttpServer(
       const intelStateMatch = /^\/api\/intel\/items\/([^/]+)$/u.exec(pathname);
       if (req.method === "PATCH" && intelStateMatch?.[1]) {
         const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const item = runtime.db.updateIntelItemState({
+        const item = runtime.intel.updateItemState({
           id: decodeURIComponent(intelStateMatch[1]),
           dismissed: typeof body.dismissed === "boolean" ? body.dismissed : undefined,
           markOpened: body.markOpened === true,
           markUnread: body.markUnread === true,
           markSentToT3: body.markSentToT3 === true,
         });
-        sendJson(res, 200, { item });
+        sendJson(res, 200, {
+          item: localPdfForView(runtime.db, projectedFocus(item, runtime.db.getIntelProfile())),
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname.startsWith("/api/knowledge/")) {
+        await knowledgeRoute(
+          runtime,
+          pathname,
+          await readJsonBody(req, pathname === "/api/knowledge/note" ? 2 * 1024 * 1024 : 128 * 1024),
+          res,
+          sendJson,
+        );
         return;
       }
 
       // ---- Research Library & DeepRead APIs ----
+      if (req.method === "POST" && pathname === "/api/library/materials") {
+        if (!req.headers["content-type"]?.startsWith("multipart/form-data;"))
+          throw new LibraryValidationError("file", "请选择本地文件。");
+        const entry = await importMaterial(runtime.db, runtime.libraryDir, req);
+        sendJson(res, 201, { entry: { id: entry.id, title: entry.title } });
+        return;
+      }
+      const resourceMatch = /^\/api\/library\/entries\/([^/]+)\/resources\/([a-f0-9]{64})$/u.exec(pathname);
+      if (req.method === "GET" && resourceMatch?.[1] && resourceMatch[2]) {
+        sendResource(
+          runtime.db,
+          runtime.libraryDir,
+          decodeURIComponent(resourceMatch[1]),
+          resourceMatch[2],
+          req,
+          res,
+        );
+        return;
+      }
       if (req.method === "GET" && pathname === "/api/library/entries") {
         const query = parsedUrl.searchParams.get("query") ?? undefined;
         const tag = parsedUrl.searchParams.get("tag") ?? undefined;
@@ -454,6 +610,21 @@ export async function startWagentHttpServer(
         return;
       }
 
+      const ocrMatch = /^\/api\/library\/entries\/([^/]+)\/ocr$/u.exec(pathname);
+      if (req.method === "POST" && ocrMatch?.[1]) {
+        const { page } = z
+          .object({ page: z.number().int().positive().optional() })
+          .strict()
+          .parse(await readJsonBody(req, 2048));
+        const controller = new AbortController();
+        res.once("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const view = await runtime.reading.ocrPdf(decodeURIComponent(ocrMatch[1]), page, controller.signal);
+        sendJson(res, 200, view);
+        return;
+      }
+
       const entryViewMatch = /^\/api\/library\/entries\/([^/]+)\/view$/u.exec(pathname);
       if (req.method === "GET" && entryViewMatch?.[1]) {
         const entryId = decodeURIComponent(entryViewMatch[1]);
@@ -464,7 +635,12 @@ export async function startWagentHttpServer(
           return;
         }
         const current = runtime.db.getEntry(entryId);
-        const result = { ...view, entry: { ...view.entry, revision: current?.revision } };
+        const local = localPresentation(runtime.db, view);
+        const result = {
+          ...view,
+          ...local,
+          entry: { ...(local.entry ?? view.entry), revision: current?.revision },
+        };
         if (parsedUrl.searchParams.get("resume") === "sync") {
           const choice = runtime.vpsSync.resumeChoice(
             entryId,
@@ -667,6 +843,7 @@ export async function startWagentHttpServer(
         const body = (await readJsonBody(req)) as Record<string, unknown>;
         const saved = runtime.reading.saveManualTranslation({
           entryId: decodeURIComponent(entryParaMatch[1]),
+          expectedRevision: z.number().int().positive().optional().parse(body.expectedRevision),
           physicalPage: Number(body.physicalPage ?? 1),
           anchor: String(body.anchor ?? ""),
           quote: String(body.quote ?? ""),
@@ -750,12 +927,43 @@ export async function startWagentHttpServer(
 
       if (req.method === "PATCH" && entryMatch?.[1]) {
         const id = decodeURIComponent(entryMatch[1]);
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const body = (await readJsonBody(req, 16 * 1024 * 1024)) as Record<string, unknown>;
         const existing = runtime.db.getEntry(id);
         if (!existing) throw new LibraryNotFoundError(id);
+        const transcript =
+          existing.kind === "video" &&
+          typeof body.transcript === "string" &&
+          runtime.db.resources.list(id).some((asset) => asset.role === "media");
+        const editableSource =
+          existing.tags.includes("markdown") &&
+          (existing.kind === "note" ||
+            (existing.kind === "file" &&
+              runtime.db.resources
+                .list(id)
+                .some((asset) => asset.role === "source" && /\.(?:md|markdown)$/iu.test(asset.name))));
+        let textPages: ReturnType<typeof paginatedText>["pages"] | undefined;
+        if (transcript) {
+          if (
+            body.body !== undefined ||
+            typeof body.bodyText !== "string" ||
+            !["srt", "vtt", "txt"].includes(String(body.transcript))
+          )
+            throw new LibraryValidationError("transcript", "请选择字幕或文稿。");
+          if (Buffer.byteLength(body.bodyText) > 8 * 1024 * 1024)
+            throw new LibraryUploadTooLargeError(8 * 1024 * 1024, Buffer.byteLength(body.bodyText));
+          const parsed = paginatedText(
+            body.transcript === "txt" ? body.bodyText : transcriptText(body.bodyText),
+          );
+          body.body = parsed.body;
+          textPages = parsed.pages;
+        } else if (editableSource && typeof body.body === "string") {
+          const parsed = paginatedText(body.body, true);
+          body.body = parsed.body;
+          if (existing.pageCount || parsed.pages.length) textPages = parsed.pages;
+        }
         if (
           body.body !== undefined &&
-          (existing.kind !== "note" ||
+          ((!transcript && !editableSource && existing.kind !== "note") ||
             typeof body.body !== "string" ||
             !body.body.trim() ||
             !Number.isSafeInteger(body.expectedRevision))
@@ -769,13 +977,17 @@ export async function startWagentHttpServer(
           }
           const state = runtime.db.getReadingState(id, { includePages: true });
           if (
-            state.pages.length ||
+            (state.pages.length && !textPages) ||
             existing.tags.some((tag) => ["vps-layout-2", "vps-sync", "vps-bilingual"].includes(tag))
           ) {
             throw new LibraryValidationError("body", "同步版式不能直接覆盖，请另存副本。");
           }
-          const before = resolveReadingBlocks(existing, [], state.paragraphs);
-          const after = resolveReadingBlocks({ ...existing, body: body.body }, [], state.paragraphs);
+          const before = resolveReadingBlocks(existing, state.pages, state.paragraphs);
+          const after = resolveReadingBlocks(
+            { ...existing, body: body.body },
+            textPages ?? [],
+            state.paragraphs,
+          );
           const citations = new Set<string>();
           for (const question of state.questions) {
             if (question.anchor) citations.add(question.anchor);
@@ -788,6 +1000,47 @@ export async function startWagentHttpServer(
             } catch {
               /* Older answers can be plain text without structured citations. */
             }
+          }
+          const occurrences = (blocks: typeof before.blocks) => {
+            const seen = new Map<string, number>();
+            const positions = new Map<
+              string,
+              { index: number; section: string | null; prior?: string; next?: string }
+            >();
+            for (const [i, block] of blocks.entries()) {
+              const key = quoteKey(block.physicalPage, block.text);
+              const index = seen.get(key) ?? 0;
+              positions.set(block.anchor, {
+                index,
+                section: block.section,
+                prior: blocks[i - 1]?.text,
+                next: blocks[i + 1]?.text,
+              });
+              seen.set(key, index + 1);
+            }
+            return { seen, positions };
+          };
+          const prior = occurrences(before.blocks),
+            next = occurrences(after.blocks);
+          const ambiguous = before.blocks.some((block) => {
+            if (!block.stored && !citations.has(block.anchor)) return false;
+            const key = quoteKey(block.physicalPage, block.text);
+            const oldCount = prior.seen.get(key) ?? 0,
+              newCount = next.seen.get(key) ?? 0;
+            if (oldCount < 2 && newCount < 2) return false;
+            const target = next.positions.get(block.anchor);
+            const initial = prior.positions.get(block.anchor);
+            return (
+              oldCount !== newCount ||
+              target?.section !== block.section ||
+              initial?.prior !== target?.prior ||
+              initial?.next !== target?.next ||
+              initial?.index !== target?.index
+            );
+          });
+          if (ambiguous) {
+            sendJson(res, 409, { error: "有重复段落，修改后不能确认原有批注或引用的位置。请另存副本。" });
+            return;
           }
           const mapped = new Map(after.blocks.map((block) => [block.anchor, block.text]));
           if (
@@ -816,10 +1069,13 @@ export async function startWagentHttpServer(
         const entry = runtime.db.updateEntry({
           id,
           body: typeof body.body === "string" ? body.body : undefined,
+          textPages,
           expectedRevision: Number(body.expectedRevision ?? existing.revision),
           title: typeof body.title === "string" ? body.title : undefined,
           note: typeof body.note === "string" ? body.note : undefined,
-          tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+          tags: Array.isArray(body.tags)
+            ? retainStructuralTags(existing.tags, body.tags.map(String))
+            : undefined,
         });
         sendJson(res, 200, { entry });
         return;
@@ -832,24 +1088,46 @@ export async function startWagentHttpServer(
           sendJson(res, 404, { error: "Entry not found" });
           return;
         }
+        const assets = runtime.db.resources.list(id);
         const deleted = runtime.db.deleteEntry({
           id,
           expectedRevision: Number(parsedUrl.searchParams.get("revision") ?? existing.revision),
         });
+        for (const { digest } of assets) {
+          if (!runtime.db.resources.has(digest)) {
+            // Do not schedule an unlink that could run after the same file is imported again.
+            try {
+              fs.rmSync(resourcePath(runtime.libraryDir, digest), { force: true });
+            } catch {
+              /* A player may still have it open. Leave the orphan for recovery. */
+            }
+          }
+        }
         sendJson(res, 200, deleted);
         return;
       }
 
       if (req.method === "POST" && pathname === "/api/library/import-markdown") {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const entry = runtime.db.saveEntry({
-          kind: "note",
-          title: String(body.title ?? "Untitled Note"),
-          body: String(body.body ?? ""),
-          note: String(body.note ?? ""),
-          tags: Array.isArray(body.tags) ? body.tags.map(String) : ["note"],
-          url: typeof body.url === "string" ? body.url : null,
-        });
+        const body = (await readJsonBody(req, 16 * 1024 * 1024)) as Record<string, unknown>;
+        const copyOf =
+          typeof body.copyOf === "string" ? z.string().min(1).max(160).parse(body.copyOf) : undefined;
+        const original = copyOf ? runtime.db.getEntry(copyOf) : null;
+        const text = String(body.body ?? "");
+        const entry = runtime.db.saveWithResources(
+          {
+            kind: "note",
+            title: String(body.title ?? "Untitled Note"),
+            ...(copyOf ? paginatedText(text, true) : { body: text }),
+            note: String(body.note ?? ""),
+            tags: original?.tags.includes("知识笔记")
+              ? ["知识笔记", "markdown"]
+              : Array.isArray(body.tags)
+                ? body.tags.map(String)
+                : ["note"],
+            url: typeof body.url === "string" ? body.url : null,
+          },
+          { copyOf, assets: [] },
+        );
         sendJson(res, 201, { entry });
         return;
       }
@@ -863,6 +1141,7 @@ export async function startWagentHttpServer(
         }
         const result = await runtime.reading.saveUrl({
           url: rawUrl,
+          autoPretranslate: false,
           title: typeof body.title === "string" ? body.title : undefined,
           note: typeof body.note === "string" ? body.note : undefined,
           tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
@@ -894,6 +1173,7 @@ export async function startWagentHttpServer(
       if (req.method === "PUT" && pathname === "/api/vps/config") {
         const body = (await readJsonBody(req)) as Record<string, unknown>;
         const status = runtime.vpsSync.updateConfig({
+          connectionId: typeof body.connectionId === "string" ? body.connectionId : undefined,
           enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
           vpsUrl: typeof body.vpsUrl === "string" ? body.vpsUrl : undefined,
           deviceToken: typeof body.deviceToken === "string" ? body.deviceToken : undefined,
@@ -906,6 +1186,8 @@ export async function startWagentHttpServer(
               ? (body.syncMode as VpsSyncMode)
               : undefined,
           syncIntel: typeof body.syncIntel === "boolean" ? body.syncIntel : undefined,
+          coordinateIntel: typeof body.coordinateIntel === "boolean" ? body.coordinateIntel : undefined,
+          coordinationLimit: typeof body.coordinationLimit === "number" ? body.coordinationLimit : undefined,
           syncProgress: typeof body.syncProgress === "boolean" ? body.syncProgress : undefined,
           syncNotes: typeof body.syncNotes === "boolean" ? body.syncNotes : undefined,
           syncOriginals: typeof body.syncOriginals === "boolean" ? body.syncOriginals : undefined,
@@ -936,6 +1218,14 @@ export async function startWagentHttpServer(
           deviceToken: typeof body.deviceToken === "string" ? body.deviceToken : undefined,
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/vps/publish-focus") {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const status = await runtime.vpsSync.publishSharedFocus(String(body?.confirmation ?? ""));
+        res.setHeader("Cache-Control", "private, no-store");
+        sendJson(res, 200, { ...status, viaSsh: runtime.usesSsh(status.config.vpsUrl) });
         return;
       }
 
@@ -979,11 +1269,19 @@ export async function startWagentHttpServer(
     } catch (err) {
       if (!res.headersSent) {
         if (err instanceof LibraryUploadTooLargeError) {
-          sendJson(res, 413, { error: `文件超过 ${Math.round(err.maxBytes / 1024 / 1024)} MB 上传限制。` });
+          const limit =
+            err.maxBytes >= 1048576
+              ? Math.ceil(err.maxBytes / 1048576) + " MB"
+              : Math.ceil(err.maxBytes / 1024) + " KB";
+          sendJson(res, 413, { error: `提交内容超过 ${limit} 限制。` });
           return;
         }
         if (err instanceof LibraryPdfExtractionError) {
           sendJson(res, 422, { error: "无法读取文档，请检查文件格式或密码保护。" });
+          return;
+        }
+        if (err instanceof ParagraphChangedError) {
+          sendJson(res, 409, { error: err.message });
           return;
         }
         if (err instanceof LibraryEditConflictError) {

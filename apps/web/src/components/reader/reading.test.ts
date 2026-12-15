@@ -1,14 +1,29 @@
-import { citedReferences, referenceParagraph, referenceTarget } from "./citationTarget.ts";
+import { citedReferences, referenceParagraph, referenceTarget, tableReferences } from "./citationTarget.ts";
 import { describe, expect, it } from "vitest";
 import type { DocumentParagraph } from "../../api.ts";
 import { firstReadingPoint, hasMargin, isReadingBody, pdfTitleParts } from "./reading.ts";
 
 function row(index: number, fields: Partial<DocumentParagraph> = {}): DocumentParagraph {
   return {
-    index, anchor: "anchor-" + index, physicalPage: 1, section: null, kind: "paragraph",
-    original: "Body", translation: "", edited: false, role: "background", importance: 1,
-    summary: "", points: [], explanation: "", keySentence: "", highlighted: false,
-    highlightColor: "yellow", marked: false, note: "", ...fields,
+    index,
+    anchor: "anchor-" + index,
+    physicalPage: 1,
+    section: null,
+    kind: "paragraph",
+    original: "Body",
+    translation: "",
+    edited: false,
+    role: "background",
+    importance: 1,
+    summary: "",
+    points: [],
+    explanation: "",
+    keySentence: "",
+    highlighted: false,
+    highlightColor: "yellow",
+    marked: false,
+    note: "",
+    ...fields,
   };
 }
 
@@ -68,6 +83,25 @@ describe("reference navigation", () => {
     expect(citedReferences("See [ 4，1–3 ] and [2].", refs).map((r) => r.index)).toEqual([4, 1, 2, 3]);
     expect(citedReferences("[1–9999] and [5]", refs).map((r) => r.index)).toEqual([1, 5]);
   });
+  it("keeps all table citations when the picture loads and excludes bracketed sample counts", () => {
+    expect(tableReferences("Car [1,856] Baseline [5] Others [1–4] [3]", refs).map((r) => r.index)).toEqual([
+      5, 1, 2, 3, 4,
+    ]);
+  });
+  it("retains the specific reference index inside a shared anchor without trusting arbitrary values", () => {
+    const paragraphs = [row(0, { original: "[1] First. [2] Second." })];
+    const doc = { totalPages: 1, physicalPage: 1, paragraphs };
+    const anchor = paragraphs[0]!.anchor;
+    expect(firstReadingPoint({ ...doc, locationJson: JSON.stringify({ anchor, reference: 2 }) })).toEqual({
+      page: 1,
+      anchor,
+      reference: 2,
+    });
+    expect(firstReadingPoint({ ...doc, locationJson: JSON.stringify({ anchor, reference: -1 }) })).toEqual({
+      page: 1,
+      anchor,
+    });
+  });
   it("finds a split bibliography entry instead of the top of the page or an inline mention", () => {
     const rows = [
       row(0, { physicalPage: 7, original: "See [2] for more details." }),
@@ -79,4 +113,28 @@ describe("reference navigation", () => {
     expect(referenceParagraph(8, key, refs, rows)).toBeUndefined();
     expect(referenceParagraph(7, "reference:9", refs, rows)).toBeUndefined();
   });
+});
+
+it("opens an explicit library result without falling back to an unrelated saved paragraph", async () => {
+  const { openReadingPoint, hasDocumentPoint } = await import("./documentNavigation.ts");
+  const paragraphs = [row(0, {}), row(1, { physicalPage: 2 }), row(2, { physicalPage: 2 })];
+  const doc = {
+    totalPages: 3,
+    physicalPage: 1,
+    locationJson: JSON.stringify({ anchor: "anchor-0" }),
+    paragraphs,
+  };
+  expect(openReadingPoint(doc, { page: 2, anchor: "anchor-2" })).toEqual({ page: 2, anchor: "anchor-2" });
+  expect(openReadingPoint(doc, { page: 3 })).toEqual({ page: 3, anchor: null });
+  expect(openReadingPoint(doc, { page: 20, anchor: "unknown" })).toEqual({ page: 1, anchor: "anchor-0" });
+  expect(
+    openReadingPoint(
+      {
+        ...doc,
+        media: { kind: "audio", url: "/local", cues: [{ seconds: 12, anchor: "anchor-2", text: "Spoken" }] },
+      },
+      { seconds: 13 },
+    ),
+  ).toEqual({ page: 2, anchor: "anchor-2" });
+  expect(hasDocumentPoint({ heading: "Example" })).toBe(false);
 });

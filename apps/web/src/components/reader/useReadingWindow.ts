@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DocumentParagraph } from "../../api.ts";
+import { referenceMarker } from "./citationTarget.ts";
 import type { ReadingPoint } from "./reading.ts";
 
 const WINDOW = 160;
@@ -46,9 +47,21 @@ export function useReadingWindow(
     viewport.scrollTop = Math.max(0, offset);
     expectedScroll.current = viewport.scrollTop;
   }, []);
-  const remember = (element: HTMLElement | null) => {
+  const remember = useCallback((element: HTMLElement | null) => {
     saved.current = element ? { element, top: element.offsetTop } : null;
-  };
+  }, []);
+
+  const select = useCallback(
+    (p: DocumentParagraph) => {
+      // A scroll event or animation frame from just before the click may still
+      // be queued. It must not overwrite a deliberate off-centre selection.
+      cancelAnimationFrame(frame.current);
+      expectedScroll.current = scroll.current?.scrollTop ?? null;
+      remember(article.current ? findAnchor(article.current, p.anchor) : null);
+      onPoint({ page: p.physicalPage, anchor: p.anchor });
+    },
+    [onPoint, remember],
+  );
 
   useLayoutEffect(() => {
     const viewport = scroll.current;
@@ -71,19 +84,20 @@ export function useReadingWindow(
       remember(null);
       return;
     }
+    const marker = referenceMarker(element, target.reference) ?? element;
     if (
-      (!start && element === canvas.querySelector(".torto-unit")) ||
-      element === canvas.firstElementChild
+      marker === element &&
+      ((!start && element === canvas.querySelector(".torto-unit")) || element === canvas.firstElementChild)
     ) {
       move(viewport, 0);
       remember(null);
       return;
     }
     const top =
-      element.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop;
-    move(viewport, top - Math.max(50, (viewport.clientHeight - element.offsetHeight) / 2));
-    remember(element);
-  }, [target, chapter, start, move]);
+      marker.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop;
+    move(viewport, top - Math.max(50, (viewport.clientHeight - marker.offsetHeight) / 2));
+    remember(marker);
+  }, [target, chapter, start, move, remember]);
 
   // Image components notify before paint. ResizeObserver also covers font and viewport changes.
   const stabilize = useCallback(() => {
@@ -127,13 +141,21 @@ export function useReadingWindow(
       const element = canvas.children[low] as HTMLElement;
       const rect = element.getBoundingClientRect();
       const spacer = element.dataset.spacer;
-      let index = byAnchor.get(element.dataset.anchor ?? "");
+      let index = byAnchor.get(element.dataset.anchor ?? element.dataset.chapterAnchor ?? "");
       if (spacer !== undefined) {
         // Dragging the scrollbar can land directly in either unloaded region.
         const offset = Math.floor((center - rect.top) / ESTIMATED_HEIGHT);
         index = Math.min(paragraphs.length - 1, Math.max(0, Number(spacer) + offset));
       } else if (virtual && element === canvas.firstElementChild && start > 0) index = 0;
       if (index === undefined) return;
+      if (chapter === 0 && viewport.scrollHeight > viewport.clientHeight) {
+        if (viewport.scrollTop < 1 && !start) index = 0;
+        else if (
+          viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1 &&
+          end === paragraphs.length
+        )
+          index = paragraphs.length - 1;
+      }
       const paragraph = paragraphs[index];
       if (!paragraph) return;
       remember(element);
@@ -156,6 +178,7 @@ export function useReadingWindow(
     article,
     visible,
     track,
+    select,
     stabilize,
     before: start * ESTIMATED_HEIGHT,
     after: (paragraphs.length - end) * ESTIMATED_HEIGHT,

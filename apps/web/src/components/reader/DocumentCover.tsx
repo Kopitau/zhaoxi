@@ -1,8 +1,8 @@
-import * as pdfjs from "pdfjs-dist";
+import type * as pdfjs from "pdfjs-dist";
 import { useEffect, useRef, useState } from "react";
 
 import type { LibrarySummary } from "../../api.ts";
-import "./PdfDocument.tsx"; // Configure the same local PDF.js worker used by the reader.
+import { localPdf } from "./localPdf.ts";
 import "./document-cover.css";
 import { binding, shortBookTitle } from "./bookLabels.ts";
 
@@ -47,24 +47,14 @@ async function renderBookCover(id: string, signal: AbortSignal) {
 
 async function renderCover({ id, controller, epub }: CoverJob) {
   if (epub) return renderBookCover(id, controller.signal);
-  const task = pdfjs.getDocument({
-    url: `/api/library/entries/${encodeURIComponent(id)}/pdf`,
-    disableStream: true,
-    disableAutoFetch: true,
-    cMapUrl: "/pdfjs/cmaps/",
-    cMapPacked: true,
-    standardFontDataUrl: "/pdfjs/standard_fonts/",
-    wasmUrl: "/pdfjs/wasm/",
-    maxImageSize: 32_000_000,
-    canvasMaxAreaInBytes: 6 * 1024 * 1024,
-  });
+  const task = localPdf(`/api/library/entries/${encodeURIComponent(id)}/pdf`, { cover: true });
   const canvas = document.createElement("canvas");
   const { signal } = controller;
   let render: pdfjs.RenderTask | undefined;
   let closing: Promise<void> | undefined;
   const release = () => {
     render?.cancel();
-    closing ??= task.destroy().catch(() => undefined);
+    closing ??= task.destroy();
   };
   signal.addEventListener("abort", release, { once: true });
   try {
@@ -144,6 +134,9 @@ function subscribe(id: string, key: string, epub: boolean, listener: Listener) {
 
 function imprint(entry: LibrarySummary) {
   if (entry.kind === "pdf" || entry.kind === "epub") return entry.kind.toUpperCase();
+  if (entry.kind === "video") return entry.tags.includes("音频") ? "音频" : "视频";
+  const format = entry.tags.find((t) => /^(?:docx?|pptx?|html?|srt|vtt)$/iu.test(t));
+  if (format) return format.toUpperCase();
   if (entry.kind === "note") return "笔记";
   if (entry.url) {
     try {

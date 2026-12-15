@@ -1,5 +1,14 @@
+import {
+  epubPageChunks,
+  parseBookBlock,
+} from "../../../../packages/research-library/src/reader/epubBlocks.ts";
+import { authorizeMcp, type McpChannel } from "../mcp/access.ts";
+import { recognizeScans } from "./pdfOcr.ts";
 import { isTechnicalLiteral } from "./translationFilter.ts";
-import { focusReason } from "../../../../packages/research-library/src/intake.ts";
+import { AutomaticBudgetError, BudgetWait, reserveAutomaticAttempt } from "../intel/modelBudget.ts";
+import { incompletePaperText, proceedingsPdfUrl } from "../intel/paperLinks.ts";
+import { openLocalPdf } from "../intel/localPdf.ts";
+import { exclusionReason, focusReason } from "../../../../packages/research-library/src/intake.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,6 +22,8 @@ import {
 } from "@wagent/model-router";
 import {
   LibraryDuplicateUrlError,
+  LibraryEditConflictError,
+  LibraryNotFoundError,
   LibraryValidationError,
   normalizeLibraryUrl,
   LIBRARY_MAX_TITLE_CHARS,
@@ -92,6 +103,12 @@ export interface DeepReadFigureGuide {
   readonly physicalPage: number;
   readonly steps: readonly string[];
   readonly takeaway: string;
+}
+
+export class ParagraphChangedError extends Error {
+  constructor() {
+    super("原段落已有变化。请保留草稿，重新打开资料核对后再保存。");
+  }
 }
 
 export interface ParsedParagraphBlock {
@@ -736,7 +753,7 @@ function cleanWebChunks(entry: LibraryEntry, chunks: string[], annotated: Set<st
   return cleaned.length ? cleaned : chunks;
 }
 
-const quoteKey = (page: number, text: string) => page + ":" + text.replace(/\s+/gu, " ").trim();
+export const quoteKey = (page: number, text: string) => page + ":" + text.replace(/\s+/gu, " ").trim();
 
 /** Old PDF exports use one translation per physical page. Keep them out of
  * paragraph matching even when a new extractor sees a single block on a page. */
@@ -796,7 +813,15 @@ export function resolveReadingBlocks(
       .filter((p) => p.note || p.highlighted || p.marked || extractStoredAnalysis(p.analysisJson)?.edited)
       .map((p) => p.quote.trim()),
   );
-  const { blocks, authors } = parseDocumentBlocks(entry, pages, annotated);
+  const epubSaved = new Map<number, Set<string>>();
+  if (entry.kind === "epub") {
+    for (const row of records) {
+      const quotes = epubSaved.get(row.physicalPage) ?? new Set<string>();
+      quotes.add(row.quote.trim());
+      epubSaved.set(row.physicalPage, quotes);
+    }
+  }
+  const { blocks, authors } = parseDocumentBlocks(entry, pages, annotated, epubSaved);
   const byAnchor = new Map<string, LibraryReadingParagraph>();
   const byQuote = new Map<string, LibraryReadingParagraph[]>();
   for (const p of records) {
@@ -856,6 +881,7 @@ function parseDocumentBlocks(
   entry: LibraryEntry,
   pages: ReadonlyArray<{ readonly physicalPage: number; readonly text: string }>,
   annotated: Set<string>,
+  epubSaved?: ReadonlyMap<number, ReadonlySet<string>>,
 ) {
   const pageSources = pages.some((p) => p.text.trim()) ? pages : [{ physicalPage: 1, text: entry.body }];
   const blocks: ParsedParagraphBlock[] = [];
@@ -866,12 +892,22 @@ function parseDocumentBlocks(
   const paperMath = entry.kind === "pdf" || (importedLayout && entry.tags.includes("vps-paper"));
   let authors: string[] = [];
   let currentSection: string | null = null;
+  let nativeIndex = 0;
   for (const page of pageSources) {
+    // Before OCR, scanned pages contribute no blocks. Give their new text
+    // page-local ordinals to keep links on all other pages stable, in any order.
+    let scannedIndex = 0;
+    const makeAnchor = (text: string) =>
+      makeParagraphAnchor(
+        page.physicalPage,
+        "ocr" in page && page.ocr ? scannedIndex++ : nativeIndex++,
+        text,
+      );
     if (legacyPages) {
       const text = page.text.trim();
       if (text)
         blocks.push({
-          anchor: makeParagraphAnchor(page.physicalPage, blocks.length, text),
+          anchor: makeAnchor(text),
           physicalPage: page.physicalPage,
           section: `第 ${page.physicalPage} 页`,
           text,
@@ -879,9 +915,16 @@ function parseDocumentBlocks(
         });
       continue;
     }
-    const pageText =
-      entry.kind === "epub" ? page.text.replace(EPUB_IMAGE, (match) => "\n\n" + match + "\n\n") : page.text;
-    const rawChunks = pageChunks(pageText);
+    const rawChunks =
+      entry.kind === "epub"
+        ? epubPageChunks(
+            page.text,
+            pageChunks,
+            EPUB_IMAGE,
+            epubSaved ? epubSaved.get(page.physicalPage) : annotated,
+            splitLongText,
+          )
+        : pageChunks(page.text);
     const byline = entry.kind === "pdf" && page.physicalPage === 1 ? pdfByline(rawChunks) : null;
     if (byline) authors = byline.names;
     const chunks = importedLayout
@@ -900,7 +943,7 @@ function parseDocumentBlocks(
         // Keep the same block count, quote and original anchor. A large
         // first name can be emitted as a heading by the geometry extractor.
         blocks.push({
-          anchor: makeParagraphAnchor(page.physicalPage, blocks.length, chunk),
+          anchor: makeAnchor(chunk),
           physicalPage: page.physicalPage,
           section: currentSection,
           text: heading
@@ -920,7 +963,7 @@ function parseDocumentBlocks(
           .trim()
           .slice(0, 300);
         blocks.push({
-          anchor: makeParagraphAnchor(page.physicalPage, blocks.length, chunk),
+          anchor: makeAnchor(chunk),
           physicalPage: page.physicalPage,
           section: currentSection,
           text: currentSection,
@@ -945,9 +988,16 @@ function parseDocumentBlocks(
             /[=∑∼]/u.test(chunk) &&
             /\(\d+\)$/u.test(chunk) &&
             (chunk.match(/[a-z]{4,}/giu) ?? []).length < 4));
-      for (const text of isFormula || illustration || importedLayout ? [chunk] : splitLongText(chunk)) {
+      const structuredBook =
+        entry.kind === "epub" &&
+        chunk.length <= 7_900 &&
+        (chunk.startsWith("```") || chunk.startsWith("~~~") || chunk.startsWith("|")) &&
+        !!parseBookBlock(chunk);
+      for (const text of isFormula || illustration || importedLayout || structuredBook
+        ? [chunk]
+        : splitLongText(chunk)) {
         blocks.push({
-          anchor: makeParagraphAnchor(page.physicalPage, blocks.length, text),
+          anchor: makeAnchor(text),
           physicalPage: page.physicalPage,
           section: currentSection,
           text,
@@ -1016,31 +1066,13 @@ function needsChineseTranslation(text: string): boolean {
 
 function resolveArxivPdfUrl(url: string): string | null {
   const parsed = new URL(url);
+  const proceedings = proceedingsPdfUrl(parsed);
+  if (proceedings) return proceedings;
   if (/^(?:www\.|export\.)?arxiv\.org$/iu.test(parsed.hostname) || parsed.hostname === "huggingface.co") {
     const paper = /^\/(?:abs|html|pdf|papers)\/(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?\/?$/iu.exec(
       parsed.pathname,
     );
     if (paper) return "https://arxiv.org/pdf/" + paper[1];
-  }
-  if (
-    parsed.hostname === "openreview.net" &&
-    (parsed.pathname === "/forum" || parsed.pathname === "/pdf") &&
-    /^[a-zA-Z0-9_-]+$/.test(parsed.searchParams.get("id") ?? "")
-  )
-    return "https://openreview.net/pdf?id=" + parsed.searchParams.get("id");
-  if (parsed.hostname === "openaccess.thecvf.com" && parsed.pathname.includes("/html/"))
-    return (
-      "https://openaccess.thecvf.com" +
-      parsed.pathname.replace("/html/", "/papers/").replace(/\.html$/, ".pdf")
-    );
-  if (parsed.hostname === "proceedings.mlr.press") {
-    const m = /^\/(v\d+)\/([a-z0-9-]+)\.html$/i.exec(parsed.pathname);
-    if(m && Number(m[1]!.slice(1))<=202)
-      return "https://proceedings.mlr.press/"+m[1]+"/"+m[2]+"/"+m[2]+".pdf";
-    if (m)
-      return (
-        "https://raw.githubusercontent.com/mlresearch/" + m[1] + "/main/assets/" + m[2] + "/" + m[2] + ".pdf"
-      );
   }
   return /\.pdf$/iu.test(parsed.pathname) ? url : null;
 }
@@ -1067,6 +1099,7 @@ function sampleAcrossDocument<T>(items: readonly T[], limit: number): readonly T
 }
 
 interface QuestionInput {
+  readonly beforeAttempt?: (provider: ProviderId, model: string) => void;
   readonly entryId: string;
   readonly question: string;
   readonly chapterPage?: number;
@@ -1084,6 +1117,7 @@ function withoutBookAssets(text: string): string {
 }
 
 interface ImportOptions {
+  readonly authorizeWrite?: () => void;
   readonly title?: string;
   readonly url?: string | null;
   readonly note?: string;
@@ -1097,7 +1131,11 @@ interface UploadOptions extends ImportOptions {
   readonly filename?: string;
 }
 
+class IntelPermissionWithdrawn extends Error {}
+
 interface TranslationOptions {
+  readonly authorizeModel?: () => void;
+  readonly automatic?: boolean;
   readonly maxParagraphs?: number;
   readonly provider?: ProviderId;
   readonly model?: string;
@@ -1127,6 +1165,7 @@ export class ReadingEngine {
   >();
   private readonly translationErrors = new Map<string, string>();
   private readonly queued = new Map<string, ReadingJob>();
+  private readonly budgetWait = new BudgetWait();
   private readonly failed = new Map<string, ReadingJob>();
   private readonly shutdown = new AbortController();
   private readonly fetchOptions: FetchWebArticleOptions;
@@ -1152,6 +1191,7 @@ export class ReadingEngine {
       readonly extractionStatus: "ok" | "empty_scan" | "truncated" | "skipped";
     }>
   >();
+  private readonly prepareExternalModel?: () => () => void;
   private readonly onTranslationsUpdated?: (entryId: string) => void;
 
   constructor(options: {
@@ -1159,6 +1199,7 @@ export class ReadingEngine {
     readonly modelRouter: ModelRouter;
     readonly libraryDir?: string;
     readonly fetchOptions?: FetchWebArticleOptions;
+    readonly prepareExternalModel?: () => () => void;
     readonly onTranslationsUpdated?: (entryId: string) => void;
   }) {
     this.db = options.db;
@@ -1166,6 +1207,7 @@ export class ReadingEngine {
     this.modelRouter = options.modelRouter;
     this.libraryDir = options.libraryDir ?? process.cwd();
     this.blobsDir = path.join(this.libraryDir, "blobs");
+    this.prepareExternalModel = options.prepareExternalModel;
     this.onTranslationsUpdated = options.onTranslationsUpdated;
   }
 
@@ -1178,6 +1220,7 @@ export class ReadingEngine {
   }
 
   close(): void {
+    this.budgetWait.clear();
     clearInterval(this.importTimer);
     clearTimeout(this.resumeTimer);
     this.shutdown.abort();
@@ -1206,6 +1249,11 @@ export class ReadingEngine {
       activeTitle: this.paused ? null : this.activeTitle,
       progress: this.paused || !this.activeProgress ? null : { ...this.activeProgress },
     };
+  }
+
+  budgetChanged() {
+    this.budgetWait.clear();
+    void this.runQueue();
   }
 
   setBackgroundPaused(paused: boolean): void {
@@ -1245,13 +1293,13 @@ export class ReadingEngine {
   }
 
   /** Request-only in stdio. Only a started desktop worker owns and executes imported jobs. */
-  requestPretranslation(entry: LibraryEntry): "queued" | "complete" {
+  requestPretranslation(entry: LibraryEntry, channel?: McpChannel): "queued" | "complete" {
     this.shutdown.signal.throwIfAborted();
     const hash = crypto
       .createHash("sha256")
       .update(JSON.stringify(["zh-CN", entry.kind, entry.blobSha256 ?? entry.body, this.getGlossary()]))
       .digest("hex");
-    const state = this.db.jobs.requestEntry(entry.id, hash);
+    const state = this.db.jobs.requestEntry(entry.id, hash, channel);
     if (!state) throw new Error("这份资料已不存在，无法安排翻译。");
     if (this.importTimer && state === "queued") this.claimPendingImports();
     return state;
@@ -1306,7 +1354,7 @@ export class ReadingEngine {
       if (
         entry.kind === "web" &&
         (isPlaceholderArticle(entry.body) ||
-          (entry.url && resolveArxivPdfUrl(entry.url) && entry.body.trim().length < 2500))
+          (entry.url && incompletePaperText(entry.body, resolveArxivPdfUrl(entry.url))))
       )
         continue;
       if (entry.kind === "pdf") {
@@ -1377,8 +1425,7 @@ export class ReadingEngine {
       if (only && key !== only) continue;
       if (job.kind === "intel") {
         const item = this.db.getIntelItem(job.id);
-        if (!item || item.dismissed || item.filteredOut) continue;
-        if (!only && focusReason(item, this.db.getIntelProfile())) continue;
+        if (!this.mayTranslateIntel(item, Boolean(only))) continue;
       }
       if (!this.db.jobs.claim(job.kind, job.id, { hash: job.hash, retry: true, explicit: Boolean(only) }))
         continue;
@@ -1402,26 +1449,48 @@ export class ReadingEngine {
     void this.runQueue();
   }
 
-  async warmupIntelItems(items: readonly IntelItemRecord[], maxItems = items.length): Promise<void> {
+  private mayTranslateIntel(item: IntelItemRecord | null, explicit: boolean): item is IntelItemRecord {
+    if (!item || item.dismissed || item.filteredOut) return false;
+    const profile = this.db.getIntelProfile();
+    if (exclusionReason(item, profile)) return false;
+    const portal = this.db.getIntelPortal(item.portalId);
+    // Only a specific user-retried document can be translated from an
+    // existing local copy while its original source is paused.
+    if (!portal?.enabled && !(explicit && item.savedEntryId)) return false;
+    return explicit || !focusReason(item, profile);
+  }
+
+  async warmupIntelItems(
+    items: readonly IntelItemRecord[],
+    maxItems = items.length,
+    explicit = false,
+  ): Promise<void> {
     const glossary = JSON.stringify(this.getGlossary());
     for (const item of items.slice(0, maxItems)) {
-      if ((!item.url && !item.rawExcerpt) || item.filteredOut || item.dismissed) continue;
+      if ((!item.url && !item.rawExcerpt) || !this.mayTranslateIntel(item, explicit)) continue;
       const key = "intel:" + item.id;
-      if (this.queued.has(key)) continue;
+      if (this.queued.has(key) && !explicit) continue;
       const hash = crypto
         .createHash("sha256")
         .update(JSON.stringify([item.url, item.rawExcerpt, glossary]))
         .digest("hex");
-      if (!this.db.jobs.claim("intel", item.id, { hash })) continue;
+      if (!this.db.jobs.claim("intel", item.id, { hash, explicit, retry: explicit })) continue;
       this.failed.delete(key);
-      this.queued.set(key, { kind: "intel", id: item.id, title: item.title, hash });
+      this.queued.set(key, { kind: "intel", id: item.id, title: item.title, hash, explicit });
     }
     return this.runQueue();
   }
 
   private async runQueue(): Promise<void> {
     if (this.worker) return this.worker;
-    if (this.paused || this.resumeAt || this.shutdown.signal.aborted || !this.queued.size) return;
+    if (
+      this.paused ||
+      this.resumeAt ||
+      this.shutdown.signal.aborted ||
+      !this.queued.size ||
+      this.budgetWait.blocked(this.queued)
+    )
+      return;
     this.worker = this.drainQueue().finally(() => {
       this.worker = null;
       if (this.queued.size && !this.paused && !this.shutdown.signal.aborted) void this.runQueue();
@@ -1431,7 +1500,10 @@ export class ReadingEngine {
 
   private async drainQueue(): Promise<void> {
     while (!this.paused && !this.shutdown.signal.aborted && this.queued.size) {
-      const [key, job] = this.queued.entries().next().value!;
+      const next = this.budgetWait.next(this.db, this.queued, () => void this.runQueue());
+      if (!next) return;
+      const [key, job] = next;
+      let deferred = false;
       const controller = new AbortController();
       const { signal } = controller;
       this.backgroundTask = controller;
@@ -1441,12 +1513,7 @@ export class ReadingEngine {
         let entry: LibraryEntry | null;
         if (job.kind === "intel") {
           const item = this.db.getIntelItem(job.id);
-          if (
-            !item ||
-            item.dismissed ||
-            item.filteredOut ||
-            (!job.explicit && focusReason(item, this.db.getIntelProfile()))
-          ) {
+          if (!this.mayTranslateIntel(item, Boolean(job.explicit))) {
             this.db.jobs.remove(job.kind, job.id);
             continue;
           }
@@ -1456,7 +1523,32 @@ export class ReadingEngine {
         }
         signal.throwIfAborted();
         if (!entry || !this.db.jobs.owns(job.kind, job.id)) continue;
-        await this.pretranslateEntry(entry.id, { signal });
+        const channel = job.kind === "entry" ? this.db.jobs.requestChannel(job.id) : null;
+        const verifyConfig = channel ? this.prepareExternalModel?.() : undefined;
+        const authorizeModel =
+          job.kind === "intel"
+            ? () => {
+                const current = this.db.getIntelItem(job.id);
+                if (
+                  !this.db.jobs.owns("intel", job.id) ||
+                  this.queued.get(key) !== job ||
+                  !this.mayTranslateIntel(current, Boolean(job.explicit)) ||
+                  current.savedEntryId !== entry.id
+                )
+                  throw new IntelPermissionWithdrawn();
+              }
+            : channel
+              ? () => {
+                  if (!this.db.jobs.owns(job.kind, job.id)) throw Error("翻译任务已取消。");
+                  verifyConfig?.();
+                  if (channel === "legacy") {
+                    authorizeMcp(this.db, "http", "model");
+                    authorizeMcp(this.db, "stdio", "model");
+                  } else authorizeMcp(this.db, channel, "model");
+                }
+              : undefined;
+        authorizeModel?.();
+        await this.pretranslateEntry(entry.id, { signal, automatic: !job.explicit, authorizeModel });
         signal.throwIfAborted();
         if (job.kind === "entry" && !job.hash) this.db.jobs.remove(job.kind, job.id);
         else this.db.jobs.complete(job.kind, job.id);
@@ -1464,6 +1556,14 @@ export class ReadingEngine {
         this.completed++;
         if (this.failed.size === 0) this.lastError = null;
       } catch (error) {
+        if (error instanceof IntelPermissionWithdrawn) {
+          if (this.queued.get(key) === job) this.db.jobs.remove(job.kind, job.id);
+          continue;
+        }
+        if (error instanceof AutomaticBudgetError) {
+          deferred = true;
+          return;
+        }
         if (!signal.aborted && this.db.jobs.owns(job.kind, job.id)) {
           this.lastError = (error instanceof Error ? error.message : String(error)).slice(0, 300);
           this.failed.set(key, { ...job, error: this.lastError });
@@ -1481,7 +1581,7 @@ export class ReadingEngine {
           }
         }
       } finally {
-        if (!signal.aborted) this.queued.delete(key);
+        if (!signal.aborted && !deferred && this.queued.get(key) === job) this.queued.delete(key);
         this.backgroundTask = null;
         this.activeTitle = null;
         this.activeProgress = null;
@@ -1528,8 +1628,10 @@ export class ReadingEngine {
           ? await extractEpubFromFile(staged.tmpPath)
           : await extractPdfPagesFromFile(staged.tmpPath);
       signal.throwIfAborted();
+      input.authorizeWrite?.();
       const published = await publish({ blobsDir: this.blobsDir, staged });
       signal.throwIfAborted();
+      input.authorizeWrite?.();
       const filename = input.filename
         ? path.basename(input.filename, path.extname(input.filename)).replace(/[_-]+/gu, " ").trim()
         : "";
@@ -1551,6 +1653,70 @@ export class ReadingEngine {
     }
   }
 
+  // Preserve a previously saved abstract, its note, manual translations and
+  // paragraph anchors. Attach the actual paper as a separate document.
+  private async recoverPaper(
+    old: LibraryEntry,
+    pdf: string,
+    signal: AbortSignal,
+    authorizeWrite?: () => void,
+  ) {
+    if (pdf !== old.url) {
+      try {
+        const result = await this.saveUrl({
+          url: pdf,
+          title: old.title,
+          tags: old.tags,
+          signal,
+          autoPretranslate: false,
+          authorizeWrite,
+        });
+        if (result.entry.kind === "pdf") return result.entry;
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+    if (pdf.startsWith("https://arxiv.org/pdf/")) {
+      try {
+        // The fetcher requires real LaTeXML sections, a matching arXiv ID and
+        // the /html/ final URL. Never promote the /abs/ page itself.
+        const fetched = await fetchWebArticle(pdf.replace("/pdf/", "/abs/"), {
+          ...this.fetchOptions,
+          signal,
+        });
+        signal.throwIfAborted();
+        authorizeWrite?.();
+        if (fetched.finalUrl !== old.url && !isPlaceholderArticle(fetched.body)) {
+          const cached = this.db.findEntryByUrl(fetched.finalUrl);
+          if (
+            cached &&
+            (cached.kind === "pdf" ||
+              (cached.kind === "web" &&
+                !isPlaceholderArticle(cached.body) &&
+                !incompletePaperText(cached.body, pdf)))
+          )
+            return cached;
+          if (!cached)
+            return this.db.saveEntry({
+              kind: "web",
+              url: fetched.finalUrl,
+              title: old.title,
+              body: fetched.body,
+              tags: old.tags,
+            });
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof LibraryDuplicateUrlError) {
+          const winner = this.db.getEntry(error.existingEntryId);
+          if (winner && !isPlaceholderArticle(winner.body) && !incompletePaperText(winner.body, pdf))
+            return winner;
+        }
+      }
+    }
+    throw Error("暂未取得论文全文，已保留原摘要和笔记。可稍后重试，或将 PDF 导入书库。");
+  }
+
   async saveUrl(input: ImportOptions & { readonly url: string }): Promise<{
     readonly entry: LibraryEntry;
     readonly deduplicated: boolean;
@@ -1558,21 +1724,36 @@ export class ReadingEngine {
     const url = normalizeLibraryUrl(input.url);
     if (!url) throw new Error("请输入有效的公开网页地址。");
     const existing = this.db.findEntryByUrl(url);
-    if (existing) return { entry: existing, deduplicated: true };
     const signal = input.signal
       ? AbortSignal.any([this.shutdown.signal, input.signal])
       : this.shutdown.signal;
     const options = { ...this.fetchOptions, signal };
     const pdfUrl = resolveArxivPdfUrl(url);
+    if (existing) {
+      if (
+        existing.kind === "web" &&
+        pdfUrl &&
+        pdfUrl !== url &&
+        (isPlaceholderArticle(existing.body) || incompletePaperText(existing.body, pdfUrl))
+      ) {
+        const entry = await this.recoverPaper(existing, pdfUrl, signal, input.authorizeWrite);
+        if (input.autoPretranslate !== false) this.enqueueEntry(entry);
+        return { entry, deduplicated: true };
+      }
+      return { entry: existing, deduplicated: true };
+    }
     try {
       if (pdfUrl) {
         try {
           const pdf = await fetchPublicDocument(pdfUrl, {
             ...options,
+            accept: "pdf",
             timeoutMs: 45_000,
             maxBytes: MAX_PDF_BYTES,
           });
           signal.throwIfAborted();
+          if (pdf.contentType.includes("html") && !pdf.body.subarray(0, 1024).includes("%PDF-"))
+            throw new Error("来源返回了网页，未取得 PDF 原件。");
           const entry = await this.ingestPdfBuffer({
             ...input,
             url,
@@ -1585,7 +1766,18 @@ export class ReadingEngine {
           signal.throwIfAborted();
           if (error instanceof LibraryDuplicateUrlError || pdfUrl === url) throw error;
           if (!pdfUrl.startsWith("https://arxiv.org/pdf/")) {
-            throw new Error("暂未取得会议论文 PDF，未将摘要作为全文保存。请稍后重试或导入 PDF。");
+            const message = error instanceof Error ? error.message : "";
+            const status = /HTTP (403|404|429|5\d\d)\b/u.exec(message)?.[1];
+            const detail = status
+              ? "（HTTP " + status + "）"
+              : message.includes("来源返回了网页")
+                ? "（来源返回了网页）"
+                : "";
+            throw new Error(
+              "暂未取得会议论文 PDF" +
+                detail +
+                "，未将摘要作为全文保存。请稍后重试，或导入原件并关联书库 PDF。",
+            );
           }
           // A paper without a downloadable PDF can still have a complete HTML version.
         }
@@ -1602,6 +1794,7 @@ export class ReadingEngine {
       ) {
         throw new Error("仅能获取论文的摘要，暂未取得全文，请稍后重试或导入 PDF。");
       }
+      input.authorizeWrite?.();
       const entry = this.db.saveEntry({
         kind: fetched.kind,
         title: (input.title?.trim() || fetched.title).slice(0, LIBRARY_MAX_TITLE_CHARS),
@@ -1638,6 +1831,48 @@ export class ReadingEngine {
     return clean;
   }
 
+  private recognizing = false;
+
+  async ocrPdf(entryId: string, page?: number, requestSignal?: AbortSignal) {
+    const entry = this.db.getEntry(entryId);
+    const path = this.getPdfFilePath(entryId);
+    if (!path || !entry?.blobSha256 || entry.kind !== "pdf") throw Error("请先取得 PDF 原件。");
+    if (this.recognizing) throw Error("正在识别其他扫描页，请稍候再试。");
+    if (this.activePretranslations.has(entryId) || this.activeAnalyses.has(entryId))
+      throw Error("请等当前资料的翻译或精读结束后再识别。");
+    const signal = requestSignal
+      ? AbortSignal.any([requestSignal, this.shutdown.signal])
+      : this.shutdown.signal;
+    const pages = this.db
+      .getEntryPages(entryId)
+      .filter(
+        (p) =>
+          (page === undefined || page === p.physicalPage) &&
+          p.extractionStatus === "empty_scan" &&
+          !p.text.trim(),
+      );
+    if (!pages.length) throw Error("没有待识别的扫描页，已有正文不会被覆盖。");
+    this.recognizing = true;
+    try {
+      const recognized = await recognizeScans(
+        path,
+        pages.map((p) => p.physicalPage),
+        signal,
+      );
+      signal.throwIfAborted();
+      const valid = recognized.filter((p) => p.text && /[\p{L}\p{N}]/u.test(p.text));
+      if (!valid.length) throw Error("未识别到有效文字，可能是空白页或插图。");
+      if (this.activeAnalyses.has(entryId) || this.activePretranslations.has(entryId))
+        throw Error("本篇已开始精读或翻译，请在结束后重试识别。");
+      this.db.saveRecognizedPages(entryId, entry.revision, entry.blobSha256, valid);
+      this.checkedGeometry.set(entryId, entry.blobSha256);
+      this.geometricPagesCache.delete(entryId);
+      return this.getDocumentView(entryId)!;
+    } finally {
+      this.recognizing = false;
+    }
+  }
+
   async ensureGeometricPdfPages(entryId: string): Promise<void> {
     const digest = this.db.getDocumentBlob(entryId, "pdf")?.blobSha256;
     if (!digest || this.shutdown.signal.aborted || this.checkedGeometry.get(entryId) === digest) return;
@@ -1653,7 +1888,11 @@ export class ReadingEngine {
   private async loadGeometry(entryId: string, digest: string) {
     // New PDFs already have segmented pages. A single shared extraction handles
     // older imports even if the reader and background sync open one concurrently.
-    if (this.db.getEntryPages(entryId).some((page) => page.text.includes("\n\n"))) {
+    const saved = this.db.getEntryPages(entryId);
+    if (
+      saved.some((page) => page.text.includes("\n\n")) ||
+      saved.every((p) => p.extractionStatus === "empty_scan")
+    ) {
       this.checkedGeometry.set(entryId, digest);
       return;
     }
@@ -1670,11 +1909,22 @@ export class ReadingEngine {
           this.geometricPagesCache.delete(oldest);
           this.checkedGeometry.delete(oldest);
         }
-        this.geometricPagesCache.set(entryId, extracted.pages);
+        const local = new Map(this.db.getEntryPages(entryId).map((p) => [p.physicalPage, p]));
+        this.geometricPagesCache.set(
+          entryId,
+          extracted.pages.map((p) => {
+            const existing = local.get(p.physicalPage);
+            return !p.text && existing?.text ? existing : p;
+          }),
+        );
       }
     } catch {
       // Keep stored pages on failure.
     }
+  }
+
+  effectivePdfPages(entryId: string) {
+    return this.geometricPagesCache.get(entryId);
   }
 
   async pdfPagesForSync(entryId: string) {
@@ -1823,6 +2073,7 @@ export class ReadingEngine {
           startPage: chapter.chapterIndex,
           endPage: chapter.chapterIndex,
           estimatedMinutes: Math.max(1, Math.round(chapter.text.length / 500)),
+          cfi: chapter.cfi,
           startParagraph: chapterStarts.get(chapter.chapterIndex) ?? 0,
         }))
       : extractedSections.map((s, index) => ({
@@ -1861,12 +2112,21 @@ export class ReadingEngine {
       entry,
       authors: cover?.authors ?? authors,
       hasPdf,
+      scanPages:
+        entry.kind === "pdf"
+          ? effectivePages
+              .filter((p) => p.extractionStatus === "empty_scan" && !p.text.trim())
+              .map((p) => p.physicalPage)
+          : [],
+      ocrPages: state.insights.filter((i) => i.kind.startsWith("ocr:")).map((i) => Number(i.kind.slice(4))),
       pdfUrl: hasPdf ? `/api/library/entries/${encodeURIComponent(entryId)}/pdf` : null,
       physicalPage: state.physicalPage,
       locationJson: state.locationJson ?? null,
       translationError:
         this.translationErrors.get(entryId) ??
-        (entry.kind === "web" && isPlaceholderArticle(entry.body)
+        (entry.kind === "web" &&
+        (isPlaceholderArticle(entry.body) ||
+          (entry.url && incompletePaperText(entry.body, resolveArxivPdfUrl(entry.url))))
           ? "当前仅有原文摘录，可在收集与翻译中补齐全文。"
           : null),
       translatableCount,
@@ -1896,6 +2156,7 @@ export class ReadingEngine {
   }
 
   saveManualTranslation(input: {
+    readonly expectedRevision?: number;
     readonly entryId: string;
     readonly physicalPage: number;
     readonly anchor: string;
@@ -1906,12 +2167,30 @@ export class ReadingEngine {
     readonly highlightColor?: string;
     readonly marked?: boolean;
   }): LibraryReadingParagraph {
+    const entry = this.db.getEntry(input.entryId);
+    if (!entry) throw new LibraryNotFoundError(input.entryId);
+    if (input.expectedRevision !== undefined && input.expectedRevision !== entry.revision)
+      throw new LibraryEditConflictError(input.entryId, input.expectedRevision, entry.revision);
+    const state = this.db.getReadingState(input.entryId, { includePages: true });
+    const pages = this.geometricPagesCache.get(input.entryId) ?? state.pages;
+    const blocks = resolveReadingBlocks(entry, pages, state.paragraphs).blocks.filter(
+      (b) => b.physicalPage === input.physicalPage,
+    );
+    let block = blocks.find((b) => b.anchor === input.anchor);
+    if (!block && input.anchor && !/^p\d+-\d+-[a-f0-9]{10}/u.test(input.anchor)) {
+      // Pre-anchor MCP clients used short labels such as "p1". Only
+      // accommodate them if the complete quote is unique on this page.
+      const candidates = blocks.filter((b) => b.text === input.quote);
+      if (candidates.length === 1) block = candidates[0];
+    }
+    if (!block || (input.quote && input.quote !== block.text)) throw new ParagraphChangedError();
     const translation = input.translation?.trim();
     const saved = this.db.upsertReadingParagraph({
+      expectedRevision: entry.revision,
       entryId: input.entryId,
       physicalPage: input.physicalPage,
-      anchor: input.anchor,
-      quote: input.quote,
+      anchor: block.anchor,
+      quote: block.text,
       note: input.note,
       highlighted: input.highlighted,
       highlightColor: input.highlightColor,
@@ -1931,14 +2210,46 @@ export class ReadingEngine {
     return saved;
   }
 
+  async prepareStudyMaterial(intelId: string) {
+    this.db.ensureIntelSeeded();
+    const item = this.db.getIntelItem(intelId);
+    if (!item) throw Error("该资讯已不存在。");
+    const local = openLocalPdf(this.db, this, item);
+    if (local) return { entry: local, localPdf: true };
+    // Studying an article is not a read receipt or an AI translation request.
+    return this.resolveIntelItem(item, false, this.shutdown.signal);
+  }
+
   async openIntelInDeepRead(intelId: string) {
     this.db.ensureIntelSeeded();
     const item = this.db.getIntelItem(intelId);
     if (!item) throw new Error("该资讯已不存在。");
+    const local = openLocalPdf(this.db, this, item);
+    if (local) {
+      const updated = this.db.updateIntelItemState({ id: item.id, markOpened: true });
+      return { entry: local, item: updated, localPdf: true };
+    }
     this.db.jobs.allowReading(item.id);
     const opened = await this.resolveIntelItem(item, true, this.shutdown.signal);
     if (!this.queued.has("intel:" + intelId)) void this.warmupIntelItems([opened.item]);
     return opened;
+  }
+
+  async resolveCoordinatedItem(item: IntelItemRecord, signal: AbortSignal) {
+    const stop = AbortSignal.any([this.shutdown.signal, signal]);
+    stop.throwIfAborted();
+    const current = this.db.getIntelItem(item.id);
+    if (
+      !current?.url ||
+      this.paused ||
+      this.queued.has("intel:" + item.id) ||
+      current.dismissed ||
+      current.filteredOut ||
+      current.url !== item.url ||
+      focusReason(current, this.db.getIntelProfile())
+    )
+      throw Error("协同资料已变化，等待重新核对。");
+    return this.resolveIntelItem(current, false, stop);
   }
 
   private async resolveIntelItem(item: IntelItemRecord, markOpened: boolean, signal: AbortSignal) {
@@ -1946,35 +2257,56 @@ export class ReadingEngine {
     entry ??= item.url ? this.db.findEntryByUrl(item.url) : null;
     if (entry?.kind === "web" && item.url) {
       const pdf = resolveArxivPdfUrl(item.url);
-      if (pdf && pdf !== item.url && !pdf.startsWith("https://arxiv.org/pdf/")) {
-        // Keep older web notes intact. Link the downloaded PDF as a separate document.
-        const full = await this.saveUrl({
-          url: pdf,
-          title: item.title,
-          autoPretranslate: false,
-          signal,
-          tags: ["intel", item.category],
-        });
-        entry = full.entry;
-      } else if (
-        !markOpened &&
-        (isPlaceholderArticle(entry.body) || (pdf && entry.body.trim().length < 2_500))
-      ) {
+      if (pdf && (isPlaceholderArticle(entry.body) || incompletePaperText(entry.body, pdf))) {
+        entry = await this.recoverPaper(entry, pdf, signal);
+        const current = this.db.getIntelItem(item.id);
+        if (
+          !current ||
+          current.url !== item.url ||
+          (current.savedEntryId !== item.savedEntryId && current.savedEntryId !== entry.id)
+        )
+          throw Error("资料关联已更改，请重新打开。");
+      } else if (isPlaceholderArticle(entry.body)) {
         const fetched = await fetchWebArticle(item.url, { ...this.fetchOptions, signal });
         signal.throwIfAborted();
-        if (
-          isPlaceholderArticle(fetched.body) ||
-          (resolveArxivPdfUrl(item.url) && fetched.body.trim().length < 2_500)
-        ) {
+        if (isPlaceholderArticle(fetched.body)) {
           throw new Error("暂未获取完整正文，已保留原始摘要和笔记。");
         }
-        // Preserve legacy excerpts and paragraph annotations when upgrading incomplete imports.
-        this.db.upsertReadingInsight({
-          entryId: entry.id,
-          kind: "legacy_excerpt",
-          payloadJson: JSON.stringify({ body: entry.body }),
-        });
+        // Reject a stale response before writing either the backup or new
+        // contents. Keep the first snapshot if an earlier attempt left one.
+        if (this.db.getEntry(entry.id)?.revision !== entry.revision)
+          throw Error("原文已更改，保留本机编辑。请重新打开。");
+        if (!this.db.getReadingState(entry.id).insights.some((i) => i.kind === "legacy_excerpt")) {
+          this.db.upsertReadingInsight({
+            entryId: entry.id,
+            kind: "legacy_excerpt",
+            payloadJson: JSON.stringify({ body: entry.body, revision: entry.revision, url: entry.url }),
+          });
+        }
         entry = this.db.updateEntry({ id: entry.id, expectedRevision: entry.revision, body: fetched.body });
+      }
+    }
+    if (!entry && item.url && /^https:\/\/(?:www\.)?semanticscholar\.org\/paper\//iu.test(item.url)) {
+      throw new Error("此检索结果仅提供论文资料页，已保留摘要。可在本机导入原件后选择“关联书库 PDF”。");
+    }
+    // A post returned by the authorized X API already contains its text.
+    // Avoid saving a sign-in wall as the post's original wording.
+    if (
+      !entry &&
+      item.url &&
+      /^https:\/\/x\.com\/[a-z0-9_]+\/status\/\d+$/iu.test(item.url) &&
+      item.rawExcerpt.trim()
+    ) {
+      const portal = this.db.getIntelPortal(item.portalId);
+      if (portal?.adapter === "x_watchlist" && portal.authMode === "bearer_secret") {
+        signal.throwIfAborted();
+        entry = this.db.saveEntry({
+          kind: "web",
+          url: item.url,
+          title: item.title,
+          body: item.rawExcerpt,
+          tags: ["intel", "x"],
+        });
       }
     }
     if (!entry && item.url) {
@@ -2018,11 +2350,16 @@ export class ReadingEngine {
     if (existing) {
       // A full book requested during a preview must continue after the preview,
       // not report that a partial pass finished translating the book.
-      if (existing.limited && !limited) {
-        await existing.task;
-        return this.pretranslateEntry(entryId, options);
+      try {
+        const result = await existing.task;
+        if (!existing.limited || limited) return result;
+      } catch (error) {
+        // An explicit foreground request may join a background wave just
+        // before the last automatic credit is spent. Finish the missing
+        // paragraphs without charging them to the background allowance.
+        if (options.automatic || !(error instanceof AutomaticBudgetError)) throw error;
       }
-      return existing.task;
+      return this.pretranslateEntry(entryId, options);
     }
     const signal = options.signal
       ? AbortSignal.any([this.shutdown.signal, options.signal])
@@ -2034,7 +2371,12 @@ export class ReadingEngine {
         // A successful manual retry also clears the failed automatic task.
         if (!limited && this.failed.size) {
           const entry = this.db.getEntry(entryId);
-          if (entry && (entry.kind !== "web" || !isPlaceholderArticle(entry.body))) {
+          if (
+            entry &&
+            (entry.kind !== "web" ||
+              (!isPlaceholderArticle(entry.body) &&
+                !(entry.url && incompletePaperText(entry.body, resolveArxivPdfUrl(entry.url)))))
+          ) {
             this.failed.delete("entry:" + entryId);
             for (const id of this.db.jobs.resolveTranslationFailures(entryId))
               this.failed.delete("intel:" + id);
@@ -2044,7 +2386,11 @@ export class ReadingEngine {
         return result;
       })
       .catch((error) => {
-        if (!signal.aborted) {
+        if (
+          !signal.aborted &&
+          !(error instanceof AutomaticBudgetError) &&
+          !(error instanceof IntelPermissionWithdrawn)
+        ) {
           this.translationErrors.set(
             entryId,
             (error instanceof Error ? error.message : String(error)).slice(0, 300),
@@ -2125,7 +2471,16 @@ export class ReadingEngine {
           "若整段仅为专有名词或标识符，保留原文并用中文注明类型。类型不明时标注「原文」即可，禁止猜测含义。",
           terms.length ? "严格遵守术语：" + JSON.stringify(terms) : "",
         ].filter(Boolean);
-        const request = { provider: options.provider, model: options.model, timeoutMs: 120_000, signal };
+        const request = {
+          provider: options.provider,
+          model: options.model,
+          timeoutMs: 120_000,
+          signal,
+          beforeAttempt: () => {
+            options.authorizeModel?.();
+            if (options.automatic) reserveAutomaticAttempt(this.db);
+          },
+        };
         let translations = new Map<number, string>();
         try {
           if (wave.length === 1 && depth > 0) {
@@ -2163,7 +2518,10 @@ export class ReadingEngine {
           if (!(error instanceof ModelResponseFormatError)) throw error;
         }
         signal.throwIfAborted();
-        if (view.entry.kind === "note" && this.db.getEntry(entryId)?.body !== view.entry.body)
+        if (
+          ["note", "file", "video"].includes(view.entry.kind) &&
+          this.db.getEntry(entryId)?.revision !== view.entry.revision
+        )
           throw Error("正文已更改，请重新翻译。");
         const missing: typeof pending = [];
         for (const [idx, target] of wave.entries()) {
@@ -2332,7 +2690,8 @@ export class ReadingEngine {
       });
 
       const ensureFresh = () => {
-        if (this.db.getEntry(entryId)?.body !== view.entry.body) throw Error("正文已更改，请重新分析。");
+        if (this.db.getEntry(entryId)?.revision !== view.entry.revision)
+          throw Error("正文已更改，请重新分析。");
       };
       ensureFresh();
       modelUsed = `${overviewRes.provider}/${overviewRes.model}`;
@@ -2695,6 +3054,7 @@ export class ReadingEngine {
       )
       .map((msg) => ({ role: msg.role, content: withoutBookAssets(msg.content).slice(0, 2_000) }));
     const result = await this.modelRouter.streamChat({
+      beforeAttempt: input.beforeAttempt,
       messages: [
         { role: "system", content: system },
         { role: "user", content: "参考材料\n" + context },
@@ -2743,7 +3103,8 @@ export class ReadingEngine {
   async streamPaperQuestion(input: QuestionInput & { readonly onDelta: (delta: string) => void }) {
     const before = this.db.getEntry(input.entryId);
     const result = await this.answerQuestion(input, input.onDelta);
-    if (before?.body !== this.db.getEntry(input.entryId)?.body) throw Error("正文已更改，请重新提问。");
+    if (before?.revision !== this.db.getEntry(input.entryId)?.revision)
+      throw Error("正文已更改，请重新提问。");
     const first = result.sources[0];
     this.db.upsertReadingQuestion({
       entryId: input.entryId,

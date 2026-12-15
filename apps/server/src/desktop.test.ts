@@ -5,7 +5,7 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildMinimalEpubBuffer } from "@wagent/research-library/server";
-import { dispatchCodingHandoff } from "./handoff.ts";
+import { dispatchCodingHandoff, openDraftProject } from "./handoff.ts";
 import { startWagentHttpServer, type WagentHttpServer } from "./httpServer.ts";
 import { createRelayTransport, RelayConfigurationError } from "./sync/relayTransport.ts";
 import { createWagentRuntime, type WagentRuntime } from "./runtime.ts";
@@ -83,6 +83,82 @@ describe("standalone desktop service", () => {
     ).toBe(400);
   });
 
+  it("rejects edits which move a mark between identical paragraphs or arrive from a stale reader", async () => {
+    const base = await start();
+    const same = "重复章节中的相同结论。";
+    const entry = runtime.db.saveEntry({
+      kind: "note",
+      title: "重复",
+      body: ["# 甲", same, "# 乙", same].join("\n\n"),
+    });
+    const url = "/api/library/entries/" + entry.id;
+    const last = runtime.reading.getDocumentView(entry.id)!.paragraphs.at(-1)!;
+    const mark = {
+      physicalPage: 1,
+      anchor: last.anchor,
+      quote: last.original,
+      note: "仅限乙",
+      highlighted: true,
+      translation: "Only B",
+    };
+    expect((await post(base, url + "/paragraph", mark)).status).toBe(200);
+    expect(
+      (await post(base, url, { body: "# 前言\n\n" + entry.body, expectedRevision: entry.revision }, "PATCH"))
+        .status,
+    ).toBe(409);
+    const view = runtime.reading.getDocumentView(entry.id)!;
+    expect(view.paragraphs.filter((p) => p.note).map((p) => p.section)).toEqual(["乙"]);
+    const original = runtime.db.saveEntry({ kind: "note", title: "旧版本", body: "旧稿" });
+    const p = runtime.reading.getDocumentView(original.id)!.paragraphs.at(-1)!;
+    runtime.db.updateEntry({ id: original.id, expectedRevision: original.revision, body: "新稿" });
+    for (const expectedRevision of [undefined, original.revision]) {
+      expect(
+        (
+          await post(base, "/api/library/entries/" + original.id + "/paragraph", {
+            ...mark,
+            anchor: p.anchor,
+            quote: p.original,
+            expectedRevision,
+          })
+        ).status,
+      ).toBe(409);
+    }
+    expect(runtime.db.getReadingState(original.id).paragraphs.length).toBe(0);
+  });
+
+  it.each([
+    "# 甲\n\n章节  A 中的相同结论。\n\n# 乙\n\n章节 A 中的相同结论。",
+    "alpha\n\n重复句。\n\nbeta\n\n重复句。",
+  ])(
+    "protects repeated marks even with whitespace variants or changed neighbouring context",
+    async (body) => {
+      const base = await start();
+      const e = runtime.db.saveEntry({ kind: "note", title: "重复正文", body });
+      const target = runtime.reading.getDocumentView(e.id)!.paragraphs.at(-1)!;
+      runtime.reading.saveManualTranslation({
+        entryId: e.id,
+        physicalPage: target.physicalPage,
+        anchor: target.anchor,
+        quote: target.original,
+        note: "仅对末段",
+        translation: "Only here.",
+      });
+      const edited = body.startsWith("#") ? "# 前言\n\n" + body : "beta\n\n重复句。\n\nalpha\n\n重复句。";
+      expect(
+        (
+          await post(
+            base,
+            "/api/library/entries/" + e.id,
+            { body: edited, expectedRevision: e.revision },
+            "PATCH",
+          )
+        ).status,
+      ).toBe(409);
+      expect(runtime.db.getEntry(e.id)?.body).toBe(body);
+      expect(runtime.reading.getDocumentView(e.id)!.paragraphs.at(-1)?.note).toBe("仅对末段");
+    },
+  );
+
   it("prevents source edits from breaking both primary and secondary answer citations", async () => {
     const base = await start();
     const entry = runtime.db.saveEntry({ kind: "note", title: "引用", body: "首段证据。\n\n第二段证据。" });
@@ -126,6 +202,54 @@ describe("standalone desktop service", () => {
       403,
     );
     expect(runtime.getJobs().intel.paused).toBe(false);
+  });
+
+  it("requires explicit preview or dispatch intent and a named handoff target", async () => {
+    const base = await start();
+    const input = { target: "t3code", title: "阅读笔记", prompt: "整理这份资料", workdir: dir };
+    for (const body of [
+      input,
+      { ...input, dryRun: "true" },
+      { ...input, dryRun: null },
+      { ...input, dryRun: false, target: undefined },
+      { ...input, dryRun: false, target: "unknown" },
+      { ...input, dryRun: false, workdir: "" },
+    ]) {
+      expect((await post(base, "/api/handoff/send", body)).status).toBe(400);
+    }
+    const preview = await post(base, "/api/handoff/send", { ...input, dryRun: true });
+    expect(await preview.json()).toMatchObject({ ok: true, dispatched: false });
+  });
+
+  it("prepares only the allowed handoff instructions and rechecks the library before sending", async () => {
+    const base = await start();
+    const entry = runtime.db.saveEntry({ kind: "note", title: "读书", body: "本机内容" });
+    const preview = (entryId?: string) =>
+      post(base, "/api/handoff/send", { entryId, target: "t3code", prompt: "本周小结", dryRun: true });
+    for (const mode of ["write", "read", "off"]) {
+      const policy = await post(
+        base,
+        "/api/preferences/mcp",
+        { http: mode, stdio: "write", models: true },
+        "PUT",
+      );
+      expect(policy.status).toBe(200);
+      const result = await preview(entry.id);
+      if (mode === "off") {
+        expect(result.status).toBe(400);
+        expect(JSON.stringify(await result.json())).not.toContain(entry.id);
+        const textOnly = await preview();
+        expect(textOnly.status).toBe(200);
+        expect((await textOnly.json()).fullPrompt).not.toMatch(/library_|mcp/iu);
+      } else {
+        expect(result.status).toBe(200);
+        const prompt = (await result.json()).fullPrompt;
+        expect(prompt).toContain("library_get_reading_notes");
+        expect(prompt.includes("library_append_note")).toBe(mode === "write");
+        expect(prompt).not.toContain("本机内容");
+        expect((await preview("deleted")).status).toBe(400);
+      }
+    }
   });
 
   it("does not accidentally launch paid work on malformed job preferences", async () => {
@@ -356,6 +480,12 @@ describe("standalone desktop service", () => {
     expect(preview.dispatched).toBe(false);
     const log = path.join(dir, "argv.txt");
     expect(fs.existsSync(log)).toBe(false);
+    await expect(openDraftProject("", undefined, () => bin)).rejects.toThrow("项目目录");
+    await expect(openDraftProject(dir, undefined, () => bin)).resolves.toEqual({
+      opened: true,
+      dispatched: false,
+    });
+    expect(fs.readFileSync(log, "utf8")).toBe("app\n" + dir + "\n");
     const result = await dispatchCodingHandoff({ ...request, workdir: dir }, () => bin);
     expect(result.dispatched).toBe(true);
     expect(result.message).toContain("new-thread");

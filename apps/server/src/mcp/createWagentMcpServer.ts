@@ -1,3 +1,5 @@
+import { visibleBrief } from "../../../../packages/research-library/src/intake.ts";
+import { authorizeMcp, mcpAccess, type McpChannel, type Permission } from "./access.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
@@ -27,11 +29,15 @@ function extractTranslationFromAnalysis(analysisJson: string | null | undefined)
   }
 }
 
-export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
+export function createWagentMcpServer(runtime: WagentRuntime, channel: McpChannel = "http"): McpServer {
+  const requirePermission = (action: Permission) => authorizeMcp(runtime.db, channel, action);
+  const access = mcpAccess(runtime.db);
   const server = new McpServer({
     name: "wagent-research",
-    version: "0.4.2",
+    version: "0.5.0",
   });
+
+  if (access[channel] === "off") return server;
 
   // 1. Search library entries (papers, blogs, books, notes)
   server.tool(
@@ -45,6 +51,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
       offset: z.number().int().min(0).default(0),
     },
     async ({ query, kind, tag, limit, offset }) => {
+      requirePermission("read");
       const result = runtime.db.listEntries({
         query,
         kind,
@@ -106,6 +113,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
         .describe("Include zhaoxi's pre-translated Chinese paragraphs alongside the original text"),
     },
     async ({ id, pageStart, pageEnd, maxChars, includeTranslations, cursor, translationCursor }) => {
+      requirePermission("read");
       const readRes = runtime.db.readEntryForMcp({
         id,
         cursor,
@@ -181,7 +189,9 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
       limit: z.number().int().min(1).max(30).default(10),
     },
     async ({ id, cursor, limit }) => {
+      requirePermission("read");
       await runtime.reading.ensureGeometricPdfPages(id);
+      requirePermission("read");
       const view = runtime.reading.getDocumentView(id);
       if (!view) throw new Error("未找到指定文献。");
       const paragraphs = view.paragraphs.slice(cursor, cursor + limit).map((p) => ({
@@ -215,6 +225,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
       includeCards: z.boolean().default(true),
     },
     async ({ id, cursor, maxChars, includeCards }) => {
+      requirePermission("read");
       const result = runtime.db.getReadingNotesForMcp({
         id,
         cursor,
@@ -225,119 +236,136 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
     },
   );
 
-  // 4. Write: idempotently append a structured note to an entry
-  server.tool(
-    "library_append_note",
-    "Idempotently append a structured note (e.g. code reproduction findings, paper analysis, or answers) to a zhaoxi library entry.",
-    {
-      id: z.string().min(1),
-      text: z.string().min(1).max(20_000),
-      idempotencyKey: z.string().trim().min(1).max(128),
-      expectedRevision: z.number().int().min(1).optional(),
-    },
-    async ({ id, text, idempotencyKey, expectedRevision }) => {
-      const result = runtime.db.appendNoteIdempotent({
-        entryId: id,
-        text,
-        idempotencyKey,
-        expectedRevision,
-      });
-      return jsonContent(result);
-    },
-  );
-
-  // 5. Write: attach or update a paragraph-level DeepRead note/highlight
-  server.tool(
-    "library_upsert_paragraph_note",
-    "Write or update a paragraph-level DeepRead note, highlight, or muddiest-point mark on a specific page and anchor.",
-    {
-      entryId: z.string().min(1),
-      physicalPage: z.number().int().min(1).default(1),
-      anchor: z.string().min(1).max(128),
-      quote: z.string().max(8_000).default(""),
-      note: z.string().max(16_000).optional(),
-      highlighted: z.boolean().optional(),
-      marked: z.boolean().optional(),
-      translation: z.string().max(12_000).optional(),
-    },
-    async ({ entryId, physicalPage, anchor, quote, note, highlighted, marked, translation }) => {
-      const saved = runtime.reading.saveManualTranslation({
-        entryId,
-        physicalPage,
-        anchor,
-        quote,
-        note,
-        highlighted,
-        marked,
-        translation,
-      });
-      return jsonContent(saved);
-    },
-  );
-
-  const pretranslateOption = z
-    .boolean()
-    .default(false)
-    .describe(
-      "Only set true when the user requests Chinese translation. The desktop will send the document to its configured model. Defaults to saving only.",
+  if (access[channel] === "write") {
+    // 4. Write: idempotently append a structured note to an entry
+    server.tool(
+      "library_append_note",
+      "Idempotently append a structured note (e.g. code reproduction findings, paper analysis, or answers) to a zhaoxi library entry.",
+      {
+        id: z.string().min(1),
+        text: z.string().min(1).max(20_000),
+        idempotencyKey: z.string().trim().min(1).max(128),
+        expectedRevision: z.number().int().min(1).optional(),
+      },
+      async ({ id, text, idempotencyKey, expectedRevision }) => {
+        requirePermission("write");
+        const result = runtime.db.appendNoteIdempotent({
+          entryId: id,
+          text,
+          idempotencyKey,
+          expectedRevision,
+        });
+        return jsonContent(result);
+      },
     );
 
-  // 6. Write: fetch & save a public webpage, arXiv paper, or blog URL
-  server.tool(
-    "library_save_url",
-    "Fetch and save a public webpage, arXiv paper (full HTML + formulas), or blog post into zhaoxi's research library with URL deduplication.",
-    {
-      url: z.string().url(),
-      title: z.string().optional(),
-      note: z.string().optional(),
-      tags: z.array(z.string()).optional(),
-      pretranslate: pretranslateOption,
-    },
-    async ({ url, title, note, tags, pretranslate }, extra) => {
-      const result = await runtime.reading.saveUrl({
-        url,
-        title,
-        note,
-        tags: tags ?? ["mcp-saved"],
-        autoPretranslate: false,
-        signal: extra.signal,
-      });
-      return jsonContent(
-        pretranslate
-          ? { ...result, pretranslation: runtime.reading.requestPretranslation(result.entry) }
-          : result,
-      );
-    },
-  );
+    // 5. Write: attach or update a paragraph-level DeepRead note/highlight
+    server.tool(
+      "library_upsert_paragraph_note",
+      "Write or update a paragraph-level DeepRead note, highlight, or muddiest-point mark on a specific page and anchor.",
+      {
+        entryId: z.string().min(1),
+        physicalPage: z.number().int().min(1).default(1),
+        anchor: z.string().min(1).max(128),
+        quote: z.string().max(8_000).default(""),
+        note: z.string().max(16_000).optional(),
+        highlighted: z.boolean().optional(),
+        marked: z.boolean().optional(),
+        translation: z.string().max(12_000).optional(),
+      },
+      async ({ entryId, physicalPage, anchor, quote, note, highlighted, marked, translation }) => {
+        requirePermission("write");
+        const saved = runtime.reading.saveManualTranslation({
+          entryId,
+          physicalPage,
+          anchor,
+          quote,
+          note,
+          highlighted,
+          marked,
+          translation,
+        });
+        return jsonContent(saved);
+      },
+    );
 
-  // 7. Write: import a Markdown research note/report authored by an external harness
-  server.tool(
-    "library_import_markdown",
-    "Create a new Markdown research note or report in zhaoxi's library (for external coding/research harnesses to persist findings).",
-    {
-      title: z.string().min(1).max(300),
-      body: z.string().min(1).max(200_000),
-      note: z.string().max(20_000).default(""),
-      tags: z.array(z.string()).default(["harness-note"]),
-      url: z.string().url().optional(),
-      idempotencyKey: z.string().trim().min(1).max(128).optional(),
-      pretranslate: pretranslateOption,
-    },
-    async ({ title, body, note, tags, url, idempotencyKey, pretranslate }) => {
-      const entry = runtime.db.saveEntry({
-        kind: "note",
-        idempotencyKey,
-        title,
-        body,
-        note,
-        tags,
-        url: url ?? null,
-      });
-      return jsonContent(
-        pretranslate ? { ...entry, pretranslation: runtime.reading.requestPretranslation(entry) } : entry,
+    const pretranslateOption = z
+      .boolean()
+      .default(false)
+      .describe(
+        "Only set true when the user requests Chinese translation. The desktop will send the document to its configured model. Defaults to saving only.",
       );
-    },
-  );
+
+    // 6. Write: fetch & save a public webpage, arXiv paper, or blog URL
+    server.tool(
+      "library_save_url",
+      "Fetch and save a public webpage, arXiv paper (full HTML + formulas), or blog post into zhaoxi's research library with URL deduplication.",
+      {
+        url: z.string().url(),
+        title: z.string().optional(),
+        note: z.string().optional(),
+        tags: z.array(z.string()).optional(),
+        pretranslate: pretranslateOption,
+      },
+      async ({ url, title, note, tags, pretranslate }, extra) => {
+        requirePermission("write");
+        if (pretranslate) requirePermission("model");
+        const authorizeWrite = () => {
+          extra.signal.throwIfAborted();
+          requirePermission("write");
+          if (pretranslate) requirePermission("model");
+        };
+        const result = await runtime.reading.saveUrl({
+          authorizeWrite,
+          url,
+          title,
+          note,
+          tags: tags ?? ["mcp-saved"],
+          autoPretranslate: false,
+          signal: extra.signal,
+        });
+        authorizeWrite();
+        return jsonContent(
+          pretranslate
+            ? { ...result, pretranslation: runtime.reading.requestPretranslation(result.entry, channel) }
+            : result,
+        );
+      },
+    );
+
+    // 7. Write: import a Markdown research note/report authored by an external harness
+    server.tool(
+      "library_import_markdown",
+      "Create a new Markdown research note or report in zhaoxi's library (for external coding/research harnesses to persist findings).",
+      {
+        title: z.string().min(1).max(300),
+        body: z.string().min(1).max(200_000),
+        note: z.string().max(20_000).default(""),
+        tags: z.array(z.string()).default(["harness-note"]),
+        url: z.string().url().optional(),
+        idempotencyKey: z.string().trim().min(1).max(128).optional(),
+        pretranslate: pretranslateOption,
+      },
+      async ({ title, body, note, tags, url, idempotencyKey, pretranslate }) => {
+        requirePermission("write");
+        if (pretranslate) requirePermission("model");
+        const entry = runtime.db.saveEntry({
+          kind: "note",
+          idempotencyKey,
+          title,
+          body,
+          note,
+          tags,
+          url: url ?? null,
+        });
+        return jsonContent(
+          pretranslate
+            ? { ...entry, pretranslation: runtime.reading.requestPretranslation(entry, channel) }
+            : entry,
+        );
+      },
+    );
+  }
 
   // 8. Read: latest Timely Intel Chinese briefing + current focus profile
   server.tool(
@@ -345,9 +373,10 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
     "Read the latest Timely Intel Chinese briefing and active curation focus topics from zhaoxi.",
     {},
     async () => {
+      requirePermission("read");
       runtime.db.ensureIntelSeeded();
       const profile = runtime.db.getIntelProfile();
-      const brief = runtime.db.getLatestIntelBrief();
+      const brief = visibleBrief(runtime.db, undefined, profile);
       return jsonContent({
         profileRevision: profile.revision,
         focusTopics: profile.currentFocus,
@@ -366,6 +395,7 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
       limit: z.number().int().min(1).max(60).default(20),
     },
     async ({ category, limit, offset }) => {
+      requirePermission("read");
       runtime.db.ensureIntelSeeded();
       const items = runtime.intel.listDistinctItems({ category, limit, offset });
       return jsonContent({
@@ -389,46 +419,57 @@ export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
     },
   );
 
-  // 10. Grounded reading Q&A using zhaoxi's lightweight BYOS ModelRouter
-  server.tool(
-    "library_ask_paper",
-    "Ask a grounded question about a specific paper or entry using zhaoxi's lightweight BYOS CLI/API model router.",
-    {
-      entryId: z.string().min(1),
-      question: z.string().min(1).max(4_000),
-      provider: z
-        .enum([
-          "agy",
-          "codex",
-          "claude",
-          "gemini",
-          "deepseek",
-          "openai",
-          "anthropic",
-          "google",
-          "openai-compatible",
-        ])
-        .optional(),
-      model: z.string().optional(),
-    },
-    async ({ entryId, question, provider, model }, extra) => {
-      const answer = await runtime.reading.askPaper({
-        entryId,
-        question,
-        provider,
-        model,
-        signal: extra.signal,
-      });
-      return jsonContent({
-        entryId,
-        provider: answer.provider,
-        model: answer.model,
-        durationMs: answer.durationMs,
-        answer: answer.text,
-        sources: answer.sources,
-      });
-    },
-  );
-
+  if (access[channel] === "write" && access.models) {
+    // 10. Grounded reading Q&A using zhaoxi's lightweight BYOS ModelRouter
+    server.tool(
+      "library_ask_paper",
+      "Ask a grounded question about a specific paper or entry using zhaoxi's lightweight BYOS CLI/API model router.",
+      {
+        entryId: z.string().min(1),
+        question: z.string().min(1).max(4_000),
+        provider: z
+          .enum([
+            "agy",
+            "codex",
+            "claude",
+            "gemini",
+            "deepseek",
+            "openai",
+            "anthropic",
+            "google",
+            "openai-compatible",
+          ])
+          .optional(),
+        model: z.string().optional(),
+      },
+      async ({ entryId, question, provider, model }, extra) => {
+        requirePermission("model");
+        const verifyConfig = runtime.prepareExternalModel();
+        if (!runtime.modelRouter.permitsExternalModel(provider, model))
+          throw Error("请选择本机已启用的服务和模型，或留空沿用默认设置。");
+        const answer = await runtime.reading.askPaper({
+          beforeAttempt: (service) => {
+            verifyConfig();
+            requirePermission("model");
+            if (!runtime.modelRouter.permitsExternalModel(service)) throw Error("所选模型服务已停用。");
+          },
+          entryId,
+          question,
+          provider,
+          model,
+          signal: extra.signal,
+        });
+        requirePermission("read");
+        return jsonContent({
+          entryId,
+          provider: answer.provider,
+          model: answer.model,
+          durationMs: answer.durationMs,
+          answer: answer.text,
+          sources: answer.sources,
+        });
+      },
+    );
+  }
   return server;
 }

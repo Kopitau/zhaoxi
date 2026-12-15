@@ -1,3 +1,4 @@
+import { ChapterSummary, isChapterSummary } from "./ChapterSummary.tsx";
 import { epubTextLabel } from "./epubImages.ts";
 import {
   BookOpen,
@@ -97,13 +98,21 @@ function PaperChat({
       : wholeBook
         ? ["全书有哪些反复出现的核心概念？", "建议先读哪些章节？说明它们的联系。"]
         : ["用直观的例子解释本章的关键概念。", "分步梳理本章的推导，注明出处。"];
+  const evidence = (sources: readonly AnswerSource[] | undefined) =>
+    !book
+      ? sources
+      : sources?.filter((source) =>
+          doc.paragraphs.some(
+            (row) => row.anchor === source.anchor && row.physicalPage === source.physicalPage,
+          ),
+        );
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
     [...(doc.questions ?? [])]
       .reverse()
-      .filter((q) => q.answer)
+      .filter((q) => q.answer && (!book || !isChapterSummary(q)))
       .flatMap((q) => [
         { role: "user" as const, content: q.question },
-        { role: "assistant" as const, content: q.answer, sources: answerSources(q.sourcesJson) },
+        { role: "assistant" as const, content: q.answer, sources: evidence(answerSources(q.sourcesJson)) },
       ]),
   );
   const [streaming, setStreaming] = useState(false);
@@ -158,7 +167,7 @@ function PaperChat({
         request.signal,
       );
       if (!result.text.trim()) throw new Error("没有收到回答，请重试。");
-      answer(result.text, false, result.sources);
+      answer(result.text, false, evidence(result.sources));
     } catch (cause) {
       const message = request.signal.aborted ? "已停止接收回答。" : displayError(cause);
       answer([partial, message].filter(Boolean).join("\n\n"), true);
@@ -249,6 +258,7 @@ function PaperChat({
           <div key={index} className={`dr-chat-${message.role} ${message.failed ? "error" : ""}`}>
             <RichMathText
               text={epubTextLabel(message.content || "正在阅读并组织回答…")}
+              chapterSources={book ? (message.sources ?? []) : undefined}
               references={doc.references}
               figures={doc.figures}
               onJumpToPage={(page, anchor) =>
@@ -417,9 +427,7 @@ function Glossary({
           }
           const replacement = { ...current, source: source.trim(), target: target.trim() };
           void save(
-            current
-              ? terms.map((term) => (term === current ? replacement : term))
-              : [...terms, replacement],
+            current ? terms.map((term) => (term === current ? replacement : term)) : [...terms, replacement],
             true,
           );
         }}
@@ -527,6 +535,9 @@ export function WorkbenchSidebar({
   preferredProvider,
   actions,
   onGlossaryUpdate,
+  onSummarySaved,
+  studyGoals,
+  onStudy,
   onAnalyze,
   analyzing,
 }: {
@@ -542,6 +553,9 @@ export function WorkbenchSidebar({
   preferredProvider?: string;
   actions: ReaderActions;
   onGlossaryUpdate: (terms: readonly GlossaryTerm[]) => void;
+  onSummarySaved: () => Promise<void>;
+  studyGoals?: readonly { module: string; moduleId: string; goal: string }[];
+  onStudy: () => void;
   onAnalyze: () => void;
   analyzing: boolean;
 }) {
@@ -598,6 +612,29 @@ export function WorkbenchSidebar({
         <div className="dr-sidebar-body" key={activeTab}>
           {activeTab === "skim" && (
             <>
+              {!!studyGoals?.length && (
+                <section className="dr-reader-section dr-study-goals">
+                  <h3>学习目标</h3>
+                  {studyGoals.map((s) => (
+                    <p key={s.moduleId}>
+                      <strong>{s.module}</strong> · {s.goal}
+                    </p>
+                  ))}
+                  <button type="button" className="dr-command" onClick={onStudy}>
+                    查看学习归属
+                  </button>
+                </section>
+              )}
+              {doc.entry.kind === "epub" && (
+                <ChapterSummary
+                  key={currentPage}
+                  doc={doc}
+                  page={currentPage}
+                  preferredProvider={preferredProvider}
+                  actions={actions}
+                  onSaved={onSummarySaved}
+                />
+              )}
               {doc.entry.note && (
                 <section className="dr-reader-section">
                   <h3>文档笔记</h3>

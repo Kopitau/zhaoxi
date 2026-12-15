@@ -1,0 +1,64 @@
+.dr-study-assignment {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dr-study-assignment p {
+  font-size: 14px;
+  color: var(--subtle);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.dr-study-assignment label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: 13px;
+}
+.dr-study-assignment select {
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  padding: 8px;
+  border-radius: 6px;
+  max-width: 100%;
+}
+.dr-study-assignment .dr-segments {
+  justify-self: start;
+}
+.dr-study-assignment p[role="alert"] {
+  color: var(--negative);
+}
+.dr-assigned {
+  font-size: 13px;
+  color: var(--brand);
+  line-height: 1.7;
+}
+.dr-assigned svg {
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+.dr-study-goals .dr-command {
+  font-size: 13px;
+  margin-top: 5px;
+}
+
+.dr-study-path {
+  max-width: min(22vw, 310px);
+  color: var(--subtle);
+}
+.dr-study-path span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dr-study-path svg {
+  flex: none;
+}
+@media (max-width: 1080px) {
+  .dr-zchrome .dr-study-path {
+    display: none;
+  }
+}

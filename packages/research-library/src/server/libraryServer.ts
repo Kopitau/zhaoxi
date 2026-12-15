@@ -24,6 +24,7 @@ export {
 } from "./epubExtract.ts";
 export {
   openLibraryDatabase,
+  SCHEMA_VERSION,
   type LibraryDatabase,
   type OpenLibraryDatabaseOptions,
 } from "./database.ts";
@@ -50,3 +51,5 @@ export {
   type FetchedWebArticle,
   type RawHttpHopResponse,
 } from "./webFetch.ts";
+
+export type { LibraryResource, ResourceSet } from "./libraryResources.ts";

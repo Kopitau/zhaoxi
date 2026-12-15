@@ -1,0 +1,23 @@
+.zx-media-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.45rem 1rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.zx-media-bar video {
+  display: block;
+  min-width: 0;
+  flex: 1 1 260px;
+  max-width: 100%;
+  background: #191919;
+  height: 46px;
+  border-radius: 0.45rem;
+}
+.zx-media-bar.is-open video {
+  flex-basis: 100%;
+  height: min(32vh, 320px);
+}

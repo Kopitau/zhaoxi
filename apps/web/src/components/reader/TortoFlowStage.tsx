@@ -1,3 +1,5 @@
+import { BookProse } from "./BookProse.tsx";
+import { bookLabelMatches } from "./bookReading.ts";
 import { citedReferences, referenceTarget } from "./citationTarget.ts";
 import { useBookLinks } from "./useBookLinks.ts";
 import type { ContentsLine } from "./epubContents.ts";
@@ -5,7 +7,7 @@ import { followsIllustration } from "./epubImages.ts";
 import { AuthorLine } from "./AuthorLine.tsx";
 import { epubProse } from "./epubProse.ts";
 import { ChevronLeft, ChevronRight, Ellipsis, SplitSquareVertical } from "lucide-react";
-import { memo, useCallback, useState } from "react";
+import { Fragment, memo, useMemo, useState } from "react";
 
 import type { DocumentParagraph, DocumentView } from "../../api.ts";
 import { epubTextLabel } from "./epubImages.ts";
@@ -14,8 +16,14 @@ import { useReadingWindow } from "./useReadingWindow.ts";
 import type { PdfTable } from "./pdfTables.ts";
 import { SourceText } from "./PdfSource.tsx";
 import { ParagraphActions, type ReaderActions } from "./ParagraphActions.tsx";
-import { getHighlightSpec, RichMathText, splitIntoSentences } from "./RichMathText.tsx";
-import { headingTranslation, pdfTitleParts, type FlowLanguage, type ReadingDepth, type ReadingPoint } from "./reading.ts";
+import { getHighlightSpec, RichMathText, TableCitations, splitIntoSentences } from "./RichMathText.tsx";
+import {
+  headingTranslation,
+  pdfTitleParts,
+  type FlowLanguage,
+  type ReadingDepth,
+  type ReadingPoint,
+} from "./reading.ts";
 
 interface FlowUnitProps {
   epubId?: string;
@@ -61,14 +69,15 @@ const FlowUnit = memo(function FlowUnit({
   onToggleSentence,
 }: FlowUnitProps) {
   const [revealed, setRevealed] = useState(false);
-  const citations = active ? citedReferences(p.original, references) : [];
+  const citations = active && !table ? citedReferences(p.original, references) : [];
   const highlight = getHighlightSpec(p.highlightColor);
   const renderText = (text: string) => (
     <RichMathText
       text={epubId && p.kind === "paragraph" ? epubProse(text) : text}
       references={references}
+      tableData={!!table}
       figures={figures}
-      onJumpToPage={actions.jump}
+      onJumpToPage={(page, anchor) => actions.jump(page, anchor, p)}
       onPreviewFormula={actions.preview}
     />
   );
@@ -227,7 +236,8 @@ const FlowUnit = memo(function FlowUnit({
         {marginsOnly ? (
           <>
             <div className="torto-margin-label">
-              第 {p.physicalPage} 页{p.marked ? " · 待弄懂" : ""}
+              第 {p.physicalPage} {epubId ? "节" : "页"}
+              {p.marked ? " · 待弄懂" : ""}
             </div>
             <p className="torto-prose">{rich(p.summary || p.keySentence || primary)}</p>
             {p.explanation && <p className="torto-prose-sub">{rich(p.explanation)}</p>}
@@ -257,6 +267,11 @@ const FlowUnit = memo(function FlowUnit({
                 </div>
               ))}
             </div>
+          ) : epubId ? (
+            <>
+              <BookProse text={primary} render={rich} translated={showTranslation} />
+              {showBoth && <BookProse text={content.original} render={rich} secondary />}
+            </>
           ) : (
             <>
               <p className="torto-prose" lang={showTranslation ? "zh-CN" : undefined}>
@@ -267,6 +282,13 @@ const FlowUnit = memo(function FlowUnit({
           )))
         )}
       </SourceText>
+      {table && (
+        <TableCitations
+          original={table.original}
+          references={references}
+          onJump={(page, anchor) => actions.jump(page, anchor, p)}
+        />
+      )}
       {p.note && <div className="dr-user-note">{p.note}</div>}
       {showAside && (
         <aside className="torto-margin-float" onClick={(event) => event.stopPropagation()}>
@@ -337,7 +359,14 @@ export function TortoFlowStage({
   actions,
 }: {
   headingTails?: ReadonlySet<string>;
-  bookChapter?: { index: number; total: number; previous?: () => void; next?: () => void; title: string };
+  bookChapter?: {
+    continuous: boolean;
+    index: number;
+    total: number;
+    previous?: () => void;
+    next?: () => void;
+    title: string;
+  };
   tables: ReadonlyMap<string, PdfTable>;
   doc: DocumentView;
   paragraphs: readonly DocumentParagraph[];
@@ -353,9 +382,14 @@ export function TortoFlowStage({
   onToggleSentence: () => void;
   actions: ReaderActions;
 }) {
-  const { scroll, article, track, stabilize, visible, before, after, end } = useReadingWindow(
+  const continuous = !!bookChapter?.continuous;
+  const chapterMap = useMemo(
+    () => new Map(doc.sections.map((section) => [section.startPage, section])),
+    [doc.sections],
+  );
+  const { scroll, article, track, select, stabilize, visible, before, after, end } = useReadingWindow(
     paragraphs,
-    bookChapter?.index,
+    continuous ? 0 : bookChapter?.index,
     target,
     onPoint,
   );
@@ -373,6 +407,7 @@ export function TortoFlowStage({
       .toLowerCase();
   const titleHeading =
     depth === "full" &&
+    !continuous &&
     first &&
     (bookChapter
       ? normalizeTitle(first.original) === normalizeTitle(title)
@@ -388,41 +423,45 @@ export function TortoFlowStage({
         ? headingTranslation(title)
         : title,
   );
-  const select = useCallback(
-    (p: DocumentParagraph) => {
-      onPoint({ page: p.physicalPage, anchor: p.anchor });
-    },
-    [onPoint],
-  );
 
   return (
     <div className="torto-stage">
       <div
         className={bookChapter ? "torto-scroll has-chapters" : "torto-scroll"}
+        data-continuous={continuous || undefined}
         ref={scroll}
         aria-label="连续阅读"
         onScroll={track}
       >
         <div className="torto-canvas" ref={article}>
-          <h1
-            className="torto-doc-title"
-            data-anchor={titleHeading ? first.anchor : undefined}
-            data-rows={titleParts.length > 1 && language !== "original"
-              ? titleParts.slice(1).map(({ paragraph }) => paragraph.anchor).join(" ")
-              : undefined}
-          >
-            {language === "original" && titleParts.length > 1
-              ? titleParts.map(({ paragraph, text }) => (
-                  <span
-                    key={paragraph.anchor}
-                    data-anchor={paragraph.anchor}
-                    onClick={() => {
-                      if (window.getSelection()?.isCollapsed !== false) select(paragraph);
-                    }}
-                  >{text}</span>
-                ))
-              : heading}
-          </h1>
+          {!continuous && (
+            <h1
+              className="torto-doc-title"
+              data-anchor={titleHeading ? first.anchor : undefined}
+              data-rows={
+                titleParts.length > 1 && language !== "original"
+                  ? titleParts
+                      .slice(1)
+                      .map(({ paragraph }) => paragraph.anchor)
+                      .join(" ")
+                  : undefined
+              }
+            >
+              {language === "original" && titleParts.length > 1
+                ? titleParts.map(({ paragraph, text }) => (
+                    <span
+                      key={paragraph.anchor}
+                      data-anchor={paragraph.anchor}
+                      onClick={() => {
+                        if (window.getSelection()?.isCollapsed !== false) select(paragraph);
+                      }}
+                    >
+                      {text}
+                    </span>
+                  ))
+                : heading}
+            </h1>
+          )}
           {depth === "full" && !bookChapter && !!doc.authors?.length && (
             <AuthorLine authors={doc.authors} paragraphs={paragraphs} />
           )}
@@ -432,7 +471,29 @@ export function TortoFlowStage({
           {before > 0 && <div data-spacer={0} aria-hidden style={{ height: before }} />}
           {visible.map((paragraph, offset) => {
             const position = end - visible.length + offset;
-            const following = bookChapter ? paragraphs[position + 1] : undefined;
+            const next = paragraphs[position + 1];
+            const following = bookChapter && next?.physicalPage === paragraph.physicalPage ? next : undefined;
+            const opening = continuous && paragraphs[position - 1]?.physicalPage !== paragraph.physicalPage;
+            const chapterTitle = opening ? chapterMap.get(paragraph.physicalPage)?.title : undefined;
+            const displayTitle =
+              chapterTitle && (language === "original" ? chapterTitle : headingTranslation(chapterTitle));
+            if (
+              displayTitle &&
+              chapterTitle &&
+              paragraph.kind === "heading" &&
+              bookLabelMatches(paragraph.original, chapterTitle)
+            ) {
+              return (
+                <h2
+                  key={paragraph.anchor}
+                  className="torto-doc-title dr-chapter-title"
+                  data-anchor={paragraph.anchor}
+                  onClick={() => select(paragraph)}
+                >
+                  {displayTitle}
+                </h2>
+              );
+            }
             if (offset > 0 && headingTails?.has(paragraph.anchor)) return null;
             if (following && headingTails?.has(following.anchor)) {
               const head = paragraph.original.trimEnd();
@@ -462,41 +523,47 @@ export function TortoFlowStage({
             )
               return null;
             const table = tables.get(paragraph.anchor);
-            if (table && table.rows[0] !== paragraph) return null;
+            if (table && table.primary !== paragraph) return null;
             const active =
               paragraph.anchor === activeAnchor || !!table?.rows.some((row) => row.anchor === activeAnchor);
             const peek = active && altPeek;
             return (
-              <FlowUnit
-                contents={destinations?.get(paragraph.anchor)}
-                epubId={entryId}
-                nextParagraph={paragraph.original.includes("epub-asset://") ? nextText : undefined}
-                isCaption={
-                  !!bookChapter &&
-                  followsIllustration(paragraphs[position - 1]?.original ?? "", paragraph.original)
-                }
-                onPreview={setPreview}
-                onImageResize={stabilize}
-                table={table}
-                key={paragraph.anchor}
-                paragraph={paragraph}
-                references={doc.references}
-                figures={doc.figures}
-                active={active}
-                language={peek && language !== "bilingual" ? "bilingual" : language}
-                marginsOnly={depth === "margins"}
-                sentenceSplit={sentenceSplit && active}
-                toolbarOpen={toolbarOpen && active}
-                actions={actions}
-                onSelect={select}
-                onToggleToolbar={onToggleToolbar}
-                onToggleSentence={onToggleSentence}
-              />
+              <Fragment key={paragraph.anchor}>
+                {displayTitle && (
+                  <h2 className="torto-doc-title dr-chapter-title" data-chapter-anchor={paragraph.anchor}>
+                    {displayTitle}
+                  </h2>
+                )}
+                <FlowUnit
+                  contents={destinations?.get(paragraph.anchor)}
+                  epubId={entryId}
+                  nextParagraph={paragraph.original.includes("epub-asset://") ? nextText : undefined}
+                  isCaption={
+                    !!bookChapter &&
+                    followsIllustration(paragraphs[position - 1]?.original ?? "", paragraph.original)
+                  }
+                  onPreview={setPreview}
+                  onImageResize={stabilize}
+                  table={table}
+                  paragraph={paragraph}
+                  references={doc.references}
+                  figures={doc.figures}
+                  active={active}
+                  language={peek && language !== "bilingual" ? "bilingual" : language}
+                  marginsOnly={depth === "margins"}
+                  sentenceSplit={sentenceSplit && active}
+                  toolbarOpen={toolbarOpen && active}
+                  actions={actions}
+                  onSelect={select}
+                  onToggleToolbar={onToggleToolbar}
+                  onToggleSentence={onToggleSentence}
+                />
+              </Fragment>
             );
           })}
           {after > 0 && <div data-spacer={end} aria-hidden style={{ height: after }} />}
         </div>
-        {bookChapter && (
+        {bookChapter && !continuous && (
           <nav aria-label="章节导航" className="dr-book-navigation">
             <button type="button" disabled={!bookChapter.previous} onClick={bookChapter.previous}>
               <ChevronLeft size={16} />

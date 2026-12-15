@@ -1,3 +1,5 @@
+import { KnowledgeDesk } from "../knowledge/KnowledgeDesk.tsx";
+import { directoryDocuments, materialAccept, planImport } from "./importFiles.ts";
 import {
   ArrowUpRight,
   Check,
@@ -17,7 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { wagentApi, type LibrarySummary } from "../../api.ts";
+import { wagentApi, type LibrarySummary, type OpenLocation } from "../../api.ts";
 import { DocumentCover } from "./DocumentCover.tsx";
 import { shortBookTitle, editableBookTags, mergeBookTags } from "./bookLabels.ts";
 import { headingTranslation } from "./reading.ts";
@@ -29,6 +31,7 @@ const filters = [
   { id: "epub", title: "电子书" },
   { id: "web", title: "网页" },
   { id: "note", title: "笔记" },
+  { id: "media", title: "音视频" },
 ] as const;
 
 type FilterKind = (typeof filters)[number]["id"];
@@ -43,6 +46,8 @@ function kindFor(entry: LibrarySummary): FilterKind {
       return entry.kind;
     case "file":
       return "note";
+    case "video":
+      return "media";
     default:
       return "web";
   }
@@ -137,9 +142,18 @@ function LibraryItem({
 }) {
   const kind = kindFor(entry);
   const source = entry.tags.includes("vps-book") ? "" : hostLabel(entry.url);
-  const summary =
-    entry.contentsPreview && !query.trim() ? entry.contentsPreview : entrySummary(entry, query);
-  const typeLabel = { pdf: "PDF", epub: "EPUB", note: "笔记", web: "网页", all: "" }[kind];
+  const summary = entry.contentsPreview && !query.trim() ? entry.contentsPreview : entrySummary(entry, query);
+  const format = entry.tags.find((t) => /^(?:docx?|pptx?|html?|srt|vtt)$/iu.test(t));
+  const typeLabel =
+    format?.toUpperCase() ??
+    {
+      pdf: "PDF",
+      epub: "EPUB",
+      note: "笔记",
+      web: "网页",
+      media: entry.tags.includes("音频") ? "音频" : "视频",
+      all: "",
+    }[kind];
   const [menu, setMenu] = useState(false);
   const action = useRef<HTMLButtonElement>(null);
   const menuBox = useRef<HTMLDivElement>(null);
@@ -171,9 +185,7 @@ function LibraryItem({
               </span>
             )}
             {source && <span>{source}</span>}
-            {entry.syncResume && (
-              <span className="dr-compact-local">本机 {entry.readingProgress ?? 0}%</span>
-            )}
+            {entry.syncResume && <span className="dr-compact-local">本机 {entry.readingProgress ?? 0}%</span>}
             {!!entry.annotationCount && <span>{entry.annotationCount} 条批注</span>}
           </span>
         </span>
@@ -287,9 +299,10 @@ export function LibraryShelf({
 }: {
   libraryChangedAt: string | null;
   initialQuery: string;
-  onOpen: (entryId: string, fromSync?: boolean) => void;
+  onOpen: (entryId: string, fromSync?: boolean, location?: OpenLocation) => void;
   visible: boolean;
 }) {
+  const [mode, setMode] = useState<"shelf" | "search" | "notes">("shelf");
   const [entries, setEntries] = useState<LibrarySummary[]>([]);
   const [filter, setFilter] = useState<FilterKind>("all");
   const [query, setQuery] = useState(initialQuery);
@@ -299,7 +312,7 @@ export function LibraryShelf({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [revision, setRevision] = useState(0);
-  const [folderFiles,setFolderFiles]=useState<File[]>([]);
+  const [folderFiles, setFolderFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [modalError, setModalError] = useState("");
@@ -319,7 +332,7 @@ export function LibraryShelf({
   useEffect(() => setQuery(initialQuery), [initialQuery]);
   useEffect(() => setLimit(60), [filter, query]);
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || mode !== "shelf") return;
     const handleFind = (event: KeyboardEvent) => {
       if (
         (event.metaKey || event.ctrlKey) &&
@@ -332,10 +345,10 @@ export function LibraryShelf({
     };
     window.addEventListener("keydown", handleFind);
     return () => window.removeEventListener("keydown", handleFind);
-  }, [visible]);
+  }, [visible, mode]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || mode !== "shelf") return;
     let disposed = false;
     const load = async () => {
       setLoadError("");
@@ -363,7 +376,7 @@ export function LibraryShelf({
       disposed = true;
       window.clearTimeout(id);
     };
-  }, [query, revision, visible, libraryChangedAt]);
+  }, [query, revision, visible, libraryChangedAt, mode]);
 
   const filtered = useMemo(() => {
     const result = entries.filter((entry) => filter === "all" || kindFor(entry) === filter);
@@ -409,9 +422,17 @@ export function LibraryShelf({
     onOpen(id);
   }
 
-  const importFiles = async (list: FileList | File[] | null) => {
-    const files = Array.from(list ?? []);
-    if (busy || !files.length) return;
+  const importFiles = async (list: FileList | File[] | null, directory = false) => {
+    const selected = Array.from(list ?? []);
+    if (busy || !selected.length) return;
+    setMode("shelf");
+    const plan = planImport(selected, directory);
+    const files = plan.documents;
+    if (!files.length) {
+      setError("图片需与引用它的 Markdown 文档一起导入。");
+      if (fileInput.current) fileInput.current.value = "";
+      return;
+    }
     setError("");
     setDelivered("");
     const errors: string[] = [];
@@ -420,21 +441,7 @@ export function LibraryShelf({
       for (const [index, file] of files.entries()) {
         setBusy(`正在导入 ${index + 1} / ${files.length} · ${file.name}`);
         try {
-          let result: { entry: { id: string } };
-          if (/\.pdf$/iu.test(file.name) || file.type === "application/pdf") {
-            result = await wagentApi.uploadPdfFile(file);
-          } else if (/\.epub$/iu.test(file.name) || file.type === "application/epub+zip") {
-            result = await wagentApi.uploadEpubFile(file);
-          } else if (/\.(md|markdown|txt)$/iu.test(file.name)) {
-            const body = await file.text();
-            if (!body.trim()) throw new Error("文档内容为空。");
-            const heading = /^# +([^\n]+)/mu.exec(body)?.[1]?.trim();
-            result = await wagentApi.importMarkdown(
-              heading || file.name.replace(/\.[^.]+$/u, ""),
-              body,
-              !/\.txt$/i.test(file.name),
-            );
-          } else throw new Error("请选择 PDF、EPUB、Markdown 或 TXT 文件。");
+          const result = await plan.save(file);
           imported++;
           if (files.length === 1) openImportedEntry(result.entry.id);
         } catch (cause) {
@@ -579,12 +586,8 @@ export function LibraryShelf({
     picker.multiple = true;
     picker.setAttribute("webkitdirectory", "");
     picker.onchange = () => {
-      const files = Array.from(picker.files ?? []).filter(
-        (f) =>
-          /\.(md|markdown)$/i.test(f.name) &&
-          !f.webkitRelativePath.split("/").some((part) => part.startsWith(".") || part === "node_modules"),
-      );
-      if (!files.length) setError("没有找到 Markdown 文档。");
+      const files = Array.from(picker.files ?? []);
+      if (!directoryDocuments(files).length) setError("没有找到 Markdown 文档。");
       else setFolderFiles(files);
     };
     picker.click();
@@ -628,7 +631,7 @@ export function LibraryShelf({
               hidden
               type="file"
               multiple
-              accept=".pdf,.epub,.md,.markdown,.txt,application/pdf,application/epub+zip"
+              accept={materialAccept}
               onChange={(event) => void importFiles(event.target.files)}
             />
             <button
@@ -642,208 +645,242 @@ export function LibraryShelf({
             >
               <Link2 size={16} /> 添加链接
             </button>
-            <button className="btn" type="button" disabled={!!busy} onClick={chooseMarkdownFolder}
-              title="批量导入文件夹中的 Markdown 文档">导入目录</button>
+            <button
+              className="btn"
+              type="button"
+              disabled={!!busy}
+              onClick={chooseMarkdownFolder}
+              title="批量导入文件夹中的 Markdown 文档"
+            >
+              导入目录
+            </button>
             <button
               className="btn btn-primary"
               type="button"
               disabled={!!busy}
               onClick={openFile}
-              title="导入 PDF、EPUB、Markdown 或 TXT，可多选"
+              title="导入 PDF、EPUB、Word、PPT、网页文件、Markdown、TXT 或音视频。可同时选择同名字幕。"
             >
               <FileUp size={16} /> 导入文件
             </button>
           </div>
         </header>
 
-        {browsing && resume.length > 0 && (
-          <section className="resume-reading">
-            <h2>继续阅读</h2>
-            <div className="resume-list">
-              {resume.map((entry) => (
-                <button key={entry.id} disabled={!!busy} onClick={() => onOpen(entry.id)}>
-                  <DocumentCover entry={entry} />
-                  <span className="resume-label">
-                    <strong title={entry.title}>
-                      {entry.kind === "epub" ? shortBookTitle(entry.title) : entry.title}
-                    </strong>
-                    <span>
-                      {(entry.lastChapterTitle && headingTranslation(entry.lastChapterTitle)) ||
-                        (entry.pageCount > 1
-                          ? `第 ${entry.lastReadPage} / ${entry.pageCount} ${entry.kind === "epub" ? "节" : "页"}`
-                          : `已读 ${entry.readingProgress ?? 0}%`)}
-                      {!!entry.annotationCount && ` · ${entry.annotationCount} 条批注`}
-                    </span>
-                    <progress aria-label="阅读进度" value={entry.readingProgress ?? 0} max={100} />
-                  </span>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-        <div className="dr-library-controls">
-          <nav aria-label="按类型筛选" className="dr-kind-tabs">
-            {filters.map((kind) => (
-              <button
-                key={kind.id}
-                type="button"
-                aria-pressed={filter === kind.id}
-                onClick={() => setFilter(kind.id)}
-              >
-                {kind.title}
-                {kind.id === "all" && !loading && <span>{entries.length}</span>}
-              </button>
-            ))}
-          </nav>
-          <div className="dr-library-search">
-            <label className="dr-find-field">
-              <Search size={15} />
-              <input
-                type="search"
-                value={query}
-                maxLength={500}
-                aria-label="搜索书库"
-                ref={searchInput}
-                placeholder="搜索标题、正文、笔记"
-                onChange={(event) => {
-                  pendingKey.current = null;
-                  setQuery(event.target.value);
-                }}
-                onBlur={() => {
-                  pendingKey.current = null;
-                }}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                  if (event.key === "Enter" || event.key === "ArrowDown") {
-                    event.preventDefault();
-                    searchAction(event.key);
-                  }
-                }}
-              />
-            </label>
-            <label className="dr-sort">
-              <ListFilter size={16} />
-              <select
-                aria-label="书库排序"
-                value={sortOrder}
-                onChange={(event) => setSortOrder(event.target.value as SortOrder)}
-              >
-                <option value="recent">最近更新</option>
-                <option value="read">最近阅读</option>
-                <option value="notes">批注最多</option>
-                <option value="title">按标题</option>
-                <option value="pages">页数最多</option>
-              </select>
-            </label>
-          </div>
-        </div>
-        {delivered && (
-          <div className="dr-feedback" role="status">
-            <Check size={16} /> {delivered}
-          </div>
-        )}
-        {error && (
-          <div className="dr-feedback error" role="alert">
-            {error}
-            <button className="dr-icon" aria-label="关闭" onClick={() => setError("")}>
-              <X size={15} />
-            </button>
-          </div>
-        )}
-        {busy && !editing && !removing && importUrl === null && (
-          <div className="dr-feedback" role="status">
-            <LoaderCircle size={16} className="dr-spin" />
-            {busy}
-          </div>
-        )}
-
-        {loadError ? (
-          <div className="dr-empty">
-            <strong>书库加载失败</strong>
-            <span>{loadError}</span>
-            <button type="button" className="btn" onClick={() => setRevision((value) => value + 1)}>
-              重新加载
-            </button>
-          </div>
-        ) : loading && !entries.length ? (
-          <div className="dr-empty" role="status">
-            <LoaderCircle size={22} className="dr-spin" />
-            正在载入书库…
-          </div>
-        ) : !filtered.length ? (
-          <div className="dr-empty">
-            {filter !== "all" || query ? (
-              <>
-                <Library size={32} strokeWidth={1.4} />
-                <strong>没有找到匹配的文档</strong>
-                <button
-                  className="btn"
-                  type="button"
-                  onClick={() => {
-                    setQuery("");
-                    setFilter("all");
-                  }}
-                >
-                  清除筛选
-                </button>
-              </>
-            ) : (
-              <>
-                <img className="engraving empty-illustration" src="/folio.png" alt="" />
-                <strong>导入第一篇文档</strong>
-                <span>拖入 PDF、EPUB、Markdown 或 TXT 文件，也可以添加网页链接。</span>
-                <button className="btn btn-primary" type="button" onClick={openFile} disabled={!!busy}>
-                  选择文件 <ArrowUpRight size={15} />
-                </button>
-              </>
-            )}
-          </div>
+        <nav className="zx-shelf-mode" aria-label="书库视图">
+          <button type="button" aria-pressed={mode === "shelf"} onClick={() => setMode("shelf")}>
+            书架
+          </button>
+          <button type="button" aria-pressed={mode === "search"} onClick={() => setMode("search")}>
+            知识检索
+          </button>
+          <button type="button" aria-pressed={mode === "notes"} onClick={() => setMode("notes")}>
+            笔记与摘录
+          </button>
+        </nav>
+        {mode !== "shelf" ? (
+          <KnowledgeDesk
+            key={mode}
+            notes={mode === "notes"}
+            visible={visible}
+            initialQuery={mode === "search" ? query : ""}
+            open={onOpen}
+            changed={() => setRevision((n) => n + 1)}
+          />
         ) : (
-          <div
-            className="dr-library-list"
-            aria-busy={loading}
-            ref={catalog}
-            onKeyDown={(event) => {
-              if (
-                !["ArrowUp", "ArrowDown"].includes(event.key) ||
-                !(event.target as HTMLElement).matches(".dr-open-entry")
-              )
-                return;
-              event.preventDefault();
-              const results = Array.from(
-                event.currentTarget.querySelectorAll<HTMLButtonElement>(".dr-open-entry"),
-              );
-              const at = results.indexOf(event.target as HTMLButtonElement);
-              if (event.key === "ArrowUp" && at === 0) searchInput.current?.focus();
-              else results[at + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
-            }}
-          >
-            {filtered.slice(0, limit).map((entry) => (
-              <LibraryItem
-                key={entry.id}
-                entry={entry}
-                query={query}
-                busy={!!busy || loading}
-                onOpen={() => onOpen(entry.id)}
-                onResume={() => onOpen(entry.id, true)}
-                onSend={() => {
-                  setModalError("");
-                  setDelivered("");
-                  setSending(entry);
-                }}
-                onEdit={() => void editEntry(entry)}
-                onDelete={() => {
-                  setModalError("");
-                  setRemoving(entry);
-                }}
-              />
-            ))}
-            {filtered.length > limit && (
-              <button className="btn dr-more" type="button" onClick={() => setLimit(limit + 60)}>
-                显示更多（剩余 {filtered.length - limit} 篇）
-              </button>
+          <>
+            {browsing && resume.length > 0 && (
+              <section className="resume-reading">
+                <h2>继续阅读</h2>
+                <div className="resume-list">
+                  {resume.map((entry) => (
+                    <button key={entry.id} disabled={!!busy} onClick={() => onOpen(entry.id)}>
+                      <DocumentCover entry={entry} />
+                      <span className="resume-label">
+                        <strong title={entry.title}>
+                          {entry.kind === "epub" ? shortBookTitle(entry.title) : entry.title}
+                        </strong>
+                        <span>
+                          {(entry.lastChapterTitle && headingTranslation(entry.lastChapterTitle)) ||
+                            (entry.pageCount > 1
+                              ? `第 ${entry.lastReadPage} / ${entry.pageCount} ${entry.kind === "epub" ? "节" : "页"}`
+                              : `已读 ${entry.readingProgress ?? 0}%`)}
+                          {!!entry.annotationCount && ` · ${entry.annotationCount} 条批注`}
+                        </span>
+                        <progress aria-label="阅读进度" value={entry.readingProgress ?? 0} max={100} />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
             )}
-          </div>
+            <div className="dr-library-controls">
+              <nav aria-label="按类型筛选" className="dr-kind-tabs">
+                {filters.map((kind) => (
+                  <button
+                    key={kind.id}
+                    type="button"
+                    aria-pressed={filter === kind.id}
+                    onClick={() => setFilter(kind.id)}
+                  >
+                    {kind.title}
+                    {kind.id === "all" && !loading && <span>{entries.length}</span>}
+                  </button>
+                ))}
+              </nav>
+              <div className="dr-library-search">
+                <label className="dr-find-field">
+                  <Search size={15} />
+                  <input
+                    type="search"
+                    value={query}
+                    maxLength={500}
+                    aria-label="搜索书库"
+                    ref={searchInput}
+                    placeholder="搜索标题、正文、笔记"
+                    onChange={(event) => {
+                      pendingKey.current = null;
+                      setQuery(event.target.value);
+                    }}
+                    onBlur={() => {
+                      pendingKey.current = null;
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                      if (event.key === "Enter" || event.key === "ArrowDown") {
+                        event.preventDefault();
+                        searchAction(event.key);
+                      }
+                    }}
+                  />
+                </label>
+                <label className="dr-sort">
+                  <ListFilter size={16} />
+                  <select
+                    aria-label="书库排序"
+                    value={sortOrder}
+                    onChange={(event) => setSortOrder(event.target.value as SortOrder)}
+                  >
+                    <option value="recent">最近更新</option>
+                    <option value="read">最近阅读</option>
+                    <option value="notes">批注最多</option>
+                    <option value="title">按标题</option>
+                    <option value="pages">页数最多</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            {delivered && (
+              <div className="dr-feedback" role="status">
+                <Check size={16} /> {delivered}
+              </div>
+            )}
+            {error && (
+              <div className="dr-feedback error" role="alert">
+                {error}
+                <button className="dr-icon" aria-label="关闭" onClick={() => setError("")}>
+                  <X size={15} />
+                </button>
+              </div>
+            )}
+            {busy && !editing && !removing && importUrl === null && (
+              <div className="dr-feedback" role="status">
+                <LoaderCircle size={16} className="dr-spin" />
+                {busy}
+              </div>
+            )}
+
+            {loadError ? (
+              <div className="dr-empty">
+                <strong>书库加载失败</strong>
+                <span>{loadError}</span>
+                <button type="button" className="btn" onClick={() => setRevision((value) => value + 1)}>
+                  重新加载
+                </button>
+              </div>
+            ) : loading && !entries.length ? (
+              <div className="dr-empty" role="status">
+                <LoaderCircle size={22} className="dr-spin" />
+                正在载入书库…
+              </div>
+            ) : !filtered.length ? (
+              <div className="dr-empty">
+                {filter !== "all" || query ? (
+                  <>
+                    <Library size={32} strokeWidth={1.4} />
+                    <strong>没有找到匹配的文档</strong>
+                    <button
+                      className="btn"
+                      type="button"
+                      onClick={() => {
+                        setQuery("");
+                        setFilter("all");
+                      }}
+                    >
+                      清除筛选
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <img className="engraving empty-illustration" src="/folio.png" alt="" />
+                    <strong>导入第一篇文档</strong>
+                    <span>
+                      可拖入 PDF、EPUB、Word、PPT、HTML、Markdown、TXT
+                      和音视频，或添加网页链接。音视频可与同名 SRT / VTT 一起导入。
+                    </span>
+                    <button className="btn btn-primary" type="button" onClick={openFile} disabled={!!busy}>
+                      选择文件 <ArrowUpRight size={15} />
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div
+                className="dr-library-list"
+                aria-busy={loading}
+                ref={catalog}
+                onKeyDown={(event) => {
+                  if (
+                    !["ArrowUp", "ArrowDown"].includes(event.key) ||
+                    !(event.target as HTMLElement).matches(".dr-open-entry")
+                  )
+                    return;
+                  event.preventDefault();
+                  const results = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(".dr-open-entry"),
+                  );
+                  const at = results.indexOf(event.target as HTMLButtonElement);
+                  if (event.key === "ArrowUp" && at === 0) searchInput.current?.focus();
+                  else results[at + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+                }}
+              >
+                {filtered.slice(0, limit).map((entry) => (
+                  <LibraryItem
+                    key={entry.id}
+                    entry={entry}
+                    query={query}
+                    busy={!!busy || loading}
+                    onOpen={() => onOpen(entry.id)}
+                    onResume={() => onOpen(entry.id, true)}
+                    onSend={() => {
+                      setModalError("");
+                      setDelivered("");
+                      setSending(entry);
+                    }}
+                    onEdit={() => void editEntry(entry)}
+                    onDelete={() => {
+                      setModalError("");
+                      setRemoving(entry);
+                    }}
+                  />
+                ))}
+                {filtered.length > limit && (
+                  <button className="btn dr-more" type="button" onClick={() => setLimit(limit + 60)}>
+                    显示更多（剩余 {filtered.length - limit} 篇）
+                  </button>
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -854,11 +891,29 @@ export function LibraryShelf({
         </div>
       )}
 
-      {folderFiles.length>0 && <ReaderDialog title="导入 Markdown 目录" onClose={()=>setFolderFiles([])}>
-        <p>将创建 {folderFiles.length} 份独立的书库副本。重复导入会新增副本，更新旧笔记请在编辑时选择“从文件载入”。</p>
-        <ul style={{maxHeight:"35vh",overflow:"auto"}}>{folderFiles.map(f=><li key={f.webkitRelativePath||f.name}>{f.webkitRelativePath||f.name}</li>)}</ul>
-        <button className="btn btn-primary" onClick={()=>{setFolderFiles([]);void importFiles(folderFiles)}}>确认导入</button>
-      </ReaderDialog>}
+      {folderFiles.length > 0 && (
+        <ReaderDialog title="导入 Markdown 目录" onClose={() => setFolderFiles([])}>
+          <p>
+            将创建 {directoryDocuments(folderFiles).length}{" "}
+            份独立的书库副本，仅保存文档引用的本地图片。同一批次的 Markdown
+            可相互跳转。重复导入会新增副本，更新旧笔记请在编辑时选择“从文件载入”。
+          </p>
+          <ul style={{ maxHeight: "35vh", overflow: "auto" }}>
+            {directoryDocuments(folderFiles).map((f) => (
+              <li key={f.webkitRelativePath || f.name}>{f.webkitRelativePath || f.name}</li>
+            ))}
+          </ul>
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              setFolderFiles([]);
+              void importFiles(folderFiles, true);
+            }}
+          >
+            确认导入
+          </button>
+        </ReaderDialog>
+      )}
       {importUrl !== null && (
         <ReaderDialog title="添加链接" busy={!!busy} onClose={() => setImportUrl(null)}>
           <form
@@ -880,6 +935,7 @@ export function LibraryShelf({
                 onChange={(event) => setImportUrl(event.target.value)}
               />
             </label>
+            <p className="help-text">将联网获取原文并存入本机书库。此操作不会发起模型翻译。</p>
             {modalError && <p role="alert">{modalError}</p>}
             <footer>
               <button type="button" className="btn" disabled={!!busy} onClick={() => setImportUrl(null)}>
@@ -976,13 +1032,7 @@ export function LibraryShelf({
           <p>《{removing.title}》及其译文与批注将从书库中移除。</p>
           {modalError && <p role="alert">{modalError}</p>}
           <footer>
-            <button
-              type="button"
-              className="btn"
-              disabled={!!busy}
-              onClick={cancelDelete}
-              data-initial-focus
-            >
+            <button type="button" className="btn" disabled={!!busy} onClick={cancelDelete} data-initial-focus>
               {undoSeconds !== null ? (
                 <>
                   <Undo2 size={15} />

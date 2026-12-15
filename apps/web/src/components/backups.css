@@ -1,0 +1,27 @@
+.zx-backup .confirm-box {
+  display: grid;
+  gap: 12px;
+  line-height: 1.7;
+}
+.zx-backup .confirm-box p {
+  margin: 0;
+}
+.zx-backup-row {
+  display: grid;
+  gap: 9px;
+  padding: 16px 0 2px;
+  border-top: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.zx-backup-row strong {
+  font-size: 14px;
+}
+.zx-backup .input {
+  width: 100%;
+  min-width: 0;
+}
+.dialog-body > .segmented:has(button:nth-child(5)) {
+  flex-wrap: wrap;
+  max-width: 100%;
+  height: auto;
+}

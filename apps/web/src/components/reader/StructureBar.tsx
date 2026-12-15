@@ -13,6 +13,7 @@ import {
   Columns2,
   FileText,
   Focus,
+  GraduationCap,
   HelpCircle,
   Languages,
   List,
@@ -21,6 +22,7 @@ import {
   PanelRight,
   Plus,
   Search,
+  ScanText,
   Send,
   SlidersHorizontal,
   Sparkles,
@@ -53,8 +55,10 @@ const shortcuts = [
   ["2", "批注与改译"],
   ["3", "逐句对照"],
   [optionKey, "暂看对照"],
+  [optionKey + " + ←", "返回上一阅读位置"],
   ["0", "放大公式"],
   [shortcut("F"), "查找文内"],
+  [shortcut("Shift+T"), "交给助手"],
   ["Esc", "收起或返回"],
 ];
 
@@ -174,6 +178,7 @@ export function StructureBar({
   sidebarOpen,
   onToggleSidebar,
   point,
+  chapterProgress,
   activeParagraph,
   keyCount,
   muddiestCount,
@@ -190,9 +195,12 @@ export function StructureBar({
   onOpenQuestions,
   onSendHandoff,
   onLegacy,
+  onScan,
+  onStudy,
+  studyContext,
 }: {
   doc: DocumentView;
-  onMarkdown?: (()=>void) | undefined;
+  onMarkdown?: (() => void) | undefined;
   returnLabel?: string;
   mode: ReadingMode;
   onMode: (mode: ReadingMode) => void;
@@ -208,6 +216,7 @@ export function StructureBar({
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   point: ReadingPoint;
+  chapterProgress?: { index: number; count: number };
   activeParagraph?: DocumentParagraph;
   keyCount: number;
   muddiestCount: number;
@@ -224,6 +233,9 @@ export function StructureBar({
   onOpenQuestions: () => void;
   onSendHandoff: () => void;
   onLegacy: (page: number) => void;
+  onScan: (page: number) => void;
+  onStudy: () => void;
+  studyContext?: string;
 }) {
   const [popup, setPopup] = useState<Popover>(null);
   const [find, setFind] = useState("");
@@ -242,6 +254,19 @@ export function StructureBar({
     setPopup(null);
   };
   const book = doc.entry.kind === "epub";
+  const bookTranslations = useMemo(() => {
+    const pages = new Map<number, { translated: number; total: number }>();
+    if (book)
+      for (const row of doc.paragraphs) {
+        if (!row.translatable && !row.translation) continue;
+        const counts = pages.get(row.physicalPage) ?? { translated: 0, total: 0 };
+        counts.total++;
+        if (row.translation) counts.translated++;
+        pages.set(row.physicalPage, counts);
+      }
+    return pages;
+  }, [book, doc.paragraphs]);
+  const translatedHere = bookTranslations.get(point.page);
   const sectionList = useMemo(
     () =>
       doc.sections.filter(
@@ -360,7 +385,7 @@ export function StructureBar({
     setPopup(null);
   };
   const progress =
-    doc.totalPages > 1
+    !book && doc.totalPages > 1
       ? point.page / doc.totalPages
       : ((activeParagraph?.index ?? 0) + 1) / Math.max(1, doc.totalParagraphs);
   return (
@@ -377,10 +402,20 @@ export function StructureBar({
           <span>{returnLabel}</span>
         </button>
         <span className="dr-zdivider" />
+        {studyContext && (
+          <button className="dr-tool dr-study-path" type="button" title={studyContext} onClick={onStudy}>
+            <GraduationCap size={14} />
+            <span>{studyContext}</span>
+          </button>
+        )}
         <strong className="dr-ztitle" title={doc.entry.title}>
           {book ? shortBookTitle(doc.entry.title) : doc.entry.title}
         </strong>
-        {onMarkdown && <button className="dr-tool" onClick={onMarkdown}>Markdown 原版</button>}
+        {onMarkdown && (
+          <button className="dr-tool" onClick={onMarkdown}>
+            Markdown 原版
+          </button>
+        )}
         <PageField book={book} page={point.page} total={doc.totalPages} onJump={onJump} />
         {hasPdf && (
           <div className="dr-segments dr-modes" role="group" aria-label="阅读模式">
@@ -518,6 +553,19 @@ export function StructureBar({
           ))}
           {!sectionList.length && <span>约 {doc.estimatedMinutes} 分钟</span>}
         </div>
+        {book && chapterProgress && (
+          <button
+            type="button"
+            className="dr-tool dr-chapter-progress"
+            aria-label={`${chapterProgress.index}/${chapterProgress.count} 段，返回章首`}
+            title="回到本章开头"
+            onClick={() =>
+              onJump(point.page, doc.paragraphs.find((row) => row.physicalPage === point.page)?.anchor)
+            }
+          >
+            {chapterProgress.index}/{chapterProgress.count} 段
+          </button>
+        )}
         {previousTranslation && (
           <button type="button" className="dr-tool dr-legacy-button" onClick={openLegacy}>
             旧版整页译文
@@ -563,12 +611,7 @@ export function StructureBar({
           <ArrowDown size={13} />
         </button>
         {muddiestCount > 0 && (
-          <button
-            className="dr-tool dr-questions"
-            type="button"
-            title="待弄懂清单"
-            onClick={onOpenQuestions}
-          >
+          <button className="dr-tool dr-questions" type="button" title="待弄懂清单" onClick={onOpenQuestions}>
             <HelpCircle size={13} />
             {muddiestCount}
           </button>
@@ -623,6 +666,12 @@ export function StructureBar({
                   <span className="dr-contents-volume">第 {volumes.get(section.startPage)} 卷 · </span>
                 )}
                 {headingTranslation(section.title)}
+                {bookTranslations.has(section.startPage) && (
+                  <small className="dr-book-translation">
+                    已译 {bookTranslations.get(section.startPage)!.translated}/
+                    {bookTranslations.get(section.startPage)!.total} 段
+                  </small>
+                )}
               </span>
               <span>{section.startPage}</span>
             </button>
@@ -677,12 +726,7 @@ export function StructureBar({
                   }}
                 />
               </label>
-              <button
-                className="dr-icon"
-                type="button"
-                onClick={() => setPopup(null)}
-                aria-label="关闭查找"
-              >
+              <button className="dr-icon" type="button" onClick={() => setPopup(null)} aria-label="关闭查找">
                 <X size={16} />
               </button>
             </div>
@@ -789,6 +833,37 @@ export function StructureBar({
               ]}
             />
           )}
+          {book && mode === "torto_focus" && (
+            <>
+              <Choice<ReaderSettings["bookFlow"]>
+                label="章节显示"
+                value={settings.bookFlow}
+                onSelect={(bookFlow) => onSettings({ bookFlow })}
+                options={[
+                  { id: "chapter", title: "按章" },
+                  { id: "continuous", title: "连续" },
+                ]}
+              />
+              <Choice<ReaderSettings["margin"]>
+                label="页边距"
+                value={settings.margin}
+                onSelect={(margin) => onSettings({ margin })}
+                options={[
+                  { id: "narrow", title: "窄" },
+                  { id: "regular", title: "适中" },
+                  { id: "wide", title: "宽" },
+                ]}
+              />
+              <button
+                type="button"
+                className="dr-command"
+                aria-pressed={settings.resumeChapters}
+                onClick={() => onSettings({ resumeChapters: !settings.resumeChapters })}
+              >
+                从各章上次位置续读 {settings.resumeChapters && <Check size={15} />}
+              </button>
+            </>
+          )}
           {mode !== "pdf_original" && (
             <>
               <Choice<ReaderSettings["font"]>
@@ -861,6 +936,33 @@ export function StructureBar({
               {doc.translatedCount} / {translatable} 段
             </small>
           </button>
+          {book && translatable > 0 && (
+            <div className="dr-book-translation-summary">
+              <progress aria-label="全书翻译进度" max={translatable} value={doc.translatedCount} />
+              <span>
+                全书已译 {doc.translatedCount}/{translatable} 段
+              </span>
+              {translatedHere && (
+                <span>
+                  本节已译 {translatedHere.translated}/{translatedHere.total} 段
+                </span>
+              )}
+            </div>
+          )}
+          {hasPdf && !!doc.scanPages?.length && (
+            <button
+              type="button"
+              className="dr-command"
+              onClick={() => {
+                onScan(doc.scanPages?.includes(point.page) ? point.page : doc.scanPages![0]!);
+                setPopup(null);
+              }}
+            >
+              <ScanText size={15} />
+              识别扫描页
+              <small>{doc.scanPages.length} 页待识别</small>
+            </button>
+          )}
           {!!doc.legacyPageTranslations?.length && (
             <button type="button" className="dr-command" onClick={openLegacy}>
               <BookOpen size={14} />
@@ -870,6 +972,17 @@ export function StructureBar({
           {!!doc.truncatedPages && (
             <p className="dr-muted">有 {doc.truncatedPages} 页文字未完整提取，请对照源文档阅读。</p>
           )}
+          <button
+            type="button"
+            className="dr-command"
+            onClick={() => {
+              setPopup(null);
+              onStudy();
+            }}
+          >
+            <GraduationCap size={15} />
+            加入学习模块
+          </button>
           <button
             className="dr-command"
             type="button"

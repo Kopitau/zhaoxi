@@ -132,6 +132,7 @@ export const defaultDnsResolver: DnsResolver = (hostname) =>
   });
 
 export interface FetchWebArticleOptions {
+  readonly accept?: "pdf" | undefined;
   readonly timeoutMs?: number | undefined;
   readonly maxRedirects?: number | undefined;
   readonly maxBytes?: number | undefined;
@@ -143,6 +144,7 @@ export interface FetchWebArticleOptions {
     | ((input: {
         readonly url: URL;
         readonly pinnedAddress: DnsLookupEntry;
+        readonly accept?: "pdf" | undefined;
         readonly timeoutMs: number;
         readonly maxBytes: number;
         readonly signal?: AbortSignal | undefined;
@@ -208,9 +210,28 @@ export async function resolveAndPinPublicAddress(
   return resolved[0]!;
 }
 
+// A paper download must negotiate the file itself. An HTML-first Accept
+// header can select the publication landing page even for a PDF URL.
+function publicRequestHeaders(accept?: "pdf") {
+  if (accept === "pdf")
+    return {
+      "user-agent": "zhaoxi (+https://github.com/Kopitau/zhaoxi)",
+      accept: "application/pdf,application/octet-stream;q=0.9,*/*;q=0.1",
+      "accept-encoding": "gzip, deflate, br",
+    };
+  return {
+    "user-agent":
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
+    "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "accept-encoding": "gzip, deflate, br",
+  };
+}
+
 function performPinnedHttpHop(input: {
   readonly url: URL;
   readonly pinnedAddress: DnsLookupEntry;
+  readonly accept?: "pdf" | undefined;
   readonly timeoutMs: number;
   readonly maxBytes: number;
   readonly signal?: AbortSignal | undefined;
@@ -258,13 +279,7 @@ function performPinnedHttpHop(input: {
         method: "GET",
         lookup: pinnedLookup,
         timeout: input.timeoutMs,
-        headers: {
-          "user-agent":
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-          accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
-          "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
-          "accept-encoding": "gzip, deflate, br",
-        },
+        headers: publicRequestHeaders(input.accept),
         ...(isHttps ? { servername: normalizedHostOf(input.url) } : {}),
       },
       (res) => {
@@ -537,6 +552,7 @@ function resolveConfiguredHttpProxy(url: URL): ResolvedHttpProxy | null {
 function performProxiedHttpHop(input: {
   readonly url: URL;
   readonly pinnedAddress: DnsLookupEntry;
+  readonly accept?: "pdf" | undefined;
   readonly proxy: ResolvedHttpProxy;
   readonly timeoutMs: number;
   readonly maxBytes: number;
@@ -588,14 +604,7 @@ function performProxiedHttpHop(input: {
     };
     input.signal?.addEventListener("abort", onAbort, { once: true });
 
-    const requestHeaders = {
-      host: input.url.host,
-      "user-agent":
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
-      "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
-      "accept-encoding": "gzip, deflate, br",
-    };
+    const requestHeaders = { host: input.url.host, ...publicRequestHeaders(input.accept) };
 
     const handleHttpResponse = (res: NodeHttp.IncomingMessage) => {
       const statusCode = res.statusCode ?? 0;
@@ -1057,6 +1066,7 @@ export async function fetchPublicDocument(
       if (configuredProxy) {
         return performProxiedHttpHop({
           url: currentUrl,
+          accept: options.accept,
           pinnedAddress,
           proxy: configuredProxy,
           timeoutMs: remainingMs,
@@ -1066,6 +1076,7 @@ export async function fetchPublicDocument(
       }
       return requestHop({
         url: currentUrl,
+        accept: options.accept,
         pinnedAddress,
         timeoutMs: remainingMs,
         maxBytes,

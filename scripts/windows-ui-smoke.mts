@@ -97,6 +97,11 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
   runtime.updateJobs({ paused: true, translateFiles: false });
   const db = runtime.db;
   db.ensureIntelSeeded();
+  // This scenario tests navigating across a mixed, explicitly unfiltered feed.
+  db.applyIntelProfilePatch({
+    baseRevision: db.getIntelProfile().revision,
+    patch: { summary: "查看全部演示材料", digestFormatPatch: { strictFocus: false } },
+  });
   const portal = db.listIntelPortals()[0]!;
   const items = db.upsertIntelItems(
     Array.from({ length: 12 }, (_, i) => ({
@@ -193,8 +198,11 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
     }
     if (
       req.method() !== "GET" &&
-      !(req.method()==="POST" && url.pathname==="/api/library/import-markdown") &&
-      !(req.method()==="PATCH" && /^\/api\/library\/entries\/[^/]+$/.test(url.pathname)) &&
+      !(
+        req.method() === "POST" &&
+        ["/api/library/import-markdown", "/api/library/materials"].includes(url.pathname)
+      ) &&
+      !(req.method() === "PATCH" && /^\/api\/library\/entries\/[^/]+$/.test(url.pathname)) &&
       !/^\/api\/(?:library\/(?:upload-(?:epub|pdf)|entries\/[^/]+\/position)|study|intel\/items\/[^/]+)$/u.test(
         url.pathname,
       )
