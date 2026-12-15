@@ -4,7 +4,7 @@ import {generateKeyPairSync, sign} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import {validate, newer, swap, checkWindowsBundle} from "../apps/desktop/updater.mjs";
+import {validate, newer, swap, checkWindowsBundle, windowsProxy, releaseFile, networkReason, updateError} from "../apps/desktop/updater.mjs";
 
 test("only a signed, newer release for the current platform is offered", () => {
   const {privateKey, publicKey} = generateKeyPairSync("ed25519");
@@ -112,3 +112,48 @@ for (const persistent of [false, true]) {
     for (const name of files) assert.equal(fs.readFileSync(path.join(dest, name), "utf8"), persistent ? "old" : "new");
   });
 }
+
+test("Windows Internet Options proxy is optional and never exposes credentials", () => {
+  assert.equal(windowsProxy(() => "http://127.0.0.1:7890/\r\n"), "http://127.0.0.1:7890");
+  assert.equal(windowsProxy(() => ""), undefined);
+  assert.equal(windowsProxy(() => "http://example:secret@localhost:8080"), undefined);
+  assert.equal(windowsProxy(() => { throw Error("disabled"); }), undefined);
+  assert.match(networkReason({ cause: { code: "ENOTFOUND" } }), /域名/);
+  assert.match(networkReason({ cause: { code: "ECONNREFUSED" } }), /代理/);
+  assert.match(networkReason({ name: "TimeoutError" }), /超时/);
+  assert.match(updateError({code:"ENOSPC"}), /磁盘空间/);
+  assert.match(updateError({code:"EACCES"}), /目录无法写入/);
+});
+
+test("manifest fallback uses the public API asset ID and still requires a valid signature", async t => {
+  const seen = [];
+  const response = (url, json) => Object.defineProperty(Response.json(json), "url", {value: url});
+  t.mock.method(globalThis,"fetch",async (url, init) => {
+    seen.push(url);
+    if (seen.length === 1) throw new TypeError("fetch failed");
+    if (seen.length === 2) return response(url,{assets:[{id:1337,name:"update.json",url:"https://other.invalid"}]});
+    assert.equal(init.headers.Accept,"application/octet-stream");
+    return response(url, {payload:"{}",signature:"bad"});
+  });
+  const data = await releaseFile("update.json",null,65536);
+  assert.equal(seen[2],"https://api.github.com/repos/Kopitau/zhaoxi/releases/assets/1337");
+  assert.throws(() => validate(JSON.parse(data),"0.4.2","windows-x64"),/签名无效/);
+});
+
+test("primary and fallback failures identify the check stage without blaming install permissions", async t => {
+  t.mock.method(globalThis,"fetch",async () => Response.json({}, {status:403}));
+  await assert.rejects(releaseFile("update.json",null,65536),/读取更新清单失败.*HTTP 403.*GitHub API.*HTTP 403/);
+});
+
+test("versioned package fallback requests the exact release and enforces the size bound", async t => {
+  const urls = [];
+  t.mock.method(globalThis,"fetch",async url => {
+    urls.push(url);
+    if (urls.length === 1) return Response.json({}, {status:502});
+    const data = urls.length===2 ? {assets:[{id:88,name:"test.zip"}]} : "too large";
+    return Object.defineProperty(Response.json(data),"url",{value:url});
+  });
+  await assert.rejects(releaseFile("test.zip","0.4.2",4),/下载更新包失败/);
+  assert.equal(urls[1],"https://api.github.com/repos/Kopitau/zhaoxi/releases/tags/v0.4.2");
+  assert.equal(urls.length,3);
+});

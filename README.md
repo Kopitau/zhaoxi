@@ -113,6 +113,16 @@ pnpm build:desktop
 
 「编辑 → 从文件载入」可以读取修订版，核对后按 Ctrl+S 或 ⌘S 保存到书库，不回写磁盘原文件。正文版本冲突、同步原件或改动将影响已有批注、人工改译及问答引用时，请用「另存副本」。
 
+## Windows 检查更新失败
+
+“检查更新”读取并验证 GitHub 发布清单，这一步还没有安装新程序。旧版将网络、清单和文件错误合并到一条提示。先在报错的电脑上打开 [签名清单](https://github.com/Kopitau/zhaoxi/releases/latest/download/update.json)，确认能否下载。浏览器能访问时，在 zhaoxi.exe 所在目录打开 PowerShell，运行下面的只读检查。将末尾的版本号换成软件更新页显示的当前版本。
+
+```powershell
+.\service\runtime\node.exe .\service\updater.mjs check 0.4.2
+```
+
+输出 `latest` 表示已是最新版，`available:版本号` 表示发现新版。旧版若输出 `fetch failed`，请检查系统代理是否对 Node 生效。当前开发版优先读取环境变量中的代理，其次尝试 Windows 系统代理。GitHub 下载地址连接失败时尝试 GitHub Releases API，两条路径都需要通过相同的签名和安装包哈希校验。
+
 ## Windows 旧版更新器无法读取信息
 
 如果旧版点击「检查更新」后没有正确返回版本，直接在 [GitHub 最新版本](https://github.com/Kopitau/zhaoxi/releases/latest) 获取完整的 windows-x64.zip。退出托盘中的朝夕，完整解压新版到可写的独立文件夹并运行 zhaoxi.exe。无需安装单独补丁，也无需移动或删除用户数据。使用外部 MCP 且程序路径有变化时，请同步调整客户端配置。

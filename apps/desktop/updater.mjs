@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { createHash, verify } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
@@ -33,17 +34,105 @@ export function validate({ payload, signature }, current, target, publicKey = ke
   return { version, sha, name };
 }
 
-async function download(url, limit) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(limit > 65536 ? 300000 : 30000) });
-  if (!response.ok || !response.url.startsWith("https://")) throw Error("无法连接更新服务");
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of response.body) {
-    size += chunk.length;
-    if (size > limit) throw Error("更新文件过大");
-    chunks.push(chunk);
+const api = "https://api.github.com/repos/Kopitau/zhaoxi/releases/";
+const manifestLimit = 65536;
+
+// The portable Node runtime does not inherit the Windows Internet Options
+// proxy used by the webview. Only change this short-lived helper process.
+export function windowsProxy(run = execFileSync) {
+  try {
+    const executable = path.join(process.env.SystemRoot || "C:\\Windows",
+      "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const result = run(executable, ["-NoProfile", "-NonInteractive", "-Command",
+      "$u=[uri]'https://github.com/'; $p=[Net.WebRequest]::GetSystemWebProxy(); if (!$p.IsBypassed($u)) { $p.GetProxy($u).AbsoluteUri }"],
+      { encoding:"utf8", windowsHide:true, timeout:5000, stdio:["ignore","pipe","ignore"] }).trim();
+    if (!result) return;
+    const url = new URL(result);
+    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password &&
+        url.pathname === "/" && !url.search && !url.hash && url.hostname !== "github.com") return url.origin;
+  } catch { /* System proxy lookup is optional. */ }
+}
+
+function configureNetwork() {
+  if (typeof http.setGlobalProxyFromEnv !== "function") return;
+  const env = process.env;
+  const proxy = env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY ||
+    (process.platform === "win32" ? windowsProxy() : undefined);
+  if (!proxy) return;
+  try {
+    http.setGlobalProxyFromEnv({ HTTPS_PROXY: proxy, NO_PROXY: env.no_proxy || env.NO_PROXY || "" });
+  } catch {
+    throw Error("更新代理配置无效，请检查系统代理或 HTTPS_PROXY。");
   }
-  return Buffer.concat(chunks);
+}
+
+class TransferError extends Error {}
+
+export function networkReason(error) {
+  const code = error?.cause?.code || error?.code;
+  if (error?.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"].includes(code))
+    return "连接超时";
+  if (["ENOTFOUND","EAI_AGAIN"].includes(code)) return "域名解析失败";
+  if (code === "ECONNREFUSED") return "连接被拒绝，请检查代理是否运行";
+  if (["ECONNRESET","UND_ERR_SOCKET"].includes(code)) return "连接中断";
+  if (/CERT|TLS|SSL/.test(code || "")) return "安全连接验证失败，请检查系统时间和证书";
+  return "无法连接更新服务";
+}
+
+async function download(url, limit, binary = false) {
+  try {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(limit > 1024 * 1024 ? 300000 : 30000),
+      headers: { Accept: binary ? "application/octet-stream" : "application/json" },
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new TransferError("无法连接更新服务（HTTP " + response.status + "）");
+    }
+    if (!response.url.startsWith("https://")) throw Error("更新服务未使用安全连接");
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > limit) throw Error("更新文件过大");
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  } catch (error) {
+    if (error instanceof TypeError || error?.name === "TimeoutError" || error?.code === "ECONNRESET")
+      throw new TransferError(networkReason(error));
+    throw error;
+  }
+}
+
+export async function releaseFile(name, version, limit) {
+  const route = version ? "download/v" + version : "latest/download";
+  const stage = version ? "下载更新包" : "读取更新清单";
+  try {
+    return await download(base + route + "/" + name, limit, true);
+  } catch (first) {
+    if (!(first instanceof TransferError)) throw first;
+    // Use the public GitHub Releases API only for transport failures. Signature
+    // and hash checks are mandatory on either path and cannot trigger fallback.
+    try {
+      const data = await download(api + (version ? "tags/v" + version : "latest"), 1024 * 1024);
+      const asset = JSON.parse(data.toString()).assets?.find(item => item.name === name);
+      if (!Number.isSafeInteger(asset?.id) || asset.id <= 0) throw Error("发布文件不存在");
+      return await download(api + "assets/" + asset.id, limit, true);
+    } catch (second) {
+      const reason = second instanceof TransferError ? second.message : "无法读取发布文件";
+      throw Error(stage + "失败。GitHub 下载地址：" + first.message + "。GitHub API：" + reason + "。");
+    }
+  }
+}
+
+export function updateError(error) {
+  if (["EACCES","EPERM","EROFS"].includes(error?.code))
+    return "程序目录无法写入，请将完整的朝夕程序移到当前用户可写的文件夹。";
+  if (error?.code === "ENOSPC") return "磁盘空间不足，无法解压更新包。";
+  if (error?.code === "EBUSY") return "程序文件被占用，请关闭使用朝夕目录的其他进程后重试。";
+  if (error instanceof SyntaxError) return "更新清单格式异常，请检查 GitHub 连接。";
+  return error.message || "更新程序未能完成操作。";
 }
 
 // Windows can keep the executable or a WebView DLL locked briefly after exit.
@@ -105,12 +194,13 @@ async function prepare(current, action) {
       } catch { /* Another process may still hold the helper. */ }
     }
   }
-  const metadata = JSON.parse((await download(base + "latest/download/update.json", 65536)).toString());
+  configureNetwork();
+  const metadata = JSON.parse((await releaseFile("update.json", null, manifestLimit)).toString());
   const release = validate(metadata, current, platform);
   if (!release) return "latest";
   if (action === "check") return "available:" + release.version;
   const { name, version, sha } = release;
-  const bytes = await download(base + "download/v" + version + "/" + name, 200 * 1024 * 1024);
+  const bytes = await releaseFile(name, version, 200 * 1024 * 1024);
   if (digest(bytes) !== sha) throw Error("更新包校验失败");
   const app = path.resolve(path.dirname(self), mac ? "../../.." : "..");
   if (mac && !app.endsWith(".app")) throw Error("请先将应用移至应用程序目录");
@@ -179,7 +269,7 @@ if (import.meta.main ?? ["check", "download", "apply"].includes(process.argv[2])
     if (action === "apply") await apply(...args);
     else console.log(await prepare(args[0], action));
   } catch (e) {
-    console.error(e.message);
+    console.error(updateError(e));
     process.exitCode = 1;
   }
 }

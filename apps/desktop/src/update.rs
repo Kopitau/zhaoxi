@@ -60,10 +60,11 @@ pub async fn desktop_update(app: AppHandle, action: String) -> Result<String, St
             .map_err(|e| e.to_string())?;
         if !output.status.success() {
             let msg = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "更新失败，请检查网络或安装目录权限。{}",
-                msg.lines().next().unwrap_or("")
-            ));
+            let detail = msg
+                .lines()
+                .find(|line| !line.trim().is_empty() && !line.starts_with("(node:"))
+                .unwrap_or("更新程序未提供错误详情，请检查程序文件是否完整。");
+            return Err(format!("更新失败。{detail}"));
         }
         let text = String::from_utf8_lossy(&output.stdout);
         let mut lines = text.lines();
