@@ -175,6 +175,21 @@ export function createJobStore(db: DatabaseSync, transaction: <T>(fn: () => T) =
         WHERE lane='intel' AND target_id=? AND state='failed'`,
       ).run(id);
     },
+    // Another process can claim a retry while the desktop is reviewing its saved paragraphs.
+    reviewFailure: (
+      lane: Lane,
+      id: string,
+      hash: string | undefined,
+      previous: string,
+      error: string | null,
+    ) =>
+      db
+        .prepare(
+          `UPDATE background_jobs SET state=?, error=?
+        WHERE lane=? AND target_id=? AND state='failed' AND owner IS NULL
+        AND source_hash IS ? AND error=?`,
+        )
+        .run(error ? "failed" : "complete", error, lane, id, hash ?? null, previous).changes === 1,
     resolveTranslationFailures: (entryId: string) =>
       transaction(() => {
         db.prepare(`DELETE FROM background_jobs WHERE lane='entry' AND target_id=? AND state='failed'`).run(

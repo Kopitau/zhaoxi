@@ -1,3 +1,4 @@
+import { createUpdateSchedule } from "./updateSchedule.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 type Action = "check" | "download" | "restart" | "version";
@@ -5,6 +6,7 @@ const bridge = (window as Window & {
   __TAURI_INTERNALS__?: { invoke(command: string, args: { action: Action }): Promise<string> };
 }).__TAURI_INTERNALS__;
 const automatic = "__WAGENT_MAC__" in window;
+const schedule = createUpdateSchedule(automatic);
 let snapshot = { status: "idle", version: "", error: "" };
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
@@ -17,12 +19,15 @@ function publish(status: string, version = "", error = "") {
 }
 async function run(action: Action) {
   if (!bridge || snapshot.status === "busy") return;
+  if (automatic && action === "check") action = "download";
   publish("busy");
   try {
     const result = await bridge.invoke("desktop_update", { action });
     const [state, version] = result.split(":");
+    schedule.record(state ?? "error");
     publish(state === "busy" ? "idle" : state!, version);
   } catch (error) {
+    schedule.record("error");
     publish("idle", "", String(error));
   }
 }
@@ -30,13 +35,32 @@ async function run(action: Action) {
 export function useAutomaticUpdates() {
   useEffect(() => {
     if (!bridge) return;
-    const check = () => {
-      if (snapshot.status !== "ready" && snapshot.status !== "available")
-        void run(automatic ? "download" : "check");
+    let stopped = false;
+    let checking = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function check(trigger: "timer" | "focus" | "online") {
+      if (stopped || checking || snapshot.status === "ready" || snapshot.status === "available") return;
+      clearTimeout(timer);
+      checking = true;
+      if (schedule.due(trigger) && snapshot.status !== "busy") await run("check");
+      checking = false;
+      if (!stopped) timer = setTimeout(() => void check("timer"), Math.max(1_000, schedule.delay()));
+    }
+    const focus = () => void check("focus");
+    const online = () => void check("online");
+    const unsubscribe = subscribe(() => {
+      if (!checking && snapshot.status !== "busy") void check("timer");
+    });
+    window.addEventListener("focus", focus);
+    window.addEventListener("online", online);
+    void check("timer");
+    return () => {
+      stopped = true;
+      unsubscribe();
+      clearTimeout(timer);
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("online", online);
     };
-    const first = setTimeout(check, 15000);
-    const timer = setInterval(check, 6 * 3600000);
-    return () => { clearTimeout(first); clearInterval(timer); };
   }, []);
   const { status } = useSyncExternalStore(subscribe, () => snapshot);
   return status === "ready" || status === "available";

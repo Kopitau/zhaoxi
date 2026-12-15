@@ -135,6 +135,7 @@ describe("standalone desktop service", () => {
     for (const body of [
       { backfill: "false" },
       { retry: 1 },
+      { reviewReading: "true" },
       { retryReading: true },
       { retryReading: "" },
       { retryReading: "intel:" },
@@ -151,6 +152,12 @@ describe("standalone desktop service", () => {
       (await post(base, "/api/jobs", { dailyTime: "08:05", paused: true, backfill: true }, "PATCH")).ok,
     ).toBe(true);
     expect(runtime.getJobs().intel.paused).toBe(true);
+    const review = await post(base, "/api/jobs", { reviewReading: true }, "PATCH");
+    expect(await review.json()).toMatchObject({
+      review: { reviewed: 0, resolved: 0, remaining: 0 },
+      reading: { paused: true },
+    });
+    expect(retry).not.toHaveBeenCalled();
     expect(backfill).not.toHaveBeenCalled();
   });
 

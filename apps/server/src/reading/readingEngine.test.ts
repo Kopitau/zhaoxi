@@ -1262,6 +1262,44 @@ describe("translation recovery and note revisions", () => {
     }
   });
 
+  it("recounts only stored translation gaps offline and never clears a concurrently claimed job", () => {
+    const calls = vi.fn(translate);
+    const { db, reading, note, close } = fixture(calls);
+    try {
+      const seed = (tail: string, error = "已保留译文，尚有 99 段需重试。") => {
+        const entry = note("The source remains intact.\n\n" + tail);
+        const p = reading.getDocumentView(entry.id)!.paragraphs[0]!;
+        db.upsertReadingParagraph({
+          entryId: entry.id,
+          physicalPage: p.physicalPage,
+          anchor: p.anchor,
+          quote: p.original,
+          analysisJson: JSON.stringify({ translation: "保留人工修改", edited: true }),
+        });
+        db.jobs.claim("entry", entry.id, { hash: "saved" });
+        db.jobs.fail("entry", entry.id, error);
+        return entry.id;
+      };
+      const complete = seed("uv run exercise.py --quick");
+      const partial = seed("The next sentence still requires translation.");
+      const broken = seed("brew install example", "无法取得 PDF");
+      const busy = seed("context_window\n1M tokens");
+      reading.setBackgroundPaused(true);
+      reading.restoreBackgroundJobs();
+      expect(db.jobs.claim("entry", busy, { hash: "saved", retry: true })).toBe(true);
+      expect(reading.reviewTranslationFailures()).toEqual({ reviewed: 2, resolved: 1, remaining: 1 });
+      const jobs = db.jobs.restore("entry");
+      expect(jobs.find((j) => j.target_id === complete)).toBeUndefined();
+      expect(jobs.find((j) => j.target_id === partial)?.error).toContain("1 段需重试");
+      expect(jobs.find((j) => j.target_id === broken)?.error).toBe("无法取得 PDF");
+      expect(jobs.find((j) => j.target_id === busy)?.state).toBe("pending");
+      expect(reading.getDocumentView(complete)!.paragraphs[0]?.translation).toBe("保留人工修改");
+      expect(calls).not.toHaveBeenCalled();
+    } finally {
+      close();
+    }
+  });
+
   it("retains an off-topic failure on bulk retry but honors an explicit single-item retry", async () => {
     const calls = vi.fn(translate);
     const { db, reading, router, note, close } = fixture(calls);

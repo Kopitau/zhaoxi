@@ -231,7 +231,13 @@ export async function startWagentHttpServer(
       }
       if (pathname === "/api/jobs" && (req.method === "GET" || req.method === "PATCH")) {
         if (req.method === "PATCH") {
-          runtime.updateJobs((await readJsonBody(req)) as Parameters<typeof runtime.updateJobs>[0]);
+          const review = runtime.updateJobs(
+            (await readJsonBody(req)) as Parameters<typeof runtime.updateJobs>[0],
+          );
+          if (review) {
+            sendJson(res, 200, { ...runtime.getJobs(), review });
+            return;
+          }
         }
         sendJson(res, 200, runtime.getJobs());
         return;

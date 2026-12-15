@@ -3,6 +3,14 @@
 export function isTechnicalLiteral(source: string): boolean {
   const text = source.trim();
   if (/^(?:```|~~~)/.test(text)) return true;
+  if (/^(?:brew install |winget install |uv (?:tool install|run) |(?:[.\w-]+\/)+python\d* - <<)/u.test(text))
+    return true;
+  if (/^(?:if hasattr\s*\([^\n]+:|\w+\.append\(\{|Path\([^\n]+\)\.write_text\()/u.test(text)) return true;
+  if (/^(?:[A-Z] ){4,}[A-Z](?: [↑↓←→])*$/u.test(text)) return true;
+  if (/^[a-z]+(?:_[a-z]+)+\n[\d.]+(?:[KMGT] tokens)?$/u.test(text)) return true;
+  if (/^(?:[\w.-]+\/)?[\w.-]+(?:\.gguf|\.safetensors)(?:\s+[\d.]+\s*[KMGT]B)?$/iu.test(text)) return true;
+  if (/^[\w.-]*\d[\w.-]*(?: [A-Z][a-z]+)? \((?:max|high|medium|low)\)$/u.test(text)) return true;
+  if (/^(?:\d+ )?https?:\/\/\S+$/u.test(text)) return true;
   if (/^@[a-z]+\s*\{[^,]+,/i.test(text)) return true;
   // An imported block may contain a command followed by an explanatory sentence.
   if (/\n[A-Z][a-z]+(?:[ ,]+[a-z]{2,}){2,}/u.test(text)) return false;

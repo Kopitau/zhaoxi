@@ -1421,6 +1421,45 @@ describe("zhaoxi relay contract", () => {
     expect(db.getIntelItem(id)).toMatchObject({ openedAt: null, dismissed: false });
   });
 
+  it("converges after offline edits and a phone restore across two independent desktop libraries", async () => {
+    let shared: Json = {
+      profile_revision: 1,
+      items: [{ id: "first", title: "跨设备阅读", url, openedAt: null, dismissed: false }],
+    };
+    const relay = (endpoint: string, init: RequestInit) => {
+      if (endpoint === "hub/intel") return Response.json(shared);
+      if (endpoint === "hub/mac/sync-intel") {
+        shared = JSON.parse(String(init.body));
+        return Response.json(shared);
+      }
+    };
+    const mac = fixture(relay, { syncLibrary: false, deviceToken: "mac-test" });
+    const win = fixture(relay, { syncLibrary: false, deviceToken: "win-test" });
+    const sync = async (device: typeof mac) => expect((await device.engine.syncNow()).ok).toBe(true);
+    await sync(mac);
+    await sync(win);
+    const a = mac.db.listIntelItems()[0]!.id;
+    const b = win.db.listIntelItems()[0]!.id;
+    mac.db.updateIntelItemState({ id: a, markOpened: true });
+    win.db.updateIntelItemState({ id: b, dismissed: true });
+    await sync(mac);
+    await sync(win);
+    await sync(mac);
+    expect(mac.db.getIntelItem(a)).toMatchObject({ openedAt: expect.any(String), dismissed: true });
+    expect(win.db.getIntelItem(b)).toMatchObject({ openedAt: expect.any(String), dismissed: true });
+    // A phone edits the shared snapshot while the Windows library is offline.
+    (shared.items as Json[])[0]!.dismissed = false;
+    win.db.updateIntelItemState({ id: b, markUnread: true });
+    await sync(win);
+    await sync(mac);
+    const writes = mac.writes.length + win.writes.length;
+    await sync(win);
+    await sync(mac);
+    expect(mac.db.getIntelItem(a)).toMatchObject({ openedAt: null, dismissed: false });
+    expect(win.db.getIntelItem(b)).toMatchObject({ openedAt: null, dismissed: false });
+    expect(mac.writes.length + win.writes.length).toBe(writes);
+  });
+
   it("merges independent flag edits and allows a repeated dismissal after a remote restore", async () => {
     let item: Json = { id: "i", title: "论文", url, openedAt: "2026-12-01", dismissed: false };
     const { engine, db, writes } = fixture(

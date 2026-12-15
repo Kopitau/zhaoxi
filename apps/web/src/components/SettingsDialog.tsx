@@ -41,7 +41,11 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
       const result = await wagentApi.jobs(patch);
       onJobs(result);
       setConfirm(false);
-      setMessage({ text });
+      setMessage({
+        text: result.review
+          ? `本地复核了 ${result.review.reviewed} 篇，其中 ${result.review.resolved} 篇已完整，仍有 ${result.review.remaining} 段待译。未调用模型。`
+          : text,
+      });
     } catch (e) {
       setMessage({ text: errorText(e), error: true });
     } finally {
@@ -97,6 +101,12 @@ function JobSettings({ jobs, onJobs }: Pick<Props, "jobs" | "onJobs">) {
           <summary>查看全文翻译失败项（{reading.failed}）</summary>
           <p className="help-text">
             批量重试会跳过当前关注范围外的资讯。单篇重试可单独翻译该篇，保留已有译文。
+          </p>
+          <button className="btn" disabled={busy} onClick={() => void change({ reviewReading: true }, "")}>
+            仅复核本地译文
+          </button>
+          <p className="help-text">
+            按已有正文和译文重新统计漏译段落，不联网、不调用模型。保留下载失败和正文不完整的任务。
           </p>
           <div className="form-stack" style={{ maxHeight: 280, overflowY: "auto" }}>
             {reading.failures.map((f) => (

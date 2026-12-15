@@ -38,6 +38,38 @@ try {
     errors.push("Unexpected network request: " + url.origin);
     return route.abort();
   });
+  // Simulate the native bridge without downloading or installing a release.
+  for (const mac of [true, false]) {
+    const desktop = await browser.newPage();
+    await desktop.route("**/*", route => new URL(route.request().url()).origin === server.baseUrl
+      ? route.continue() : route.abort());
+    await desktop.clock.install();
+    await desktop.addInitScript({content: `
+      if (${mac}) Object.defineProperty(window, "__WAGENT_MAC__", {value:true});
+      const actions = [];
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd, args) => {
+          if (cmd !== "desktop_update") return;
+          if (args.action === "version") return "0.4.2";
+          actions.push(args.action);
+          document.body.dataset.updates = actions.join(",");
+          if (actions.length === 1) throw Error("offline");
+          return ${mac} ? "ready:0.4.3" : "available:0.4.3";
+        },
+      };
+    `});
+    await desktop.goto(server.baseUrl);
+    await desktop.locator(".first-issue").waitFor();
+    const action = mac ? "download" : "check";
+    await desktop.clock.runFor(18000);
+    assert.equal(await desktop.locator("body").getAttribute("data-updates"), action);
+    await desktop.clock.runFor(18000);
+    await desktop.evaluate(() => window.dispatchEvent(new Event("online")));
+    await desktop.locator('[title="有软件更新"]').waitFor({timeout:5000});
+    await desktop.clock.fastForward(7 * 3600000);
+    assert.equal(await desktop.locator("body").getAttribute("data-updates"), action + "," + action);
+    await desktop.close();
+  }
   const page = await context.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("response", (r) => {

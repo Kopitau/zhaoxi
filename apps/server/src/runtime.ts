@@ -41,9 +41,10 @@ export interface WagentRuntime {
     dailyTime?: string;
     translateFiles?: boolean;
     retry?: boolean;
+    reviewReading?: boolean;
     retryReading?: string;
     backfill?: boolean;
-  }) => void;
+  }) => ReturnType<ReadingEngine["reviewTranslationFailures"]> | void;
   readonly startBackgroundWork: () => void;
   readonly close: () => void;
 }
@@ -153,7 +154,7 @@ export function createWagentRuntime(options: WagentRuntimeOptions = {}): WagentR
       !input ||
       typeof input !== "object" ||
       Array.isArray(input) ||
-      [input.paused, input.retry, input.backfill, input.translateFiles].some(
+      [input.paused, input.retry, input.backfill, input.translateFiles, input.reviewReading].some(
         (value) => value !== undefined && typeof value !== "boolean",
       ) ||
       (input.retryReading !== undefined &&
@@ -161,6 +162,9 @@ export function createWagentRuntime(options: WagentRuntimeOptions = {}): WagentR
       (input.dailyTime !== undefined && typeof input.dailyTime !== "string")
     ) {
       throw new LibraryValidationError("jobs", "任务设置格式有误。");
+    }
+    if (input.reviewReading) {
+      return reading.reviewTranslationFailures();
     }
     if (input.retryReading) {
       if (paused || !reading.retryFailed(input.retryReading))

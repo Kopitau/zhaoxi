@@ -351,6 +351,7 @@ export interface ModelSettings {
 }
 
 export interface JobStatus {
+  review?: { reviewed: number; resolved: number; remaining: number };
   dailyTime: string;
   translateFiles: boolean;
   lastRun: string | null;
@@ -447,6 +448,7 @@ export const wagentApi = {
       paused: boolean;
       dailyTime: string;
       retry: boolean;
+      reviewReading: boolean;
       retryReading: string;
       backfill: boolean;
       translateFiles: boolean;
