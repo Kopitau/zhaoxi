@@ -1,6 +1,6 @@
 [package]
 name = "wagent"
-version = "0.5.0"
+version = "0.5.1"
 description = "zhaoxi research library and bilingual reader"
 edition = "2021"
 publish = false

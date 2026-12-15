@@ -294,6 +294,9 @@ export function App() {
             <TimelyIntelView
               inactive={!!returnTo}
               searchQuery={queries.intel}
+              syncStamp={
+                sync?.config.enabled && sync.config.syncIntel ? (sync.lastSuccessAt ?? "pending") : "local"
+              }
               preferredProvider={models?.defaultProvider || undefined}
               onOpenEntryInDeepRead={openEntry}
               onRequestHandoff={setHandoff}

@@ -52,8 +52,77 @@
   line-height: 1.55;
 }
 .intel-topic.topic-edit {
-  grid-template-columns: minmax(88px, 1fr) 92px 138px 80px 32px;
+  grid-template-columns: minmax(88px, 1fr) 110px 144px 72px 32px;
 }
+.intel-topic .topic-name {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.topic-name > span,
+.intel-topic .topic-name .input {
+  grid-area: 1/1;
+  height: auto;
+  min-height: 38px;
+  min-width: 0;
+  font: 14px/1.5 var(--font-sans);
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  letter-spacing: normal;
+}
+.topic-name > span {
+  visibility: hidden;
+  border: 1px solid transparent;
+}
+.intel-topic .topic-name textarea.input {
+  resize: none;
+  overflow: hidden;
+}
+.intel-topic .select,
+.intel-topic .input {
+  padding-inline: 6px;
+}
+.intel-director-content {
+  scroll-padding-block: 16px 65px;
+}
+.dialog-body.intel-director-content:has(.topic-save) {
+  padding-bottom: 0;
+}
+.topic-save {
+  position: sticky;
+  bottom: 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+  padding-block: 9px;
+  z-index: 1;
+}
+.cloud-preview p {
+  line-height: 1.7;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+.intel-director-content .cloud-preview {
+  margin: 0;
+}
+.source-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: var(--text-body);
+  font-size: 13px;
+  padding-block: 8px;
+  border-block: 1px solid var(--rule);
+}
+.source-coverage b {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  font-weight: 600;
+}
+.source-coverage + .catalog-picker {
+  margin-block: 0;
+}
+
 .intel-topic input,
 .intel-topic select {
   min-width: 0;
@@ -144,18 +213,6 @@
   width: 36%;
 }
 @media (max-width: 740px) {
-  .intel-topic.topic-edit {
-    grid-template-columns: minmax(70px, 1fr) 76px 68px 32px;
-    gap: 6px;
-  }
-  .intel-topic.topic-edit input[type="date"] {
-    grid-row: 2;
-    grid-column: 1/4;
-  }
-  .intel-topic button {
-    grid-column: 4;
-    grid-row: 1;
-  }
   .source-operations > .btn {
     padding-inline: 6px;
   }
@@ -258,14 +315,19 @@
   grid-row: 1;
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--bg-elev);
   border-left: 1px solid var(--border);
-  padding: 18px 15px;
   overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 14px 0 0;
+  --editor-padding: 14px;
 }
 .intel-director-dock > header {
+  flex: none;
+  padding-inline: var(--editor-padding);
   margin-bottom: 12px;
 }
 .intel-director-dock h2 {
@@ -273,8 +335,9 @@
   margin: 0;
 }
 .intel-director-dock .dialog-body {
-  overflow: visible;
-  padding: 0;
+  overflow: auto;
+  min-height: 0;
+  padding: 2px var(--editor-padding) 12px;
   max-height: none;
 }
 .intel-director-dock .segmented {
@@ -284,17 +347,40 @@
 .intel-director-dock .field-pair {
   grid-template-columns: minmax(0, 1fr);
 }
-.intel-director-dock .intel-topic.topic-edit {
-  grid-template-columns: minmax(0, 1fr) 82px 68px 30px;
-  gap: 4px;
+/* The dock may be narrow on a wide display. Use its actual inline size. */
+.intel-director-content {
+  container-type: inline-size;
 }
-.intel-director-dock .intel-topic.topic-edit input[type="date"] {
-  grid-row: 2;
-  grid-column: 1/4;
-}
-.intel-director-dock .intel-topic.topic-edit button {
-  grid-column: 4;
-  grid-row: 1;
+@container (max-width: 530px) {
+  .intel-director-content .intel-topic.topic-edit {
+    grid-template-columns: minmax(0, 1fr) minmax(114px, 1.3fr) 32px 32px;
+    gap: 5px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .intel-topic .topic-name {
+    grid-column: 1/4;
+    grid-row: 1;
+  }
+  .intel-topic .select {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .intel-director-content .intel-topic.topic-edit input[type="date"] {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .intel-topic input[type="number"] {
+    grid-column: 3/5;
+    grid-row: 2;
+  }
+  .intel-topic button {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .intel-topic :is(input, select) {
+    font-size: 13px;
+  }
 }
 .intel-director-dock .dialog-bubble {
   max-width: 100%;
@@ -309,4 +395,15 @@
 .intel-director-dock .catalog-picker .btn {
   height: auto;
   white-space: normal;
+}
+.preset-header {
+  margin: 16px 0 8px;
+}
+.preset-header .group-heading {
+  margin: 0;
+}
+.preset-confirm {
+  overflow-wrap: anywhere;
+  margin-block: 8px 12px;
+  line-height: 1.55;
 }

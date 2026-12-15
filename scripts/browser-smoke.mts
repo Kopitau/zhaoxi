@@ -98,6 +98,16 @@ try {
   await page.goto(server.baseUrl);
   await page.locator(".first-issue").waitFor();
   await audit("First issue");
+  await page.setViewportSize({ width: 680, height: 430 });
+  await audit("First issue, small window");
+  await page
+    .locator(".first-issue")
+    .getByRole("button", { name: /关注主题 ·/ })
+    .click();
+  await page.locator(".feed-nav .topic-link").first().waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".feed-nav").waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1370, height: 896 });
   const title = "Action Decision Models";
   db.saveEntry({
     kind: "note",

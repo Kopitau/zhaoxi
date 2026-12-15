@@ -23,6 +23,12 @@
 | M9 多机偏好 | [同步引擎](../../apps/server/src/sync/vpsSyncEngine.ts)允许预览主题、期限、权重、配额、严格匹配、排除主题和标题排除词，确认后导入，核对冲突与版本。已在模拟双端和冲突用例验证。 | 信息源、认证、模型、本地预算及手工 PDF 关联各自保留。未替用户修改线上配置。 |
 | M10 限流恢复 | 识别 HTTP 429、拒绝访问、失效地址、内容异常与部分目录失败。定时采集退避，手动可单独重试失败来源，部分年份失败时也会显示具体警告。单个源出错保留其他来源和上次内容。 | 重试不绕过验证页，无法保证每次都取得最新资料。 |
 
+## 桌面版 0.5.1 关注主题与来源
+
+- [导航测试](../../scripts/topic-navigation-smoke.mts)用临时库模拟本机 3 个主题、云端 7 个主题。预览和取消都不改变本机版本，保存后 7 个主题可分别筛选。宽窗中反复打开关注主题和采编对话可保留同一版本的草稿。
+- 扩展到 24 个主题，在 552 × 275 至 1366 × 768 的 10 种窗口下模拟 Windows，覆盖 100%、125%、150% 和 200% 缩放。普通滚动条和隐藏滚动条分别运行。核对上下滚动按钮、鼠标滚轮、Home 和 End、长名称换行、末项完整可见且可点，以及小窗口中保存按钮的位置。测试使用 Chromium，Windows 原生 WebView2、多屏和跨屏缩放需另行实测。
+- [来源测试](../../scripts/intake-smoke.mts)在预览期间改变一个来源，确认过期方案被拒绝。重新核对后，8 个会议与 15 个企业技术文章及报告入口均可启用。原有来源间隔与关注主题保持不变，4 个开源仓库入口独立。另有[单元测试](../../apps/web/src/components/intelSources.test.ts)覆盖归档、认证来源、旧地址和重复记录。
+
 ## 独立复核与修复
 
 - 用独立审核留下的七条资讯重跑。[测试](../../apps/server/src/intel/editorialControl.test.ts)覆盖只在来源摘录出现排除主题的情况。修复前七条都进简报，修复后只有一条强化学习与后训练原文进入列表、简报、模型和正文预热。取消对应排除后可恢复匹配。
@@ -79,6 +85,8 @@ pnpm typecheck
 pnpm test
 pnpm build:web
 pnpm exec tsx scripts/intake-smoke.mts
+pnpm exec tsx scripts/topic-navigation-smoke.mts
+AUDIT_SCROLLBARS=overlay pnpm exec tsx scripts/topic-navigation-smoke.mts
 
 pnpm exec tsx scripts/check-intake.mts
 pnpm exec tsx scripts/check-intake.mts --source=ACL --full-text

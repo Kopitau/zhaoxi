@@ -222,3 +222,36 @@ export function proposalChanges(
   }
   return rows;
 }
+
+// Only presentation aliases for known seed labels. Profile IDs, edited names,
+// relevance matching and the text sent to sync stay unchanged.
+export function topicName(label: string) {
+  switch (label) {
+    case "RL / Post-Training":
+      return "强化学习与后训练";
+    case "Agent Eval / Tool-Use":
+      return "Agent 评测与工具使用";
+    case "Long-Context & Memory":
+      return "长上下文与记忆";
+    case "AI Coding / Agent Harness":
+      return "AI 编程与 Agent 框架";
+    default:
+      return label;
+  }
+}
+
+export function sharedFocusDiffers({ profile, cloudFocus }: Pick<IntelBootstrap, "profile" | "cloudFocus">) {
+  if (!cloudFocus) return false;
+  const keys = (topics: IntelBootstrap["profile"]["currentFocus"]) =>
+    topics.map((t) => [t.label, t.weight, t.expiresAt ?? null, t.quota ?? null]);
+  const fmt = profile.digestFormat;
+  return (
+    JSON.stringify(keys(profile.currentFocus)) !== JSON.stringify(keys(cloudFocus.focusTopics)) ||
+    (fmt.strictFocus ?? false) !== cloudFocus.strictFocus ||
+    JSON.stringify(fmt.excludedTopics ?? []) !== JSON.stringify(cloudFocus.excludedTopics) ||
+    (cloudFocus.blockedSubjects !== undefined &&
+      JSON.stringify(fmt.blockedSubjects ?? []) !== JSON.stringify(cloudFocus.blockedSubjects)) ||
+    (cloudFocus.blockedSubjectsInExcerpt !== undefined &&
+      (fmt.blockedSubjectsInExcerpt ?? true) !== cloudFocus.blockedSubjectsInExcerpt)
+  );
+}

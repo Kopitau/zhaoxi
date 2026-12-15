@@ -8,16 +8,12 @@ import {
   BookOpen,
   ChevronDown,
   ExternalLink,
-  Inbox,
   Mail,
   MailOpen,
   PanelLeft,
   RefreshCw,
   RotateCcw,
-  Rss,
   Send,
-  SlidersHorizontal,
-  Tags,
   X,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -29,7 +25,6 @@ import {
 } from "../../../../packages/research-library/src/intelDedupe.ts";
 import {
   activeTopics,
-  offerLegacyFocus,
   digestReady,
   ccfA,
   ccfDirectory,
@@ -43,27 +38,16 @@ import type { HandoffPayload } from "./HandoffModal.tsx";
 import { Director, PortalManager } from "./IntelControls.tsx";
 import { StudyAssignment, useStudyTargets } from "./reader/StudyAssignment.tsx";
 import { IntelPdfLink } from "./IntelPdfLink.tsx";
-import { hasOnlyListing, sourceKind, evidenceKeys } from "./intelPresentation.ts";
+import {
+  hasOnlyListing,
+  sourceKind,
+  evidenceKeys,
+  topicName,
+  sharedFocusDiffers,
+} from "./intelPresentation.ts";
+import { IntelNavigation, folders, categories, type IntelDialog } from "./IntelNavigation.tsx";
 import "./intel.css";
 
-const folders = [
-  { id: "all", name: "全部资讯", icon: Inbox },
-  { id: "unread", name: "未读", icon: Mail },
-  { id: "starred", name: "稍后读", icon: Bookmark },
-  { id: "read", name: "已读", icon: MailOpen },
-  { id: "dismissed", name: "已忽略", icon: Archive },
-] as const;
-const categories = [
-  { id: "paper", name: "论文" },
-  { id: "report", name: "技术报告" },
-  { id: "code", name: "开源代码" },
-  { id: "model", name: "模型发布" },
-  { id: "conference", name: "会议论文" },
-  { id: "blog", name: "博客" },
-  { id: "hf", name: "Hugging Face" },
-  { id: "x", name: "动态" },
-  { id: "custom", name: "其他" },
-] as const;
 const labels = {
   code: "开源代码",
   model: "模型发布",
@@ -212,6 +196,7 @@ interface Props {
   onJobs: (status: JobStatus) => void;
   onShowJobs: () => void;
   onClearSearch: () => void;
+  syncStamp?: string;
 }
 
 export function TimelyIntelView({
@@ -224,6 +209,7 @@ export function TimelyIntelView({
   onJobs,
   onShowJobs,
   onClearSearch,
+  syncStamp,
 }: Props) {
   const [data, setData] = useState<IntelBootstrap | null>(null);
   const ready = (item: IntelItem) => digestReady(item, data?.profile.digestFormat.language);
@@ -237,10 +223,15 @@ export function TimelyIntelView({
   const [sort, setSort] = useState<Sort>(() => preference("sort", "recommend") as Sort);
   const [selected, setSelected] = useState(() => preference("selected"));
   const [starred, setStarred] = useState(cachedIds);
-  const [moreTopics, setMoreTopics] = useState(false);
   const [mobileDetail, setMobileDetail] = useState(false);
   const [sidebar, setSidebar] = useState(false);
-  const [dialog, setDialog] = useState<"director" | "portals" | "brief" | null>(null);
+  // A visible dock can be navigated again without closing or losing its drafts.
+  const [request, setRequest] = useState<{ target: IntelDialog } | null>(null);
+  const dialog = request?.target;
+  function setDialog(target: IntelDialog | null) {
+    setRequest(target ? { target } : null);
+  }
+  const directorOpen = dialog === "director" || dialog === "topics" || dialog === "shared";
   const [refreshing, setRefreshing] = useState(false);
   const [opening, setOpening] = useState<{ id: string; original: boolean } | null>(null);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
@@ -251,6 +242,7 @@ export function TimelyIntelView({
   const lastRefresh = useRef(0);
   const jobTick = (jobs?.intel.completed ?? 0) + (jobs?.reading.completed ?? 0);
   const previousTick = useRef(jobTick);
+  const lastSync = useRef(syncStamp);
   const fail = (err: unknown) => setMessage({ text: errorText(err), error: true });
   async function load() {
     const id = ++generation.current;
@@ -276,11 +268,12 @@ export function TimelyIntelView({
     };
   }, []);
   useEffect(() => {
-    if (!inactive && jobTick !== previousTick.current) {
+    if (!inactive && (jobTick !== previousTick.current || lastSync.current !== syncStamp)) {
+      lastSync.current = syncStamp;
       previousTick.current = jobTick;
       void load();
     }
-  }, [jobTick, inactive]);
+  }, [jobTick, inactive, syncStamp]);
   useEffect(() => {
     if (!data?.syncing && !refreshing) return;
     const timer = setInterval(() => void load(), 4500);
@@ -348,6 +341,7 @@ export function TimelyIntelView({
             it.rawExcerpt,
             ...it.digestBullets,
             ...it.matchedFocus,
+            ...it.matchedFocus.map(topicName),
           ].some((s) => s && display(s).toLowerCase().includes(lower))),
     );
     if (sort === "newest") return filtered.sort((a, b) => byTime(b) - byTime(a));
@@ -650,7 +644,7 @@ export function TimelyIntelView({
         !document.querySelector("dialog[open]")
       ) {
         e.preventDefault();
-        setDialog(dialog === "director" ? null : "director");
+        setDialog(directorOpen ? null : "director");
         return;
       }
       if (
@@ -717,94 +711,26 @@ export function TimelyIntelView({
   return (
     <div className={`intel ${mobileDetail && current ? "show-detail" : ""} ${sidebar ? "show-nav" : ""}`}>
       {sidebar && <button className="nav-shade" aria-label="关闭筛选" onClick={() => setSidebar(false)} />}
-      <aside className="feed-nav">
-        <div className="nav-scroll">
-          <section>
-            {folders.map((c) => (
-              <button key={c.id} aria-pressed={folder === c.id} onClick={() => move(c.id)}>
-                <c.icon size={16} strokeWidth={1.6} />
-                <span>{c.name}</span>
-                {c.id !== "all" && <small>{items.filter((i) => matches(i, c.id)).length || ""}</small>}
-              </button>
-            ))}
-          </section>
-          <section>
-            <h3>分类</h3>
-            {categories
-              .filter(
-                (c) => !["custom", "code", "model"].includes(c.id) || inbox.some((i) => matches(i, c.id)),
-              )
-              .map((c) => (
-                <button key={c.id} aria-pressed={folder === c.id} onClick={() => move(c.id)}>
-                  <span>{c.name}</span>
-                  <small>{inbox.filter((i) => matches(i, c.id)).length || ""}</small>
-                </button>
-              ))}
-          </section>
-          <section>
-            <h3>
-              关注主题
-              <button
-                className="icon-btn"
-                title="调整关注主题"
-                aria-label="调整关注主题"
-                onClick={() => setDialog("director")}
-              >
-                <Tags size={15} />
-              </button>
-            </h3>
-            {focus.slice(0, moreTopics ? focus.length : 5).map((t) => (
-              <button
-                className="topic-link"
-                key={t}
-                title={t}
-                aria-pressed={topic === t}
-                onClick={() => {
-                  const previous = topic;
-                  move("all");
-                  setTopic(previous === t ? "" : t);
-                }}
-              >
-                <span>{t}</span>
-              </button>
-            ))}
-            {focus.length > 5 && (
-              <button
-                className="more-topics"
-                onClick={() => setMoreTopics(!moreTopics)}
-                aria-expanded={moreTopics}
-              >
-                <ChevronDown size={14} />
-                {moreTopics ? "收起主题" : "更多主题"}
-              </button>
-            )}
-            {!focus.length && (
-              <button onClick={() => setDialog("director")}>
-                <SlidersHorizontal size={16} />
-                设置关注主题
-              </button>
-            )}
-          </section>
-        </div>
-        <div className="nav-foot">
-          {data && offerLegacyFocus(data.profile) && (
-            <button className="legacy-focus" onClick={() => setDialog("director")}>
-              新版关注规则待确认
-            </button>
-          )}
-          <button onClick={() => setDialog("director")}>
-            <SlidersHorizontal size={16} />
-            采编偏好
-          </button>
-          <button onClick={() => setDialog("portals")}>
-            <Rss size={16} />
-            信息源管理<small>{data?.portals.filter((p) => p.enabled).length}</small>
-          </button>
-        </div>
-      </aside>
+      <IntelNavigation
+        data={data}
+        folder={folder}
+        topic={topic}
+        focus={focus}
+        move={move}
+        onTopic={(name) => {
+          move("all");
+          setTopic(name);
+        }}
+        count={(filter) => items.filter((i) => matches(i, filter)).length}
+        onDialog={setDialog}
+      />
       {firstIssue ? (
         <section className="first-issue">
           <div>
+            <button className="toggle-nav source-action" title="切换筛选栏" onClick={() => setSidebar(true)}>
+              <PanelLeft size={16} />
+              关注主题 · {focus.length}
+            </button>
             <img src="/observatory.png" alt="" className="engraving" />
             <time>{day(new Date().toISOString(), true)}</time>
             <h1>{collecting ? "正在收集第一期简报…" : "第一期知识简报"}</h1>
@@ -833,7 +759,7 @@ export function TimelyIntelView({
                 管理信息源
                 <ArrowUpRight size={15} />
               </button>
-              <button className="source-action" onClick={() => setDialog("director")}>
+              <button className="source-action" onClick={() => setDialog("topics")}>
                 调整关注主题
                 <ArrowUpRight size={15} />
               </button>
@@ -851,6 +777,7 @@ export function TimelyIntelView({
                   onClick={() => setSidebar(!sidebar)}
                 >
                   <PanelLeft size={17} />
+                  <span>筛选</span>
                 </button>
                 <h1>{title}</h1>
                 <span className="count">{visible.length}</span>
@@ -889,9 +816,15 @@ export function TimelyIntelView({
                   </select>
                 </label>
               </div>
+              {data?.cloudFocus && sharedFocusDiffers(data) && (
+                <button className="feed-cloud-hint" onClick={() => setDialog("shared")}>
+                  本机 {data.profile.currentFocus.length} 个主题 · 云端 {data.cloudFocus.focusTopics.length}{" "}
+                  个，核对偏好
+                </button>
+              )}
               {topic && (
                 <button className="topic-reset" onClick={() => setTopic("")}>
-                  {topic}
+                  {topicName(topic)}
                   <X size={13} />
                 </button>
               )}
@@ -1054,10 +987,12 @@ export function TimelyIntelView({
                 <button
                   className="btn btn-ghost"
                   onClick={handoff}
+                  aria-label="交给助手"
+                  title="交给助手"
                   aria-keyshortcuts="Meta+Shift+T Control+Shift+T"
                 >
                   <Send size={15} />
-                  交给助手
+                  <span>交给助手</span>
                 </button>
               </div>
               <article className="story-scroll" ref={detail}>
@@ -1254,19 +1189,17 @@ export function TimelyIntelView({
                   )}
                   <div className="story-tags">
                     {current.matchedFocus.some(focusLabel) && <span>关注主题</span>}
-                    {[...new Set(current.matchedFocus.map(focusLabel).filter(Boolean))]
-                      .slice(0, 5)
-                      .map((t) => (
-                        <button
-                          key={t}
-                          onClick={() => {
-                            move("all");
-                            setTopic(t);
-                          }}
-                        >
-                          {t}
-                        </button>
-                      ))}
+                    {[...new Set(current.matchedFocus.map(focusLabel).filter(Boolean))].map((t) => (
+                      <button
+                        key={t}
+                        onClick={() => {
+                          move("all");
+                          setTopic(t);
+                        }}
+                      >
+                        {topicName(t)}
+                      </button>
+                    ))}
                   </div>
                   {(excerpt || current.originalTitle) && (
                     <details className="story-excerpt" open={!current.digestBullets.length} key={current.id}>
@@ -1311,8 +1244,9 @@ export function TimelyIntelView({
           }}
         />
       )}
-      {dialog === "director" && data && (
+      {directorOpen && request && data && (
         <Director
+          request={request}
           data={data}
           preferredProvider={preferredProvider}
           reload={load}

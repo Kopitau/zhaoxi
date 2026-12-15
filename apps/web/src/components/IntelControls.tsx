@@ -1,4 +1,6 @@
 import "./intelPreferences.css";
+import type { IntelDialog } from "./IntelNavigation.tsx";
+import { presetGroups, presetPortal, planPresetGroup } from "./intelSources.ts";
 import { IntelRules, SourceHistory, categoryLabels } from "./IntelRules.tsx";
 import {
   ccfDirectory,
@@ -122,6 +124,31 @@ function SearchSources({ onChoose, disabled }: { onChoose: (source: Draft) => vo
 }
 
 export function PortalManager({ data, reload, onClose }: Props) {
+  const [preview, setPreview] = useState<ReturnType<typeof planPresetGroup>>();
+  async function confirmGroup(plan: ReturnType<typeof planPresetGroup>) {
+    if (busy) return;
+    const group = presetGroups.find((g) => g.name === plan.group);
+    if (!group) return;
+    await perform(async () => {
+      const latest = await wagentApi.getIntelBootstrap();
+      const check = planPresetGroup(latest, group);
+      if (
+        latest.profile.revision !== data.profile.revision ||
+        JSON.stringify(check) !== JSON.stringify(plan)
+      ) {
+        setPreview(undefined);
+        await reload();
+        throw Error("来源或偏好已变更，请重新查看本组。");
+      }
+      await wagentApi.applyProfilePatch(latest.profile.revision, {
+        summary: "启用本机来源 · " + plan.group,
+        upsertPortals: plan.add.map((item) => ({ ...item, enabled: true })),
+        togglePortalIds: plan.resume.map((item) => ({ id: item.id, enabled: true })),
+      });
+      setPreview(undefined);
+      setReport("已启用 " + (plan.add.length + plan.resume.length) + " 个来源，下次收集时生效。");
+    });
+  }
   const [batch, setBatch] = useState(false);
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [category, setCategory] = useState("all");
@@ -189,6 +216,7 @@ export function PortalManager({ data, reload, onClose }: Props) {
     try {
       await action();
       await reload();
+      setPreview(undefined);
       setEditing(null);
       setRemove("");
     } catch (e) {
@@ -439,6 +467,16 @@ export function PortalManager({ data, reload, onClose }: Props) {
                 添加来源
               </button>
             </div>
+            <div className="source-coverage" aria-label="推荐来源启用情况">
+              {presetGroups.map(({ name, items }) => (
+                <span key={name}>
+                  {name}{" "}
+                  <b>
+                    {items.filter((s) => presetPortal(data.portals, s.target)?.enabled).length}/{items.length}
+                  </b>
+                </span>
+              ))}
+            </div>
             <details className="catalog-picker">
               <summary>从推荐目录添加来源</summary>
               <p className="help-text">
@@ -448,22 +486,52 @@ export function PortalManager({ data, reload, onClose }: Props) {
                 </a>
                 中的 7 个会议均可单独添加，另含 ICLR。个别年份或分轨可能缺少公开全文。
               </p>
-              {["paper", "blog"].map((category) => (
-                <section key={category}>
-                  <h3 className="group-heading">
-                    {category === "paper" ? "论文与会议" : "官方研究、技术文章与代码"}
-                  </h3>
-                  <div className="catalog-grid">
-                    {sources
-                      .filter((s) => s.category === category)
-                      .map((s) => {
-                        const archived = data.archivedPortals?.find((p) => p.target === s.target);
-                        const existing = data.portals.find(
-                          (p) =>
-                            p.target === s.target ||
-                            (s.target === "https://api-docs.deepseek.com/" &&
-                              p.target === "https://api-docs.deepseek.com/news/news261214/"),
-                        );
+              {presetGroups.map((group) => {
+                const { name, items } = group;
+                const plan = planPresetGroup(data, group);
+                const changeCount = plan.add.length + plan.resume.length;
+                return (
+                  <section key={name}>
+                    <div className="preset-header row wrap">
+                      <h3 className="group-heading">{name}</h3>
+                      <span className="spacer" />
+                      {changeCount > 0 && preview?.group !== name && (
+                        <button
+                          className="btn btn-xs"
+                          disabled={busy}
+                          onClick={() => setPreview(plan)}
+                          aria-label={`启用本组 · ${changeCount}（预览${name}）`}
+                        >
+                          启用本组 · {changeCount}
+                        </button>
+                      )}
+                    </div>
+                    {preview?.group === name && (
+                      <div className="confirm-box preset-confirm">
+                        <div>
+                          新增 {preview.add.length} 个，恢复启用 {preview.resume.length}{" "}
+                          个。保留已启用和已归档的来源。
+                        </div>
+                        <small>{[...preview.add, ...preview.resume].map((s) => s.name).join("、")}</small>
+                        <p>仅调整这台电脑。下次收集将按当前主题筛选，可能增加翻译用量。</p>
+                        <div className="row wrap">
+                          <button
+                            className="btn btn-primary"
+                            disabled={busy}
+                            onClick={() => void confirmGroup(preview)}
+                          >
+                            确认启用本组
+                          </button>
+                          <button className="btn" disabled={busy} onClick={() => setPreview(undefined)}>
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="catalog-grid">
+                      {items.map((s) => {
+                        const archived = presetPortal(data.archivedPortals, s.target);
+                        const existing = presetPortal(data.portals, s.target);
                         return (
                           <button
                             key={s.target}
@@ -484,9 +552,10 @@ export function PortalManager({ data, reload, onClose }: Props) {
                           </button>
                         );
                       })}
-                  </div>
-                </section>
-              ))}
+                    </div>
+                  </section>
+                );
+              })}
             </details>
             <SearchSources onChoose={setEditing} disabled={busy} />
             {!!data.archivedPortals?.length && (
@@ -709,8 +778,11 @@ export function Director({
   reload,
   onClose,
   preferredProvider,
-}: Props & { preferredProvider?: string }) {
-  const [tab, setTab] = useState("chat");
+  request,
+}: Props & { preferredProvider?: string; request: { target: IntelDialog } }) {
+  const [tab, setTab] = useState(request.target === "director" ? "chat" : "topics");
+  const [showShared, setShowShared] = useState(request.target === "shared");
+  const pane = useRef<HTMLDivElement>(null);
   const [message, setMessage] = useState("");
   const [strict, setStrict] = useState(data.profile.digestFormat.strictFocus ?? false);
   const [excluded, setExcluded] = useState((data.profile.digestFormat.excludedTopics ?? []).join("，"));
@@ -739,6 +811,27 @@ export function Director({
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [rollback, setRollback] = useState<number | null>(null);
   const [base, setBase] = useState(data.profile.revision);
+  function openTab(k: string) {
+    setTab(k);
+    setNotice(null);
+    if (k === "topics" && data.profile.revision !== base) {
+      setUpgradeScreen(null);
+      setTopics([...data.profile.currentFocus]);
+      setBlocked([...(data.profile.digestFormat.blockedSubjects ?? [])]);
+      setBlockExcerpt(data.profile.digestFormat.blockedSubjectsInExcerpt ?? true);
+      setStrict(data.profile.digestFormat.strictFocus ?? false);
+      setExcluded((data.profile.digestFormat.excludedTopics ?? []).join("，"));
+      setBase(data.profile.revision);
+    }
+  }
+  useEffect(() => {
+    openTab(request.target === "director" ? "chat" : "topics");
+    setShowShared(request.target === "shared");
+    pane.current?.scrollTo({ top: 0 });
+  }, [request]);
+  useEffect(() => {
+    pane.current?.scrollTo({ top: 0 });
+  }, [tab]);
   async function act(action: () => Promise<unknown>, success: string) {
     if (busy) return;
     setBusy(true);
@@ -779,7 +872,7 @@ export function Director({
   }, [data.directorMessages.length, tab]);
   return (
     <DirectorFrame onClose={onClose}>
-      <div className="dialog-body">
+      <div ref={pane} className="dialog-body intel-director-content">
         <div className="segmented">
           {[
             ["chat", "对话调整"],
@@ -787,23 +880,7 @@ export function Director({
             ["rules", "分类与简报"],
             ["history", "历史版本"],
           ].map(([k, v]) => (
-            <button
-              key={k}
-              aria-pressed={tab === k}
-              onClick={() => {
-                setTab(k!);
-                setNotice(null);
-                if (k === "topics") {
-                  setUpgradeScreen(null);
-                  setTopics([...data.profile.currentFocus]);
-                  setBlocked([...(data.profile.digestFormat.blockedSubjects ?? [])]);
-                  setBlockExcerpt(data.profile.digestFormat.blockedSubjectsInExcerpt ?? true);
-                  setStrict(data.profile.digestFormat.strictFocus ?? false);
-                  setExcluded((data.profile.digestFormat.excludedTopics ?? []).join("，"));
-                  setBase(data.profile.revision);
-                }
-              }}
-            >
+            <button key={k} aria-pressed={tab === k} onClick={() => openTab(k!)}>
               {v}
             </button>
           ))}
@@ -928,6 +1005,96 @@ export function Director({
         {tab === "rules" && <IntelRules data={data} reload={reload} />}
         {tab === "topics" && (
           <>
+            {data.cloudFocus && (
+              <details
+                className="catalog-picker cloud-preview"
+                open={showShared}
+                onToggle={(e) => setShowShared(e.currentTarget.open)}
+              >
+                <summary>
+                  查看同步来的关注偏好 · 本机 {data.profile.currentFocus.length} 个，云端{" "}
+                  {data.cloudFocus.focusTopics.length} 个
+                </summary>
+                <p className="help-text">
+                  云端内容仅供核对。填入后请检查下方本机草稿，保存才会替换本机主题与筛选规则。信息源开关由每台电脑分别管理。
+                </p>
+                <p>
+                  {data.cloudFocus.focusTopics
+                    .map(
+                      (t) =>
+                        t.label +
+                        "（权重 " +
+                        t.weight +
+                        (t.quota ? "，每期 " + t.quota + " 篇" : "") +
+                        (t.expiresAt ? "，至 " + new Date(t.expiresAt).toLocaleDateString("zh-CN") : "") +
+                        "）",
+                    )
+                    .join(" · ") || "无主题"}
+                </p>
+                <p>
+                  严格匹配{data.cloudFocus.strictFocus ? "开启" : "关闭"} · 排除词{" "}
+                  {data.cloudFocus.excludedTopics.join("、") || "无"}
+                  <br />
+                  排除主题 ·{" "}
+                  {data.cloudFocus.blockedSubjects?.map((t) => subjectLabels[t]).join("、") ||
+                    (data.cloudFocus.blockedSubjects ? "无" : "旧版未提供，保留本机选择")}
+                  <br />
+                  检查来源摘录 ·{" "}
+                  {data.cloudFocus.blockedSubjectsInExcerpt === undefined
+                    ? "保留本机选择"
+                    : data.cloudFocus.blockedSubjectsInExcerpt
+                      ? "开启"
+                      : "关闭"}
+                </p>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    const cloud = data.cloudFocus!;
+                    setTopics([...cloud.focusTopics]);
+                    setUpgradeScreen(
+                      cloud.strictFocus && data.profile.digestFormat.blockedSubjects === undefined
+                        ? true
+                        : null,
+                    );
+                    setShowShared(false);
+                    setNotice({
+                      text:
+                        "已填入云端的 " +
+                        cloud.focusTopics.length +
+                        " 个主题。检查后点击保存主题，关闭即可放弃。",
+                    });
+                    setStrict(cloud.strictFocus);
+                    if (cloud.blockedSubjects) setBlocked([...cloud.blockedSubjects]);
+                    if (cloud.blockedSubjectsInExcerpt !== undefined)
+                      setBlockExcerpt(cloud.blockedSubjectsInExcerpt);
+                    setExcluded(cloud.excludedTopics.join("，"));
+                  }}
+                >
+                  填入下方，保存后生效
+                </button>
+              </details>
+            )}
+            {data.profile.digestFormat.blockedSubjects === undefined &&
+              !offerLegacyFocus(data.profile) &&
+              upgradeScreen === null && (
+                <div className="intel-upgrade">
+                  <p>
+                    当前沿用原来的筛选规则。可以保留已选方向、权重和标题排除词，同时排除推荐系统与数据库。
+                  </p>
+                  <button
+                    className="btn"
+                    type="button"
+                    onClick={() => {
+                      setBlocked([...defaultBlockedSubjects]);
+                      setBlockExcerpt(true);
+                      setUpgradeScreen(true);
+                      setNotice({ text: "已填入两项排除规则，现有主题和权重不变。保存后生效。" });
+                    }}
+                  >
+                    预览新增排除规则
+                  </button>
+                </div>
+              )}
             <label className="check-label">
               <input type="checkbox" checked={strict} onChange={(e) => setStrict(e.target.checked)} />
               严格匹配关注主题
@@ -984,53 +1151,6 @@ export function Director({
                 placeholder="例如 推荐系统，recommender systems"
               />
             </label>
-            {data.cloudFocus && (
-              <details className="catalog-picker">
-                <summary>查看同步来的关注偏好</summary>
-                <p>
-                  {data.cloudFocus.focusTopics
-                    .map(
-                      (t) =>
-                        t.label +
-                        "（权重 " +
-                        t.weight +
-                        (t.quota ? "，每期 " + t.quota + " 篇" : "") +
-                        (t.expiresAt ? "，至 " + new Date(t.expiresAt).toLocaleDateString("zh-CN") : "") +
-                        "）",
-                    )
-                    .join(" · ") || "无主题"}
-                </p>
-                <p>
-                  严格匹配{data.cloudFocus.strictFocus ? "开启" : "关闭"} · 排除词{" "}
-                  {data.cloudFocus.excludedTopics.join("、") || "无"}
-                  <br />
-                  排除主题 ·{" "}
-                  {data.cloudFocus.blockedSubjects?.map((t) => subjectLabels[t]).join("、") ||
-                    (data.cloudFocus.blockedSubjects ? "无" : "旧版未提供，保留本机选择")}
-                  <br />
-                  检查来源摘录 ·{" "}
-                  {data.cloudFocus.blockedSubjectsInExcerpt === undefined
-                    ? "保留本机选择"
-                    : data.cloudFocus.blockedSubjectsInExcerpt
-                      ? "开启"
-                      : "关闭"}
-                </p>
-                <button
-                  className="btn"
-                  onClick={() => {
-                    const cloud = data.cloudFocus!;
-                    setTopics([...cloud.focusTopics]);
-                    setStrict(cloud.strictFocus);
-                    if (cloud.blockedSubjects) setBlocked([...cloud.blockedSubjects]);
-                    if (cloud.blockedSubjectsInExcerpt !== undefined)
-                      setBlockExcerpt(cloud.blockedSubjectsInExcerpt);
-                    setExcluded(cloud.excludedTopics.join("，"));
-                  }}
-                >
-                  填入下方，保存后生效
-                </button>
-              </details>
-            )}
             <details className="catalog-picker">
               <summary>常用主题与排除词</summary>
               <p className="help-text">点击填入，保存后才生效。不会根据阅读或收藏自动调整。</p>
@@ -1092,12 +1212,17 @@ export function Director({
             </p>
             {topics.map((f, i) => (
               <div key={f.id} className="topic-edit intel-topic">
-                <input
-                  aria-label="主题名称"
-                  className="input"
-                  value={f.label}
-                  onChange={(e) => updateTopic(i, { label: e.target.value })}
-                />
+                <div className="topic-name">
+                  <span aria-hidden="true">{f.label + " "}</span>
+                  <textarea
+                    aria-label="主题名称"
+                    className="input"
+                    rows={1}
+                    maxLength={200}
+                    value={f.label}
+                    onChange={(e) => updateTopic(i, { label: e.target.value.replace(/[\r\n]+/gu, " ") })}
+                  />
+                </div>
                 <select
                   aria-label="优先级"
                   className="select"
@@ -1173,7 +1298,9 @@ export function Director({
               </button>
             </form>
             {duplicateTopic && <Notice error text="关注主题有重复，请修改或删除重复项。" />}
-            <div className="dialog-actions">
+            <div className="dialog-actions topic-save">
+              <span className="help-text">当前草稿 · {topics.length} 个主题</span>
+              <span className="spacer" />
               <button
                 className="btn btn-primary"
                 disabled={

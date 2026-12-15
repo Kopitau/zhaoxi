@@ -277,6 +277,37 @@ try {
   assert.equal(stale.status, 400);
   assert.equal(db.getIntelItem(article!.id)?.openedAt, null);
   assert.equal(db.getEntry(pdf.id)?.title, "本地原件");
+  // Start with one existing paused conference, then try a stale confirmation.
+  const beforeGroup = db.getIntelProfile().currentFocus;
+  const priorPortal = db
+    .listIntelPortals()
+    .find((item) => item.target === "https://proceedings.neurips.cc/")!;
+  assert(priorPortal && !priorPortal.enabled);
+  await page
+    .locator(".feed-nav")
+    .getByRole("button", { name: /信息源管理/ })
+    .click();
+  await dialog.getByText("从推荐目录添加来源").click();
+  await btn("启用本组 · 8（预览跨年会议）").click();
+  assert.equal(db.getIntelPortal(priorPortal.id)?.enabled, false);
+  db.toggleIntelPortal(priorPortal.id, true);
+  await btn("确认启用本组").click();
+  await dialog.getByText(/来源或偏好已变更/).waitFor();
+  assert.equal(db.listIntelPortals().filter((x) => x.enabled && x.name.includes("跨年论文集")).length, 1);
+  await btn("启用本组 · 7（预览跨年会议）").click();
+  await btn("确认启用本组").click();
+  await dialog.locator(".source-coverage").getByText("8/8").waitFor();
+  await btn("启用本组 · 15（预览企业技术文章与报告）").click();
+  await btn("确认启用本组").click();
+  await dialog.locator(".source-coverage").getByText("15/15").waitFor();
+  assert(
+    !db.listIntelPortals().some((p) => p.enabled && p.target.startsWith("https://api.github.com/orgs/")),
+  );
+  assert.deepEqual(db.getIntelProfile().currentFocus, beforeGroup);
+  assert.equal(db.getIntelPortal(priorPortal.id)?.intervalMinutes, priorPortal.intervalMinutes);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+
   // Simulate a pristine r1 bootstrap on a local-only route. Preview
   // never submits a write or overwrites the profile in the temporary db.
   const base = db.getIntelProfile();
