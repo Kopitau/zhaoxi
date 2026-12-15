@@ -36,6 +36,7 @@ export interface IntelPortal {
   readonly lastStatus: string;
   readonly lastError: string | null;
   readonly lastFetchedCount: number;
+  readonly lastFetchedAt?: string | null;
   readonly maxItems: number;
 }
 
@@ -83,6 +84,11 @@ export interface IntelDirectorMessage {
 }
 
 export interface IntelBootstrap {
+  readonly cloudFocus?: {
+    focusTopics: IntelFocusTopic[];
+    strictFocus: boolean;
+    excludedTopics: string[];
+  } | null;
   readonly more?: boolean;
   readonly revisions: readonly { revision: number; summaryNote: string; updatedAt: string }[];
   readonly profile: {
@@ -95,6 +101,8 @@ export interface IntelBootstrap {
       customInstruction: string;
     }[];
     readonly digestFormat: {
+      strictFocus?: boolean;
+      excludedTopics?: string[];
       style: string;
       language: string;
       includeWhyItMatters: boolean;
@@ -419,10 +427,7 @@ export const wagentApi = {
     }
     return { ...first, items: [...items.values()] };
   },
-  updateIntelItem: (
-    id: string,
-    patch: { dismissed?: boolean; markOpened?: boolean; markUnread?: boolean },
-  ) =>
+  updateIntelItem: (id: string, patch: { dismissed?: boolean; markOpened?: boolean; markUnread?: boolean }) =>
     requestJson<{ item: IntelItem }>(`/api/intel/items/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -443,26 +448,26 @@ export const wagentApi = {
       translateFiles: boolean;
     }>,
   ) =>
-    requestJson<JobStatus>(
-      "/api/jobs",
-      input ? { method: "PATCH", body: JSON.stringify(input) } : undefined,
-    ),
+    requestJson<JobStatus>("/api/jobs", input ? { method: "PATCH", body: JSON.stringify(input) } : undefined),
   models: (input?: Record<string, unknown>) =>
     requestJson<ModelSettings>(
       "/api/preferences/models",
       input ? { method: "PUT", body: JSON.stringify(input) } : undefined,
     ),
   refreshIntel: (category?: string, provider?: string) =>
-    requestJson<{ ok: boolean; keptCount: number; warnings: string[]; modelUsed: string }>(
-      "/api/intel/refresh",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          ...(category && category !== "all" ? { category } : {}),
-          ...(provider ? { provider } : {}),
-        }),
-      },
-    ),
+    requestJson<{
+      ok: boolean;
+      fetchedCount: number;
+      keptCount: number;
+      warnings: string[];
+      modelUsed: string;
+    }>("/api/intel/refresh", {
+      method: "POST",
+      body: JSON.stringify({
+        ...(category && category !== "all" ? { category } : {}),
+        ...(provider ? { provider } : {}),
+      }),
+    }),
   sendDirector: (message: string, autoApply = false, provider?: string) =>
     requestJson<{
       assistantMessage: IntelDirectorMessage;
@@ -613,12 +618,16 @@ export const wagentApi = {
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
-  requestComputer: (vpsUrl:string,workerId:string)=>requestJson<NonNullable<VpsSyncStatus["pairing"]>>("/api/vps/pair-computer",{
-    method:"POST",body:JSON.stringify({vpsUrl,workerId}),
-  }),
-  finishComputer: (session:string)=>requestJson<VpsSyncStatus>("/api/vps/pair-computer",{
-    method:"POST",body:JSON.stringify({session}),
-  }),
+  requestComputer: (vpsUrl: string, workerId: string) =>
+    requestJson<NonNullable<VpsSyncStatus["pairing"]>>("/api/vps/pair-computer", {
+      method: "POST",
+      body: JSON.stringify({ vpsUrl, workerId }),
+    }),
+  finishComputer: (session: string) =>
+    requestJson<VpsSyncStatus>("/api/vps/pair-computer", {
+      method: "POST",
+      body: JSON.stringify({ session }),
+    }),
   testVps: (body: { vpsUrl?: string; deviceToken?: string }) =>
     requestJson<{ ok: boolean; message: string }>("/api/vps/test", {
       method: "POST",
@@ -636,7 +645,7 @@ export const wagentApi = {
       libraryPulled: number;
       notesPulled: number;
       positionsPulled: number;
-      positionsPushed:number;
+      positionsPushed: number;
       warnings: string[];
     }>("/api/vps/sync-now", { method: "POST", body: "{}" }),
   listVpsDevices: () => requestJson<{ devices: VpsSyncDevice[] }>("/api/vps/devices"),

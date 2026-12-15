@@ -2179,3 +2179,32 @@ describe("Recovering earlier zhaoxi editions", () => {
     expect(writes.filter((w) => w.endpoint === "hub/mac/sync-source").length).toBeLessThanOrEqual(1);
   });
 });
+
+it("imports only a preview of the remote interests without overwriting local choices", async () => {
+  const topic = { id: "cloud", label: "论文", weight: 1, expiresAt: null };
+  const { db, engine } = fixture(
+    (endpoint) =>
+      endpoint === "hub/intel"
+        ? Response.json({
+            items: [],
+            profile_revision: 9,
+            profile: {
+              focusTopics: [topic],
+              digestFormat: { strictFocus: true, excludedTopics: ["广告"] },
+              preferredModel: "remote-model",
+            },
+          })
+        : undefined,
+    { syncMode: "pull_only", syncIntel: true },
+  );
+  const before = db.getIntelProfile();
+  await engine.syncNow();
+  expect(engine.getSharedFocus()).toEqual({
+    focusTopics: [topic],
+    strictFocus: true,
+    excludedTopics: ["广告"],
+  });
+  expect(db.getIntelProfile()).toEqual(before);
+  engine.updateConfig({ syncIntel: false });
+  expect(engine.getSharedFocus()).toBeNull();
+});

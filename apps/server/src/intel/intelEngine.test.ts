@@ -662,3 +662,21 @@ describe("automatic Chinese curation and document queue", () => {
     }
   });
 });
+
+it("strict mode removes off-topic results before full-text download and retains the originals", async()=>{
+ const f=fixture(async ({url})=>{
+   if(url.pathname!=="/rss")throw Error("unexpected download");
+   return response("<rss><item><title>Databases</title><link>https://example.org/db</link></item></rss>","application/xml");
+ });
+ try{
+   const old=f.db.getIntelProfile();
+   f.intel.applyProfilePatch({baseRevision:old.revision,patch:{summary:"测试",digestFormatPatch:{strictFocus:true,excludedTopics:["databases"]}}});
+   await f.intel.refresh();
+   await vi.waitFor(()=>expect(f.intel.getBackgroundStatus().completed).toBe(1));
+   expect(f.intel.listDistinctItems({limit:5,offset:0})).toHaveLength(0);
+   expect(f.db.getLatestIntelBrief()?.itemIds).toEqual([]);
+   expect(f.db.listIntelItems()[0]?.savedEntryId).toBeNull();
+   f.intel.rollbackProfile(old.revision);
+   expect(f.intel.listDistinctItems({limit:5,offset:0})).toHaveLength(1);
+ }finally{f.close();}
+});

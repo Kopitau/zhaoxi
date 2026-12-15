@@ -127,6 +127,23 @@ try {
   await brief.waitFor();
   assert.equal(await page.locator(".feed-item").count(), 2);
   await audit("Feed");
+  await page
+    .locator(".feed-nav")
+    .getByRole("button", { name: /信息源管理/ })
+    .click();
+  await page.getByText("从推荐目录添加来源").click();
+  await button("ICLR 2026").waitFor();
+  await audit("Source catalog");
+  await page.keyboard.press("Escape");
+  await button("采编偏好").click();
+  await page.getByRole("dialog").getByRole("button", { name: "关注主题", exact: true }).click();
+  const strict = page.getByRole("checkbox", { name: "严格匹配关注主题" });
+  await strict.check();
+  await page.getByPlaceholder(/例如 推荐系统/).fill("数据库，recommender");
+  await audit("Strict focus");
+  await page.keyboard.press("Escape");
+  assert(!db.getIntelProfile().digestFormat.strictFocus);
+
   await page.locator(".feed-nav").getByRole("button", { name: "稍后读", exact: true }).click();
   const query = page.getByRole("textbox", { name: "搜索", exact: true });
   await query.fill("Action Decision");

@@ -23,9 +23,11 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { wagentApi, requestJson, type IntelBootstrap, type IntelItem, type JobStatus } from "../api.ts";
 import {
-  canonicalIntelKey,
+  canonicalIntelKey as legacyKey,
+  storyKey as canonicalIntelKey,
   preferredIntelItem,
 } from "../../../../packages/research-library/src/intelDedupe.ts";
+import { focusReason } from "../../../../packages/research-library/src/intake.ts";
 import { Dialog, Notice, errorText } from "./Dialog.tsx";
 import type { HandoffPayload } from "./HandoffModal.tsx";
 import { Director, PortalManager } from "./IntelControls.tsx";
@@ -41,6 +43,8 @@ const folders = [
 ] as const;
 const categories = [
   { id: "paper", name: "论文" },
+  { id: "report", name: "技术报告" },
+  { id: "conference", name: "会议论文" },
   { id: "blog", name: "博客" },
   { id: "hf", name: "Hugging Face" },
   { id: "x", name: "动态" },
@@ -276,17 +280,25 @@ export function TimelyIntelView({
   const { merged: items, groups } = useMemo(() => mergeIntel(data?.items ?? []), [data?.items]);
   function isSaved(item: IntelItem) {
     const key = canonicalIntelKey(item);
-    return starred.has(key) || groups.get(key)?.some((i) => starred.has(i.id));
+    return starred.has(key) || groups.get(key)?.some((i) => starred.has(i.id) || starred.has(legacyKey(i)));
   }
   const inbox = useMemo(() => (items ?? []).filter((it) => !it.dismissed && !it.filteredOut), [items]);
   function matches(it: IntelItem, filter: string) {
     if (filter === "dismissed") return it.dismissed || it.filteredOut;
+    if (filter === "starred") return !it.dismissed && !!isSaved(it);
     if (it.dismissed || it.filteredOut) return false;
     switch (filter) {
       case "all":
         return true;
-      case "starred":
-        return !!isSaved(it);
+      case "report":
+        return /technical report|system card|model card|技术报告|模型卡片|系统卡片|白皮书/i.test(
+          it.title + " " + (it.originalTitle ?? ""),
+        );
+      case "conference":
+        return (groups.get(canonicalIntelKey(it)) ?? [it]).some((alias) =>
+          /^(ICLR|ICML|CVPR) \d{4}$/.test(alias.portalName),
+        );
+
       case "unread":
         return !it.openedAt;
       case "read":
@@ -301,7 +313,7 @@ export function TimelyIntelView({
       (it) =>
         (matches(it, folder) ||
           (folder === "unread" && it.id === selected && !it.dismissed && !it.filteredOut)) &&
-        (!source || source === it.portalId) &&
+        (!source || groups.get(canonicalIntelKey(it))?.some((alias) => alias.portalId === source)) &&
         matchesFocus(it, topic) &&
         (!lower ||
           [
@@ -335,6 +347,7 @@ export function TimelyIntelView({
     for (const f of data?.profile.currentFocus ?? []) {
       if (!f.expiresAt || Date.parse(f.expiresAt) > Date.now()) unique.add(f.label);
     }
+    if (data?.profile.digestFormat.strictFocus) return [...unique];
     const weights = new Map<string, number>();
     for (const item of inbox)
       for (const raw of item.matchedFocus) {
@@ -346,15 +359,20 @@ export function TimelyIntelView({
       if (!groups.some((group) => group.terms.test(tag))) unique.add(tag);
     }
     return [...unique];
-  }, [data?.profile.currentFocus, inbox]);
-  const sourceOptions = useMemo(() => [...new Map(inbox.map((i) => [i.portalId, i.portalName]))], [inbox]);
+  }, [data?.profile, inbox]);
+  const sourceOptions = useMemo(
+    () => [
+      ...new Map(
+        inbox.flatMap((i) => groups.get(canonicalIntelKey(i)) ?? [i]).map((i) => [i.portalId, i.portalName]),
+      ),
+    ],
+    [inbox, groups],
+  );
   const title = [...folders, ...categories].find((c) => c.id === folder)?.name ?? "全部资讯";
   useEffect(() => {
     detail.current?.scrollTo({ top: 0 });
     if (current)
-      list.current
-        ?.querySelector<HTMLElement>('[aria-current="true"]')
-        ?.scrollIntoView({ block: "nearest" });
+      list.current?.querySelector<HTMLElement>('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   }, [current?.id]);
   useLayoutEffect(() => {
     if (dialog || !focusAfterIssue.current) return;
@@ -384,7 +402,10 @@ export function TimelyIntelView({
     const key = canonicalIntelKey(item);
     if (isSaved(item)) {
       next.delete(key);
-      for (const record of groups.get(key) ?? [item]) next.delete(record.id);
+      for (const record of groups.get(key) ?? [item]) {
+        next.delete(record.id);
+        next.delete(legacyKey(record));
+      }
     } else next.add(key);
     localStorage.setItem("wagent.saved", JSON.stringify([...next]));
     setStarred(next);
@@ -392,10 +413,16 @@ export function TimelyIntelView({
   async function change(item: IntelItem, patch: Parameters<typeof wagentApi.updateIntelItem>[1]) {
     try {
       const records = groups.get(canonicalIntelKey(item)) ?? [item];
-      const updates = await Promise.all(
-        records.map((record) => wagentApi.updateIntelItem(record.id, patch)),
+      const updates = await Promise.all(records.map((record) => wagentApi.updateIntelItem(record.id, patch)));
+      const results = new Map(
+        updates.map(({ item }) => {
+          const reason = data && focusReason(item, data.profile);
+          return [
+            item.id,
+            reason && !item.filteredOut ? { ...item, filteredOut: true, filterReason: reason } : item,
+          ] as const;
+        }),
       );
-      const results = new Map(updates.map((response) => [response.item.id, response.item]));
       setData((prev) => prev && { ...prev, items: prev.items.map((it) => results.get(it.id) ?? it) });
     } catch (e) {
       fail(e);
@@ -442,10 +469,13 @@ export function TimelyIntelView({
     setMessage(null);
     try {
       const category = categories.find((c) => c.id === folder)?.id;
-      const result = await wagentApi.refreshIntel(category, preferredProvider);
+      const result = await wagentApi.refreshIntel(
+        category === "report" ? undefined : category === "conference" ? "paper" : category,
+        preferredProvider,
+      );
       const warnings = result.warnings;
       setMessage({
-        text: `本次收集 ${result.keptCount} 条${warnings.length ? " · " + warnings.join("；") : ""}`,
+        text: `本次读取 ${result.fetchedCount} 条，当前匹配 ${result.keptCount} 条${warnings.length ? " · " + warnings.join("；") : ""}`,
         error: !!warnings.length,
       });
       onJobs(await wagentApi.jobs());
@@ -503,8 +533,7 @@ export function TimelyIntelView({
         star(current);
       } else if (
         e.key === "Enter" &&
-        (!(e.target as HTMLElement)?.closest("button,a") ||
-          (e.target as HTMLElement)?.closest(".feed-item"))
+        (!(e.target as HTMLElement)?.closest("button,a") || (e.target as HTMLElement)?.closest(".feed-item"))
       ) {
         e.preventDefault();
         void open(current);
@@ -563,7 +592,7 @@ export function TimelyIntelView({
               .map((c) => (
                 <button key={c.id} aria-pressed={folder === c.id} onClick={() => move(c.id)}>
                   <span>{c.name}</span>
-                  <small>{inbox.filter((i) => i.category === c.id).length || ""}</small>
+                  <small>{inbox.filter((i) => matches(i, c.id)).length || ""}</small>
                 </button>
               ))}
           </section>
@@ -685,11 +714,7 @@ export function TimelyIntelView({
                 <label className="compact-select">
                   <span>{sourceOptions.find((s) => s[0] === source)?.[1] ?? "全部来源"}</span>
                   <ChevronDown size={13} />
-                  <select
-                    aria-label="按来源筛选"
-                    value={source}
-                    onChange={(e) => setSource(e.target.value)}
-                  >
+                  <select aria-label="按来源筛选" value={source} onChange={(e) => setSource(e.target.value)}>
                     <option value="">全部来源</option>
                     {sourceOptions.map(([id, name]) => (
                       <option key={id} value={id}>
@@ -723,10 +748,7 @@ export function TimelyIntelView({
               {updating && (
                 <button className="job-progress" onClick={onShowJobs}>
                   <RefreshCw className="spin" size={13} />
-                  翻译中 · 剩余 {jobs.intel.remaining +
-                    jobs.reading.queued +
-                    Number(jobs.reading.running)}{" "}
-                  篇
+                  翻译中 · 剩余 {jobs.intel.remaining + jobs.reading.queued + Number(jobs.reading.running)} 篇
                 </button>
               )}
             </header>
@@ -776,11 +798,7 @@ export function TimelyIntelView({
               {data && !visible.length && (
                 <div className="subtle-state empty-collection">
                   <strong role="status">
-                    {lower
-                      ? "没有匹配的资讯"
-                      : folder === "starred"
-                        ? "还没有稍后读的资讯"
-                        : "这里暂无资讯"}
+                    {lower ? "没有匹配的资讯" : folder === "starred" ? "还没有稍后读的资讯" : "这里暂无资讯"}
                   </strong>
                   <span>
                     {scopedSearch
@@ -904,6 +922,24 @@ export function TimelyIntelView({
                     <strong>{current.portalName}</strong>
                     <time>{day(current.publishedAt || current.fetchedAt, true)}</time>
                   </div>
+                  {new Set(groups.get(canonicalIntelKey(current))?.map((it) => it.portalName)).size > 1 && (
+                    <details className="story-excerpt">
+                      <summary>其他来源</summary>
+                      {groups
+                        .get(canonicalIntelKey(current))
+                        ?.filter((it) => it.portalId !== current.portalId && /^https?:/.test(it.url ?? ""))
+                        .map((it) => (
+                          <p key={it.id}>
+                            <a href={it.url!} target="_blank" rel="noreferrer">
+                              {it.portalName} ↗
+                            </a>
+                          </p>
+                        ))}
+                    </details>
+                  )}
+                  {/^ICLR 2026 · Accept/.test(current.rawExcerpt) && (
+                    <p className="help-text">{current.rawExcerpt}</p>
+                  )}
                   <h2>{display(current.title)}</h2>
                   {current.originalTitle && current.originalTitle !== current.title && (
                     <p className="original-title" lang="en">
@@ -916,6 +952,15 @@ export function TimelyIntelView({
                     </p>
                   )}
                   <div className="story-actions">
+                    {!current.filteredOut && !current.dismissed && (
+                      <button
+                        className="source-action"
+                        title="仅忽略这一条，不修改长期兴趣"
+                        onClick={() => void change(current, { dismissed: true })}
+                      >
+                        不感兴趣
+                      </button>
+                    )}
                     <button className="read-action" disabled={!!opening} onClick={() => void open(current)}>
                       <BookOpen size={16} strokeWidth={1.6} />
                       {opening?.id === current.id && !opening.original
@@ -987,11 +1032,7 @@ export function TimelyIntelView({
                       ))}
                   </div>
                   {(excerpt || current.originalTitle) && (
-                    <details
-                      className="story-excerpt"
-                      open={!current.digestBullets.length}
-                      key={current.id}
-                    >
+                    <details className="story-excerpt" open={!current.digestBullets.length} key={current.id}>
                       <summary>{listingOnly ? "来源信息" : "原文摘录"}</summary>
                       {current.originalTitle && <strong>{display(current.originalTitle)}</strong>}
                       {excerpt && <p>{excerpt}</p>}
@@ -1030,9 +1071,7 @@ export function TimelyIntelView({
               <time>{day(brief.generatedAt, true)}</time>
               <h3>{issue.length ? `本期收录 ${issue.length} 篇` : "本期导读"}</h3>
               {!!issue.length && (
-                <small>
-                  {readyCount === issue.length ? "按关注度排序" : `${readyCount} 篇已有中文提要`}
-                </small>
+                <small>{readyCount === issue.length ? "按关注度排序" : `${readyCount} 篇已有中文提要`}</small>
               )}
             </div>
             {issue.length ? (
@@ -1062,7 +1101,9 @@ export function TimelyIntelView({
               </ol>
             ) : (
               <>
-                {brief.overviewBullets.length ? (
+                {brief.overviewBullets.length &&
+                !data?.profile.digestFormat.strictFocus &&
+                !data?.profile.digestFormat.excludedTopics?.length ? (
                   brief.overviewBullets.map((line, i) => (
                     <p key={i}>{display(line).replace(/^\[[^\]]+\]\s*/u, "")}</p>
                   ))

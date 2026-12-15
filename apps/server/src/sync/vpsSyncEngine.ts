@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { focusReason } from "../../../../packages/research-library/src/intake.ts";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -292,6 +294,30 @@ function fingerprint(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+const sharedFocus = z.object({
+  focusTopics: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        label: z.string().min(1).max(200),
+        weight: z.number().min(0).max(100),
+        expiresAt: z.string().nullable().default(null),
+      }),
+    )
+    .max(24),
+  strictFocus: z.boolean().default(false),
+  excludedTopics: z.array(z.string().min(1).max(200)).max(100).default([]),
+});
+function readSharedFocus(value: unknown) {
+  const row = asRow(value),
+    fmt = asRow(row.digestFormat);
+  const parsed = sharedFocus.safeParse({
+    focusTopics: row.focusTopics,
+    strictFocus: fmt.strictFocus,
+    excludedTopics: fmt.excludedTopics,
+  });
+  return parsed.success ? parsed.data : null;
+}
 function parseRecord(raw: string | null | undefined): Row {
   if (!raw) return {};
   try {
@@ -316,9 +342,7 @@ function loadConfigFile(configPath: string): VpsSyncConfig {
     deviceToken: text(parsed.deviceToken),
     workerId: text(parsed.workerId) || "wagent-desktop",
     syncMode:
-      parsed.syncMode === "pull_only" || parsed.syncMode === "push_only"
-        ? parsed.syncMode
-        : "push_and_pull",
+      parsed.syncMode === "pull_only" || parsed.syncMode === "push_only" ? parsed.syncMode : "push_and_pull",
     syncIntel: parsed.syncIntel !== false,
     syncLibrary: parsed.syncLibrary !== false,
     syncOriginals: parsed.syncOriginals === true,
@@ -808,6 +832,13 @@ class SyncRun {
     }
 
     const profile = this.db.getIntelProfile();
+    // Cloud topics are a proposal. Never apply another machine's model, credentials or sources.
+    if (this.allowPull) {
+      const cloud = readSharedFocus(remote.profile);
+      const cached = this.previous("shared-focus");
+      if (JSON.stringify(cloud) !== JSON.stringify(cached.value))
+        this.remember("shared-focus", { value: cloud });
+    }
     const previous = this.previous("intel");
     const remoteBrief = asRow(remote.brief);
     const brief = this.db.getLatestIntelBrief();
@@ -832,9 +863,9 @@ class SyncRun {
           (previous.briefHash !== remoteBriefHash || previous.localBriefHash === localBriefHash);
     const takeRemoteBrief = Boolean(
       text(remoteBrief.headline) &&
-      (!localBrief ||
-        positiveTime(remoteBrief.generatedAt) > positiveTime(localBrief.generatedAt) ||
-        (sameIssue && localBriefHash !== remoteBriefHash && preferRemoteEdit)),
+        (!localBrief ||
+          positiveTime(remoteBrief.generatedAt) > positiveTime(localBrief.generatedAt) ||
+          (sameIssue && localBriefHash !== remoteBriefHash && preferRemoteEdit)),
     );
     let importedBriefId = text(previous.importedBriefId);
     let sourceBriefId = text(previous.sourceBriefId);
@@ -873,11 +904,14 @@ class SyncRun {
             .map((entry) => entry.id)
         : [],
     );
-    const selected = Array.from(byKey.values(), (item) =>
-      item.savedEntryId && (!this.config.syncLibrary || privateEntries.has(item.savedEntryId))
-        ? { ...item, savedEntryId: null, savedToModuleId: null }
-        : item,
-    ).sort((a, b) => a.id.localeCompare(b.id));
+    const selected = Array.from(byKey.values())
+      .filter((item) => incoming.has(intelKey(item)) || !focusReason(item, profile))
+      .map((item) =>
+        item.savedEntryId && (!this.config.syncLibrary || privateEntries.has(item.savedEntryId))
+          ? { ...item, savedEntryId: null, savedToModuleId: null }
+          : item,
+      )
+      .sort((a, b) => a.id.localeCompare(b.id));
     const changeHash = fingerprint([selected, profile.revision, localBriefHash]);
     const checkpoint = {
       importedBriefId,
@@ -887,8 +921,7 @@ class SyncRun {
       changeHash,
     };
     const newerProfile = profile.revision > Number(remote.profile_revision || 1);
-    const newerBrief =
-      localBrief && !privateIssue && !takeRemoteBrief && localBriefHash !== remoteBriefHash;
+    const newerBrief = localBrief && !privateIssue && !takeRemoteBrief && localBriefHash !== remoteBriefHash;
     let hasLocalChange = false;
     for (const item of selected) {
       const key = intelKey(item);
@@ -938,7 +971,7 @@ class SyncRun {
     if (!remote.profile_revision) throw new RelayError("服务端没有返回资讯版本，已取消覆盖");
     const useRemoteProfile = Boolean(
       (remote.updated_at || remote.brief || remote.items.length || Number(remote.profile_revision) > 1) &&
-      !newerProfile,
+        !newerProfile,
     );
     const payload = {
       profile_revision: useRemoteProfile ? remote.profile_revision : profile.revision,
@@ -1172,8 +1205,7 @@ class SyncRun {
         ) {
           await this.attempt("恢复阅读位置", () => this.restoreReadingPoint(entry, source));
         }
-        if (this.allowPull || (this.allowPush && this.shareNotes))
-          await this.syncAnnotations(entry, source);
+        if (this.allowPull || (this.allowPush && this.shareNotes)) await this.syncAnnotations(entry, source);
       });
     }
   }
@@ -1216,11 +1248,7 @@ class SyncRun {
         const form = new FormData();
         form.append("file", new Blob([new Uint8Array(bytes)], { type: mime }), filename);
         upload = asRow(
-          await this.client.json(
-            "uploads",
-            form,
-            Math.max(120_000, Math.ceil(bytes.length / 32768) * 1000),
-          ),
+          await this.client.json("uploads", form, Math.max(120_000, Math.ceil(bytes.length / 32768) * 1000)),
         );
       }
       if (upload.blob_sha256 !== digest || upload.size !== bytes.byteLength) {
@@ -1669,9 +1697,7 @@ class SyncRun {
     // A phone can turn the page between the directory and detail requests.
     // Keep the newest timestamp actually accepted, independently of the list
     // revision used for cache hits. An older snapshot must never roll it back.
-    const seenAt = sameEntry
-      ? Math.max(bookmarkTime(text(prior.updated)), Number(prior.acceptedAt) || 0)
-      : 0;
+    const seenAt = sameEntry ? Math.max(bookmarkTime(text(prior.updated)), Number(prior.acceptedAt) || 0) : 0;
     // The PUT acknowledgement can include +00:00 while SQLite returns the
     // same server instant without a zone in the next directory response.
     const sameRevision =
@@ -1947,9 +1973,7 @@ class SyncRun {
           hints.suffix = rows[idx + 1]?.text.slice(0, 80);
         }
         if (entry.kind === "epub")
-          hints.cfi = this.db
-            .getEntryChapters(entry.id)
-            .find((c) => c.chapterIndex === p.physicalPage)?.cfi;
+          hints.cfi = this.db.getEntryChapters(entry.id).find((c) => c.chapterIndex === p.physicalPage)?.cfi;
       }
       const result = await this.sendAnnotation(source, p, id, digest, hints);
       if (result.deleted) present.delete(result.id);
@@ -2095,9 +2119,7 @@ class SyncRun {
       const saved = this.db.upsertReadingParagraph({
         entryId: entry.id,
         physicalPage:
-          block?.physicalPage ??
-          current?.physicalPage ??
-          (Number.isSafeInteger(page) && page > 0 ? page : 1),
+          block?.physicalPage ?? current?.physicalPage ?? (Number.isSafeInteger(page) && page > 0 ? page : 1),
         anchor: localAnchor,
         quote: block?.text || quote || entry.title,
         highlightColor: text(locator.wagent_color),
@@ -2306,8 +2328,7 @@ class SyncRun {
       const publicLink = libraryLink(url);
       const sourceId = text(summary.source_id);
       const mapped =
-        sourceId &&
-        (this.currentSources.get(sourceId) ?? text(this.previous("source:" + sourceId).entryId));
+        sourceId && (this.currentSources.get(sourceId) ?? text(this.previous("source:" + sourceId).entryId));
       if (sourceId && this.config.syncLibrary && this.allowPull && !mapped) {
         // An original which failed verification is retried as a whole next time.
         blocked.add(key);
@@ -2573,8 +2594,7 @@ class SyncRun {
           60_000,
         ),
       );
-      if (Number(confirmed.synced_count) !== batch.length)
-        throw new RelayError("双语包未获完整确认，请重试");
+      if (Number(confirmed.synced_count) !== batch.length) throw new RelayError("双语包未获完整确认，请重试");
       for (const { key, entryId, digest, payload } of batch) {
         const baseline = unpackParagraphs(payload.paragraphs).map((p) =>
           fingerprint([p.original, p.translation]),
@@ -2591,11 +2611,7 @@ class SyncRun {
     }
   }
 
-  private async resolveBundle(
-    entry: LibraryEntry,
-    remote?: readonly BundleParagraph[],
-    verifiedPdf = false,
-  ) {
+  private async resolveBundle(entry: LibraryEntry, remote?: readonly BundleParagraph[], verifiedPdf = false) {
     // PDF geometry is the same bounded cache used by the interactive reader. Read
     // annotations after any async work and never send them for a superseded file.
     const geometry = entry.kind === "pdf" ? await this.pdfPages?.(entry.id) : undefined;
@@ -2684,8 +2700,7 @@ class SyncRun {
           incoming &&
           state.paragraphs.some(
             (p) =>
-              p.anchor === "wagent-legacy-page-" + page.physicalPage &&
-              p.physicalPage === page.physicalPage,
+              p.anchor === "wagent-legacy-page-" + page.physicalPage && p.physicalPage === page.physicalPage,
           )
         )
           throw new RelayError("原有整页译文需要核对，已保留本机版本");
@@ -2703,10 +2718,7 @@ class SyncRun {
         if (
           state.paragraphs.some(
             (p) =>
-              !p.hidden &&
-              !p.mergedInto &&
-              !bound.has(p) &&
-              extractStoredTranslation(p.analysisJson)?.edited,
+              !p.hidden && !p.mergedInto && !bound.has(p) && extractStoredTranslation(p.analysisJson)?.edited,
           )
         )
           throw new RelayError("无法安全匹配旧版手工译文，已保留本机和服务器版本");
@@ -2947,8 +2959,7 @@ class SyncRun {
     const lengths = new Map<number, number>();
     const offsets = new Map<number, number>();
     if (locate)
-      for (const p of blocks)
-        lengths.set(p.physicalPage, (lengths.get(p.physicalPage) ?? 0) + p.text.length);
+      for (const p of blocks) lengths.set(p.physicalPage, (lengths.get(p.physicalPage) ?? 0) + p.text.length);
     for (const block of blocks) {
       const record = block.stored;
       const translation = extractStoredTranslation(record?.analysisJson);
@@ -3044,9 +3055,7 @@ function matchAnnotation<T extends AnnotationBlock>(
   const needle = cleanQuote(quote);
   if (!needle) return;
   const page = Number(locator.physical_page ?? locator.page);
-  const candidates = blocks.filter(
-    (p) => !Number.isSafeInteger(page) || page < 1 || p.physicalPage === page,
-  );
+  const candidates = blocks.filter((p) => !Number.isSafeInteger(page) || page < 1 || p.physicalPage === page);
   const matches = candidates.filter((p) => cleanQuote(p.text).includes(needle));
   if (matches.length === 1) return matches[0];
   if (matches.length < 2) return;
@@ -3058,9 +3067,7 @@ function matchAnnotation<T extends AnnotationBlock>(
       const value = cleanQuote(p.text);
       const start = value.indexOf(needle);
       const leading = cleanQuote((blocks[index - 1]?.text ?? "") + " " + value.slice(0, start));
-      const trailing = cleanQuote(
-        value.slice(start + needle.length) + " " + (blocks[index + 1]?.text ?? ""),
-      );
+      const trailing = cleanQuote(value.slice(start + needle.length) + " " + (blocks[index + 1]?.text ?? ""));
       return (!before || leading.endsWith(before)) && (!after || trailing.startsWith(after));
     });
     if (contextual.length === 1) return contextual[0];
@@ -3112,8 +3119,7 @@ function documentParts(
   }
   for (const paragraph of rest.split(/\r?\n\r?\n/u)) {
     const added = /^\[(?:手机笔记|手机疑问|另一设备的批注|另一设备的手改译文)/u.test(paragraph);
-    const generated =
-      entry.tags.includes("intel") && /^(?:关注理由：|Why it matters:\s*)/iu.test(paragraph);
+    const generated = entry.tags.includes("intel") && /^(?:关注理由：|Why it matters:\s*)/iu.test(paragraph);
     (added || generated ? local : personal).push(paragraph);
   }
   return { note: personal.join("\n\n").trim(), local: local.join("\n\n").trim() };
@@ -3349,14 +3355,7 @@ export class VpsSyncEngine {
         throw new RelayError("未能验证服务器的阅读位置版本，已停止发送");
       }
       client.signal.throwIfAborted();
-      const response = await client.request(
-        endpoint + "/position",
-        payload,
-        35_000,
-        undefined,
-        "PUT",
-        match,
-      );
+      const response = await client.request(endpoint + "/position", payload, 35_000, undefined, "PUT", match);
       if (response.status === 412) throw new RelayError(stale);
       if (!response.ok) throw new RelayError(`HTTP ${response.status}`);
       const result = asRow(await response.json());
@@ -3390,6 +3389,20 @@ export class VpsSyncEngine {
     } finally {
       this.sending.delete(entryId);
     }
+  }
+
+  getSharedFocus() {
+    if (
+      !this.config.enabled ||
+      !this.config.deviceToken ||
+      !this.config.syncIntel ||
+      this.config.syncMode === "push_only"
+    )
+      return null;
+    const scope = fingerprint([this.config.vpsUrl, this.config.workerId]);
+    const row = parseRecord(this.db.getReadingPreference("sync:" + fingerprint([scope, "shared-focus"])));
+    const parsed = sharedFocus.safeParse(row.value);
+    return parsed.success ? parsed.data : null;
   }
 
   getStatus(): VpsSyncStatus {
@@ -3487,8 +3500,7 @@ export class VpsSyncEngine {
   private requestingComputer = false;
 
   private currentPairing() {
-    if (this.pendingComputer && Date.now() >= this.pendingComputer.expires)
-      this.pendingComputer = undefined;
+    if (this.pendingComputer && Date.now() >= this.pendingComputer.expires) this.pendingComputer = undefined;
     return this.pendingComputer?.request;
   }
 
@@ -3668,8 +3680,7 @@ export class VpsSyncEngine {
         : { approve: action === "approve", role: action === "approve" ? (role ?? "mobile") : undefined };
       const device = parseDevice(await client.json(endpoint, body));
       const targetStatus = { approve: "active", deny: "denied", revoke: "revoked" }[action];
-      if (device?.id !== deviceId || device.status !== targetStatus)
-        throw new RelayError("设备状态尚未确认");
+      if (device?.id !== deviceId || device.status !== targetStatus) throw new RelayError("设备状态尚未确认");
       return device;
     } catch (error) {
       throw new Error(`设备操作失败（${diagnostic(error)}）`);

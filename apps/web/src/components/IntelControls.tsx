@@ -1,3 +1,4 @@
+import { sources } from "../../../../packages/research-library/src/intake.ts";
 import { useState, useEffect, useRef } from "react";
 import { ArrowUp, Check, History, Pencil, Plus, Trash2, X } from "lucide-react";
 import { wagentApi, type IntelBootstrap, type IntelFocusTopic, type IntelPortal } from "../api.ts";
@@ -111,9 +112,7 @@ export function PortalManager({ data, reload, onClose }: Props) {
                 <select
                   className="select"
                   value={editing.category}
-                  onChange={(e) =>
-                    setEditing({ ...editing, category: e.target.value as Draft["category"] })
-                  }
+                  onChange={(e) => setEditing({ ...editing, category: e.target.value as Draft["category"] })}
                 >
                   {Object.entries(categoryLabels).map(([k, v]) => (
                     <option key={k} value={k}>
@@ -200,6 +199,44 @@ export function PortalManager({ data, reload, onClose }: Props) {
                 添加来源
               </button>
             </div>
+            <details className="catalog-picker">
+              <summary>从推荐目录添加来源</summary>
+              <p className="help-text">
+                仅采集你启用的来源。论文集按主题匹配，分批收录。来源名称中的年份是会议年份。
+              </p>
+              {["paper", "blog"].map((category) => (
+                <section key={category}>
+                  <h3 className="group-heading">
+                    {category === "paper" ? "论文与会议" : "官方研究、技术文章与代码"}
+                  </h3>
+                  <div className="catalog-grid">
+                    {sources
+                      .filter((s) => s.category === category)
+                      .map((s) => {
+                        const existing = data.portals.find((p) => p.target === s.target);
+                        return (
+                          <button
+                            key={s.target}
+                            className="btn"
+                            title={s.target}
+                            disabled={busy || existing?.enabled}
+                            onClick={() =>
+                              void perform(() =>
+                                existing
+                                  ? wagentApi.togglePortal(existing.id, true)
+                                  : wagentApi.upsertPortal({ ...s, enabled: true }),
+                              )
+                            }
+                          >
+                            {existing?.enabled ? <Check size={14} /> : <Plus size={14} />}
+                            {s.name}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </section>
+              ))}
+            </details>
             <div className="source-list">
               {data.portals.map((p) => (
                 <div key={p.id} className="source-row">
@@ -217,9 +254,22 @@ export function PortalManager({ data, reload, onClose }: Props) {
                   <div className="source-text">
                     <strong>{p.name}</strong>
                     <small title={p.target}>
-                      {categoryLabels[p.category]} · {adapterLabels[p.adapter as Draft["adapter"]]} ·{" "}
-                      {p.target}
+                      {categoryLabels[p.category]} ·{" "}
+                      {p.adapter === "web_index" && sources.some((s) => s.target === p.target)
+                        ? "官方目录"
+                        : adapterLabels[p.adapter as Draft["adapter"]]}{" "}
+                      · {p.target}
                     </small>
+                    {p.enabled && (
+                      <small>
+                        {p.lastFetchedAt ? new Date(p.lastFetchedAt).toLocaleString("zh-CN") : "尚未收集"} ·{" "}
+                        {p.lastStatus === "ok"
+                          ? "上次读取 " + p.lastFetchedCount + " 条"
+                          : p.lastError
+                            ? "下次收集时自动重试"
+                            : "等待收集"}
+                      </small>
+                    )}
                     {p.enabled && p.lastError && <span className="inline-error">{p.lastError}</span>}
                   </div>
                   {remove === p.id ? (
@@ -267,6 +317,8 @@ export function Director({
 }: Props & { preferredProvider?: string }) {
   const [tab, setTab] = useState("chat");
   const [message, setMessage] = useState("");
+  const [strict, setStrict] = useState(data.profile.digestFormat.strictFocus ?? false);
+  const [excluded, setExcluded] = useState((data.profile.digestFormat.excludedTopics ?? []).join("，"));
   const [topics, setTopics] = useState([...data.profile.currentFocus]);
   const [newTopic, setNewTopic] = useState("");
   const [busy, setBusy] = useState(false);
@@ -321,6 +373,8 @@ export function Director({
                 setNotice(null);
                 if (k === "topics") {
                   setTopics([...data.profile.currentFocus]);
+                  setStrict(data.profile.digestFormat.strictFocus ?? false);
+                  setExcluded((data.profile.digestFormat.excludedTopics ?? []).join("，"));
                   setBase(data.profile.revision);
                 }
               }}
@@ -354,8 +408,7 @@ export function Director({
                           disabled={busy}
                           onClick={() =>
                             void act(
-                              () =>
-                                wagentApi.applyProfilePatch(data.profile.revision, m.proposedPatch, m.id),
+                              () => wagentApi.applyProfilePatch(data.profile.revision, m.proposedPatch, m.id),
                               "已应用采编规则。",
                             )
                           }
@@ -410,6 +463,43 @@ export function Director({
         )}
         {tab === "topics" && (
           <>
+            <label className="check-label">
+              <input type="checkbox" checked={strict} onChange={(e) => setStrict(e.target.checked)} />
+              严格匹配关注主题
+            </label>
+            <p className="help-text">
+              开启后，仅显示命中有效主题的资讯。待匹配和排除的内容可在已忽略中查看，不影响书库与学习。
+            </p>
+            <label className="field">
+              排除标题关键词（中英文逗号分隔）
+              <input
+                className="input"
+                value={excluded}
+                onChange={(e) => setExcluded(e.target.value)}
+                placeholder="例如 推荐系统，recommender systems"
+              />
+            </label>
+            {data.cloudFocus && (
+              <details className="catalog-picker">
+                <summary>查看同步来的关注偏好</summary>
+                <p>{data.cloudFocus.focusTopics.map((t) => t.label).join(" · ")}</p>
+                <p>
+                  严格匹配{data.cloudFocus.strictFocus ? "开启" : "关闭"} · 排除词{" "}
+                  {data.cloudFocus.excludedTopics.join("、") || "无"}
+                </p>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    const cloud = data.cloudFocus!;
+                    setTopics([...cloud.focusTopics]);
+                    setStrict(cloud.strictFocus);
+                    setExcluded(cloud.excludedTopics.join("，"));
+                  }}
+                >
+                  填入下方，保存后生效
+                </button>
+              </details>
+            )}
             <p className="help-text">设置关注主题的优先级和截止日期。日期留空时长期关注。</p>
             {topics.map((f, i) => (
               <div key={f.id} className="topic-edit">
@@ -474,11 +564,22 @@ export function Director({
             <div className="dialog-actions">
               <button
                 className="btn btn-primary"
-                disabled={busy || topics.some((t) => !t.label.trim())}
+                disabled={busy || (strict && !topics.length) || topics.some((t) => !t.label.trim())}
                 onClick={() =>
                   void act(async () => {
                     await wagentApi.applyProfilePatch(base, {
-                      summary: "手动更新关注主题",
+                      summary: "手动更新关注主题与筛选规则",
+                      digestFormatPatch: {
+                        strictFocus: strict,
+                        excludedTopics: [
+                          ...new Set(
+                            excluded
+                              .split(/[,，、]/)
+                              .map((t) => t.trim())
+                              .filter(Boolean),
+                          ),
+                        ],
+                      },
                       replaceFocus: topics.map((t) => ({ ...t, label: t.label.trim() })),
                     });
                     setTab("chat");

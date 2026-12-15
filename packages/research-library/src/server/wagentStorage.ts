@@ -1336,13 +1336,18 @@ export function createWagentStorageMethods(deps: {
       const nextRules = [...ruleByCat.values()];
 
       const nextFormat: IntelDigestFormatRecord = {
+        ...current.digestFormat,
+        ...(input.patch.digestFormatPatch?.strictFocus !== undefined
+          ? { strictFocus: input.patch.digestFormatPatch.strictFocus }
+          : {}),
+        ...(input.patch.digestFormatPatch?.excludedTopics
+          ? { excludedTopics: input.patch.digestFormatPatch.excludedTopics }
+          : {}),
         style: input.patch.digestFormatPatch?.style ?? current.digestFormat.style,
         language: input.patch.digestFormatPatch?.language ?? current.digestFormat.language,
         includeWhyItMatters:
-          input.patch.digestFormatPatch?.includeWhyItMatters ??
-          current.digestFormat.includeWhyItMatters,
-        maxItemsPerRun:
-          input.patch.digestFormatPatch?.maxItemsPerRun ?? current.digestFormat.maxItemsPerRun,
+          input.patch.digestFormatPatch?.includeWhyItMatters ?? current.digestFormat.includeWhyItMatters,
+        maxItemsPerRun: input.patch.digestFormatPatch?.maxItemsPerRun ?? current.digestFormat.maxItemsPerRun,
       };
 
       const nextInstanceId =

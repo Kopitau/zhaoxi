@@ -851,3 +851,13 @@
     grid-column: 1/-1;
   }
 }
+
+.catalog-picker {
+  margin: 14px 0;
+  padding: 12px;
+  background: var(--bg-soft);
+  border-radius: var(--radius);
+}
+.catalog-picker summary { cursor: pointer; font-weight: 600; }
+.catalog-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.catalog-grid .btn { white-space: normal; text-align: left; }

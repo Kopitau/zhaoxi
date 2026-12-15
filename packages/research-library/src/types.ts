@@ -407,6 +407,8 @@ export interface UpsertLibraryFeedInput {
   readonly enabled?: boolean | undefined;
   readonly intervalMinutes?: number | undefined;
   readonly maxItemsPerRun?: number | undefined;
+        readonly strictFocus?: boolean | undefined;
+        readonly excludedTopics?: readonly string[] | undefined;
   readonly autoSummarize?: boolean | undefined;
   readonly aiInstanceId?: string | null | undefined;
   readonly aiModel?: string | null | undefined;
@@ -613,6 +615,8 @@ export interface IntelCategoryRuleRecord {
 }
 
 export interface IntelDigestFormatRecord {
+  readonly strictFocus?: boolean;
+  readonly excludedTopics?: readonly string[];
   readonly style: IntelDigestStyle;
   readonly language: IntelDigestLanguage;
   readonly includeWhyItMatters: boolean;
@@ -648,6 +652,8 @@ export interface IntelProfilePatchRecord {
         readonly language?: IntelDigestLanguage | undefined;
         readonly includeWhyItMatters?: boolean | undefined;
         readonly maxItemsPerRun?: number | undefined;
+        readonly strictFocus?: boolean | undefined;
+        readonly excludedTopics?: readonly string[] | undefined;
       }
     | undefined;
   readonly preferredInstanceId?: string | null | undefined;

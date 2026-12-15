@@ -1160,3 +1160,28 @@ describe("DeepRead document processing", () => {
     }
   });
 });
+
+it("recovers missing rows at the final batch split without translating completed rows again", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zx-rescue-"));
+  const { db, reading, close } = openReading(dir, async (input) => {
+    const prompt = input.stdinText!;
+    const stdout = prompt.includes('"translations"')
+      ? JSON.stringify({ translations: [{ idx: 0, translation: "有效的批量译文" }] })
+      : "补齐这一段的译文";
+    return { exitCode: 0, stdout, stderr: "" };
+  });
+  try {
+    const item = db.saveEntry({
+      kind: "note",
+      title: "Partial wave",
+      body: Array.from({ length: 8 }, (_, i) => "Research paper paragraph number " + i + ".").join("\n\n"),
+    });
+    expect((await reading.pretranslateEntry(item.id)).translatedCount).toBe(8);
+    expect(reading.getDocumentView(item.id)?.paragraphs.some((p) => p.translation.includes("补齐"))).toBe(
+      true,
+    );
+  } finally {
+    close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

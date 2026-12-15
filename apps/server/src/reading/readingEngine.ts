@@ -1,3 +1,4 @@
+import { focusReason } from "../../../../packages/research-library/src/intake.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -1019,6 +1020,24 @@ function resolveArxivPdfUrl(url: string): string | null {
     );
     if (paper) return "https://arxiv.org/pdf/" + paper[1];
   }
+  if (
+    parsed.hostname === "openreview.net" &&
+    parsed.pathname === "/forum" &&
+    /^[a-zA-Z0-9_-]+$/.test(parsed.searchParams.get("id") ?? "")
+  )
+    return "https://openreview.net/pdf?id=" + parsed.searchParams.get("id");
+  if (parsed.hostname === "openaccess.thecvf.com" && parsed.pathname.includes("/html/"))
+    return (
+      "https://openaccess.thecvf.com" +
+      parsed.pathname.replace("/html/", "/papers/").replace(/\.html$/, ".pdf")
+    );
+  if (parsed.hostname === "proceedings.mlr.press") {
+    const m = /^\/(v\d+)\/([a-z0-9-]+)\.html$/i.exec(parsed.pathname);
+    if (m)
+      return (
+        "https://raw.githubusercontent.com/mlresearch/" + m[1] + "/main/assets/" + m[2] + "/" + m[2] + ".pdf"
+      );
+  }
   return /\.pdf$/iu.test(parsed.pathname) ? url : null;
 }
 
@@ -1292,7 +1311,7 @@ export class ReadingEngine {
         let entry: LibraryEntry | null;
         if (job.kind === "intel") {
           const item = this.db.getIntelItem(job.id);
-          if (!item || item.dismissed || item.filteredOut) {
+          if (!item || item.dismissed || item.filteredOut || focusReason(item, this.db.getIntelProfile())) {
             this.db.jobs.remove(job.kind, job.id);
             continue;
           }
@@ -1428,7 +1447,7 @@ export class ReadingEngine {
           // A paper without a downloadable PDF can still have a complete HTML version.
         }
       }
-      const source = pdfUrl ? pdfUrl.replace("/pdf/", "/abs/") : url;
+      const source = pdfUrl?.startsWith("https://arxiv.org/pdf/") ? pdfUrl.replace("/pdf/", "/abs/") : url;
       const fetched = await fetchWebArticle(source, options);
       signal.throwIfAborted();
       if (isPlaceholderArticle(fetched.body)) throw new Error("此地址未返回可用正文，请稍后重试。");
@@ -1921,6 +1940,8 @@ export class ReadingEngine {
           }
         }
       }
+      // Bounded recovery when even the final split returns only part of a batch.
+      let singleRetries = 4;
       const translateBatch = async (wave: typeof pending, depth: number): Promise<number> => {
         signal.throwIfAborted();
         const waveTextLower = wave.map((p) => p.original.toLowerCase()).join("\n");
@@ -1979,6 +2000,12 @@ export class ReadingEngine {
           for (const paragraph of groups.get(hash) ?? [target]) save(paragraph, translated, hash);
         }
         if (!missing.length) return 0;
+        if (depth === 2 && wave.length > 1 && singleRetries >= missing.length && translations.size) {
+          singleRetries -= missing.length;
+          let failed = 0;
+          for (const paragraph of missing) failed += await translateBatch([paragraph], depth + 1);
+          return failed;
+        }
         if (depth >= 2 || (depth > 0 && wave.length === 1)) {
           return missing.reduce((n, p) => n + (groups.get(sourceHash(p.original))?.length ?? 1), 0);
         }
@@ -1990,7 +2017,7 @@ export class ReadingEngine {
       };
 
       let emptyWaves = 0;
-      for (let offset = 0; offset < pending.length;) {
+      for (let offset = 0; offset < pending.length; ) {
         const wave: typeof pending = [];
         let size = 0;
         while (offset < pending.length && wave.length < 8) {

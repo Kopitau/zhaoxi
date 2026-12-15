@@ -1,3 +1,4 @@
+import { focusReason } from "../../../packages/research-library/src/intake.ts";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -191,7 +192,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.3.2",
+          version: "0.4.0",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -289,7 +290,16 @@ export async function startWagentHttpServer(
         if (!Number.isSafeInteger(offset) || offset < 0)
           throw new LibraryValidationError("offset", "无效的起始位置。");
         const items = runtime.db.listIntelItems({ category, limit: 180, offset, includeDismissed: true });
-        sendJson(res, 200, { ...state, items, more: items.length === 180 });
+        const itemsForView = items.map((item) => {
+          const reason = focusReason(item, state.profile);
+          return !item.filteredOut && reason ? { ...item, filteredOut: true, filterReason: reason } : item;
+        });
+        sendJson(res, 200, {
+          ...state,
+          cloudFocus: runtime.vpsSync.getSharedFocus(),
+          items: itemsForView,
+          more: items.length === 180,
+        });
         return;
       }
 

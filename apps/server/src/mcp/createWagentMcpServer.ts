@@ -30,7 +30,7 @@ function extractTranslationFromAnalysis(analysisJson: string | null | undefined)
 export function createWagentMcpServer(runtime: WagentRuntime): McpServer {
   const server = new McpServer({
     name: "wagent-research",
-    version: "0.3.2",
+    version: "0.4.0",
   });
 
   // 1. Search library entries (papers, blogs, books, notes)

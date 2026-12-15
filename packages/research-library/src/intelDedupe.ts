@@ -49,3 +49,18 @@ export function preferredIntelItem<T extends IntelCandidate>(a: T, b: T): T {
   if (a.fetchedAt !== b.fetchedAt) return a.fetchedAt > b.fetchedAt ? a : b;
   return a.id <= b.id ? a : b;
 }
+
+// Display identity is independent of the per-feed ingestion key and its history.
+export function storyKey(item: IntelIdentity): string {
+  if (!item.url) return canonicalIntelKey(item);
+  const key = canonicalIntelKey({ ...item, portalId: "" });
+  const [, kind, value] = JSON.parse(key);
+  if (kind === "arxiv") return "arxiv:" + value.replace(/v\d+$/i, "");
+  if (kind === "url") {
+    const u = new URL(value);
+    if (/^(?:dx\.)?doi\.org$/i.test(u.hostname)) return "doi:" + u.pathname.toLowerCase();
+    if (u.hostname === "openreview.net" && u.searchParams.get("id"))
+      return "openreview:" + u.searchParams.get("id");
+  }
+  return key;
+}
