@@ -37,8 +37,7 @@ export function canonicalIntelKey(item: IntelIdentity): string {
 
 function itemQuality(item: IntelCandidate): number {
   const title = /\p{Script=Han}/u.test(item.title);
-  const digest =
-    item.digestBullets.length > 0 && item.digestBullets.every((b) => /\p{Script=Han}/u.test(b));
+  const digest = item.digestBullets.length > 0 && item.digestBullets.every((b) => /\p{Script=Han}/u.test(b));
   return (title && digest ? 8 : 0) + (item.savedEntryId ? 4 : 0) + (title ? 2 : 0) + (digest ? 1 : 0);
 }
 
@@ -63,4 +62,33 @@ export function storyKey(item: IntelIdentity): string {
       return "openreview:" + u.searchParams.get("id");
   }
   return key;
+}
+
+// Select content only from eligible records. Saved files and read/dismiss state
+// belong to the whole story even when a feed alias has been filtered.
+export function mergeStory<
+  T extends IntelCandidate & {
+    filteredOut: boolean;
+    dismissed: boolean;
+    openedAt?: string | null;
+    matchedFocus: readonly string[];
+    originalTitle?: string | null;
+  },
+>(group: readonly T[]): T {
+  const eligible = group.filter((it) => !it.filteredOut);
+  const shown = eligible.length ? eligible : group;
+  const best = shown.reduce(preferredIntelItem);
+  return {
+    ...best,
+    openedAt: best.openedAt ?? group.find((it) => it.openedAt)?.openedAt ?? null,
+    savedEntryId: best.savedEntryId ?? group.find((it) => it.savedEntryId)?.savedEntryId ?? null,
+    dismissed: group.some((it) => it.dismissed),
+    filteredOut: !eligible.length,
+    matchedFocus: [...new Set(shown.flatMap((it) => it.matchedFocus))],
+    originalTitle:
+      best.originalTitle ??
+      shown.find((it) => it.originalTitle)?.originalTitle ??
+      shown.find((it) => !/[\u3400-\u9fff]/.test(it.title))?.title ??
+      null,
+  };
 }

@@ -1,0 +1,225 @@
+.dr-root .md-bar {
+  flex: none;
+  height: 48px;
+  background: var(--sheet);
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  overflow-x: auto;
+}
+html[data-desktop="mac"] .md-bar {
+  padding-left: 86px;
+}
+.md-layout {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  position: relative;
+}
+.md-outline {
+  flex: 0 0 clamp(206px, 20vw, 296px);
+  background: var(--sheet);
+  border-right: 1px solid var(--rule);
+  padding: 22px 12px;
+  overflow: auto;
+  color: var(--subtle);
+  font: 13px/1.65 var(--font-sans);
+}
+.md-outline strong {
+  display: block;
+  margin: 0 8px 12px;
+  color: var(--ink);
+}
+.dr-root .md-outline button {
+  width: 100%;
+  display: block;
+  padding: 7px 8px;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+.md-outline button:hover {
+  background: var(--tint);
+  color: var(--brand);
+}
+.md-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  scroll-padding-top: 32px;
+}
+.md-prose {
+  max-width: 820px;
+  padding: clamp(24px, 5vw, 64px) clamp(20px, 4vw, 48px) 25vh;
+  margin: auto;
+  font: var(--body-size) / var(--dr-lines) var(--prose-font);
+  overflow-wrap: anywhere;
+}
+.md-prose :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.6em 0 0.65em;
+  line-height: 1.45;
+  letter-spacing: -0.015em;
+}
+.md-prose h1 {
+  font-size: 1.88em;
+}
+.md-prose h2 {
+  font-size: 1.42em;
+  padding-bottom: 0.33em;
+  border-bottom: 1px solid var(--rule);
+}
+.md-prose h3 {
+  font-size: 1.2em;
+}
+.md-prose > :first-child {
+  margin-top: 0;
+}
+.md-prose p {
+  margin: 0.8em 0;
+}
+.md-prose a {
+  color: var(--brand);
+  text-underline-offset: 3px;
+  text-decoration: underline;
+}
+.md-prose :is(ol, ul) {
+  padding-inline-start: 1.6em;
+}
+.md-prose li + li {
+  margin-top: 0.3em;
+}
+.md-prose blockquote {
+  background: var(--soft);
+  border-left: 3px solid var(--brand);
+  margin: 1.2em 0;
+  padding: 0.15em 1em;
+}
+.md-prose hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 2em 0;
+}
+.md-prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1em auto;
+}
+.md-alt {
+  font: 13px var(--font-sans);
+  color: var(--subtle);
+}
+.md-prose :is(.md-table, .katex-display) {
+  overflow-x: auto;
+  max-width: 100%;
+  padding: 5px 0;
+}
+.md-prose table {
+  border-collapse: collapse;
+  font: 0.9em/1.65 var(--font-sans);
+  width: 100%;
+  min-width: max-content;
+}
+.md-prose :is(td, th) {
+  border: 1px solid var(--rule);
+  padding: 9px 14px;
+}
+.md-prose th {
+  background: var(--soft);
+  text-align: left;
+}
+.md-prose code {
+  font: 0.88em/1.7 var(--font-mono);
+  background: var(--soft);
+  padding: 0.12em 0.3em;
+  border-radius: 4px;
+}
+.md-code {
+  margin: 1.4em 0;
+  background: var(--soft);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.md-code .md-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--subtle);
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--rule);
+  font: 13px var(--font-sans);
+}
+.md-code pre {
+  margin: 0;
+  overflow: auto;
+  padding: 16px;
+  line-height: 1.5;
+}
+.md-code pre code {
+  background: none;
+  padding: 0;
+  font-size: 14px;
+}
+.md-code details {
+  font: 13px/1.6 var(--font-sans);
+  padding: 8px 14px;
+}
+.md-code summary {
+  cursor: pointer;
+}
+.md-code .hljs-comment {
+  color: var(--subtle);
+  font-style: italic;
+}
+.md-code :is(.hljs-keyword, .hljs-literal, .hljs-number) {
+  color: #884283;
+}
+.md-code :is(.hljs-string, .hljs-attr) {
+  color: #21614c;
+}
+.md-code :is(.hljs-title, .hljs-built_in) {
+  color: #285798;
+}
+.theme-dark .md-code :is(.hljs-keyword, .hljs-literal, .hljs-number) {
+  color: #ebafe1;
+}
+.theme-dark .md-code :is(.hljs-string, .hljs-attr) {
+  color: #b6dcb2;
+}
+.theme-dark .md-code :is(.hljs-title, .hljs-built_in) {
+  color: #a6cbff;
+}
+.md-prose .footnotes {
+  border-top: 1px solid var(--rule);
+  margin-top: 40px;
+  font-size: 0.9em;
+}
+.md-prose .footnotes h2 {
+  font-size: 1em;
+  margin-top: 18px;
+  border: 0;
+}
+.md-editor {
+  flex: 1;
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.85 var(--font-mono);
+  border: 0;
+  resize: none;
+  padding: 30px max(24px, calc((100% - 860px) / 2));
+  outline-offset: -2px;
+}
+@media (max-width: 900px) {
+  .md-outline {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 2;
+    width: min(270px, 78%);
+    box-shadow: var(--shade);
+  }
+  .md-bar .dr-ztitle {
+    display: none;
+  }
+  .md-bar button {
+    flex: none;
+  }
+}

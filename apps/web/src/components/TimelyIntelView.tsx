@@ -25,9 +25,9 @@ import { wagentApi, requestJson, type IntelBootstrap, type IntelItem, type JobSt
 import {
   canonicalIntelKey as legacyKey,
   storyKey as canonicalIntelKey,
-  preferredIntelItem,
+  mergeStory,
 } from "../../../../packages/research-library/src/intelDedupe.ts";
-import { focusReason } from "../../../../packages/research-library/src/intake.ts";
+import { focusReason, conferenceOf } from "../../../../packages/research-library/src/intake.ts";
 import { Dialog, Notice, errorText } from "./Dialog.tsx";
 import type { HandoffPayload } from "./HandoffModal.tsx";
 import { Director, PortalManager } from "./IntelControls.tsx";
@@ -146,6 +146,10 @@ function matchesFocus(item: IntelItem, topic: string) {
   return terms.some((t) => corpus.toLowerCase().includes(t.toLowerCase()));
 }
 
+function filterKey(item: IntelItem) {
+  const edition = conferenceOf(item);
+  return edition ? "conference:" + edition : item.portalId;
+}
 function mergeIntel(items: readonly IntelItem[]) {
   const groups = new Map<string, IntelItem[]>();
   for (const item of items) {
@@ -160,16 +164,7 @@ function mergeIntel(items: readonly IntelItem[]) {
       merged.push(group[0]!);
       continue;
     }
-    const best = group.reduce(preferredIntelItem);
-    merged.push({
-      ...best,
-      openedAt: group.find((item) => item.openedAt)?.openedAt ?? null,
-      savedEntryId: best.savedEntryId || group.find((item) => item.savedEntryId)?.savedEntryId || null,
-      dismissed: group.some((item) => item.dismissed),
-      filteredOut: group.every((item) => item.filteredOut),
-      matchedFocus: [...new Set(group.flatMap((item) => item.matchedFocus))],
-      originalTitle: best.originalTitle ?? group.find((item) => !isChinese(item))?.title,
-    });
+    merged.push(mergeStory(group));
   }
   return { merged, groups };
 }
@@ -295,9 +290,7 @@ export function TimelyIntelView({
           it.title + " " + (it.originalTitle ?? ""),
         );
       case "conference":
-        return (groups.get(canonicalIntelKey(it)) ?? [it]).some((alias) =>
-          /^(ICLR|ICML|CVPR) \d{4}$/.test(alias.portalName),
-        );
+        return (groups.get(canonicalIntelKey(it)) ?? [it]).some((alias) => !!conferenceOf(alias));
 
       case "unread":
         return !it.openedAt;
@@ -313,7 +306,10 @@ export function TimelyIntelView({
       (it) =>
         (matches(it, folder) ||
           (folder === "unread" && it.id === selected && !it.dismissed && !it.filteredOut)) &&
-        (!source || groups.get(canonicalIntelKey(it))?.some((alias) => alias.portalId === source)) &&
+        (!source ||
+          groups
+            .get(canonicalIntelKey(it))
+            ?.some((alias) => filterKey(alias) === source || alias.portalId === source)) &&
         matchesFocus(it, topic) &&
         (!lower ||
           [
@@ -363,10 +359,13 @@ export function TimelyIntelView({
   const sourceOptions = useMemo(
     () => [
       ...new Map(
-        inbox.flatMap((i) => groups.get(canonicalIntelKey(i)) ?? [i]).map((i) => [i.portalId, i.portalName]),
+        inbox
+          .flatMap((i) => groups.get(canonicalIntelKey(i)) ?? [i])
+          .filter((i) => folder !== "conference" || conferenceOf(i))
+          .map((i) => [filterKey(i), conferenceOf(i) ?? i.portalName] as const),
       ),
     ],
-    [inbox, groups],
+    [inbox, groups, folder],
   );
   const title = [...folders, ...categories].find((c) => c.id === folder)?.name ?? "全部资讯";
   useEffect(() => {
@@ -439,14 +438,19 @@ export function TimelyIntelView({
     setOpening({ id: item.id, original });
     setMessage(null);
     try {
-      const result = await wagentApi.openIntelInDeepRead(item.id);
+      const aliases = groups.get(canonicalIntelKey(item)) ?? [item];
+      const owner = item.savedEntryId
+        ? aliases.find((it) => it.savedEntryId === item.savedEntryId)
+        : undefined;
+      const result = await wagentApi.openIntelInDeepRead(owner?.id ?? item.id);
+      if (owner && owner.id !== item.id) void change(item, { markOpened: true });
       setSelected(item.id);
       setData(
         (prev) =>
           prev && {
             ...prev,
             items: prev.items.map((it) =>
-              it.id === item.id
+              it.id === (owner?.id ?? item.id)
                 ? {
                     ...it,
                     savedEntryId: result.entry.id,
@@ -937,7 +941,7 @@ export function TimelyIntelView({
                         ))}
                     </details>
                   )}
-                  {/^ICLR 2026 · Accept/.test(current.rawExcerpt) && (
+                  {/^ICLR \d{4} · Accept/.test(current.rawExcerpt) && (
                     <p className="help-text">{current.rawExcerpt}</p>
                   )}
                   <h2>{display(current.title)}</h2>

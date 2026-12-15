@@ -42,6 +42,66 @@ describe("standalone desktop service", () => {
       body: JSON.stringify(body),
     });
 
+  it("updates only notes at the expected revision and protects annotated paragraphs", async () => {
+    const base = await start();
+    const entry = runtime.db.saveEntry({ kind: "note", title: "笔记", body: "正文不应丢失批注。" });
+    const url = "/api/library/entries/" + entry.id;
+    const p = runtime.reading.getDocumentView(entry.id)!.paragraphs[0]!;
+    runtime.reading.saveManualTranslation({
+      entryId: entry.id,
+      anchor: p.anchor,
+      physicalPage: 1,
+      quote: p.original,
+      note: "保留批注",
+    });
+    const put = (body: string, expectedRevision?: number) =>
+      post(base, url, { body, expectedRevision }, "PATCH");
+    expect((await put("no revision")).status).toBe(400);
+    expect((await put("更换段落", entry.revision)).status).toBe(409);
+    const changed = await put("新增标题\n\n" + entry.body, entry.revision);
+    expect(changed.status).toBe(200);
+    expect(runtime.reading.getDocumentView(entry.id)?.paragraphs.some((row) => row.note === "保留批注")).toBe(
+      true,
+    );
+    expect((await put("旧版草稿", entry.revision)).status).toBe(409);
+    expect(runtime.db.getEntry(entry.id)?.body).toContain("新增标题");
+    const web = runtime.db.saveEntry({
+      kind: "web",
+      title: "Web",
+      body: "Original",
+      url: "https://example.org/paper",
+    });
+    expect(
+      (
+        await post(
+          base,
+          "/api/library/entries/" + web.id,
+          { body: "edit", expectedRevision: web.revision },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(400);
+  });
+
+  it("prevents source edits from breaking both primary and secondary answer citations", async () => {
+    const base = await start();
+    const entry = runtime.db.saveEntry({ kind: "note", title: "引用", body: "首段证据。\n\n第二段证据。" });
+    const [a, b] = runtime.reading.getDocumentView(entry.id)!.paragraphs;
+    runtime.db.upsertReadingQuestion({
+      entryId: entry.id,
+      physicalPage: 1,
+      anchor: a!.anchor,
+      question: "证据？",
+      answer: "参见原文",
+      sourcesJson: JSON.stringify([{ anchor: b!.anchor }]),
+    });
+    const patch = (body: string) =>
+      post(base, "/api/library/entries/" + entry.id, { body, expectedRevision: entry.revision }, "PATCH");
+    expect((await patch("首段证据。")).status).toBe(409);
+    expect((await patch("新段落。\n\n第二段证据。")).status).toBe(409);
+    expect((await patch(entry.body + "\n\n新段落。")).status).toBe(200);
+  });
+
   it("keeps the personal library on loopback and rejects requests from other web pages", async () => {
     await expect(startWagentHttpServer(runtime, { host: "0.0.0.0", port: 0 })).rejects.toThrow("本机");
     const base = await start();

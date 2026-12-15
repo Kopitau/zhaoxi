@@ -1022,7 +1022,7 @@ function resolveArxivPdfUrl(url: string): string | null {
   }
   if (
     parsed.hostname === "openreview.net" &&
-    parsed.pathname === "/forum" &&
+    (parsed.pathname === "/forum" || parsed.pathname === "/pdf") &&
     /^[a-zA-Z0-9_-]+$/.test(parsed.searchParams.get("id") ?? "")
   )
     return "https://openreview.net/pdf?id=" + parsed.searchParams.get("id");
@@ -1033,6 +1033,8 @@ function resolveArxivPdfUrl(url: string): string | null {
     );
   if (parsed.hostname === "proceedings.mlr.press") {
     const m = /^\/(v\d+)\/([a-z0-9-]+)\.html$/i.exec(parsed.pathname);
+    if(m && Number(m[1]!.slice(1))<=202)
+      return "https://proceedings.mlr.press/"+m[1]+"/"+m[2]+"/"+m[2]+".pdf";
     if (m)
       return (
         "https://raw.githubusercontent.com/mlresearch/" + m[1] + "/main/assets/" + m[2] + "/" + m[2] + ".pdf"
@@ -1444,6 +1446,9 @@ export class ReadingEngine {
         } catch (error) {
           signal.throwIfAborted();
           if (error instanceof LibraryDuplicateUrlError || pdfUrl === url) throw error;
+          if (!pdfUrl.startsWith("https://arxiv.org/pdf/")) {
+            throw new Error("暂未取得会议论文 PDF，未将摘要作为全文保存。请稍后重试或导入 PDF。");
+          }
           // A paper without a downloadable PDF can still have a complete HTML version.
         }
       }
@@ -1789,28 +1794,38 @@ export class ReadingEngine {
   private async resolveIntelItem(item: IntelItemRecord, markOpened: boolean, signal: AbortSignal) {
     let entry = item.savedEntryId ? this.db.getEntry(item.savedEntryId) : null;
     entry ??= item.url ? this.db.findEntryByUrl(item.url) : null;
-    if (
-      entry?.kind === "web" &&
-      item.url &&
-      !markOpened &&
-      (isPlaceholderArticle(entry.body) ||
-        (resolveArxivPdfUrl(item.url) && entry.body.trim().length < 2_500))
-    ) {
-      const fetched = await fetchWebArticle(item.url, { ...this.fetchOptions, signal });
-      signal.throwIfAborted();
-      if (
-        isPlaceholderArticle(fetched.body) ||
-        (resolveArxivPdfUrl(item.url) && fetched.body.trim().length < 2_500)
+    if (entry?.kind === "web" && item.url) {
+      const pdf = resolveArxivPdfUrl(item.url);
+      if (pdf && pdf !== item.url && !pdf.startsWith("https://arxiv.org/pdf/")) {
+        // Keep older web notes intact. Link the downloaded PDF as a separate document.
+        const full = await this.saveUrl({
+          url: pdf,
+          title: item.title,
+          autoPretranslate: false,
+          signal,
+          tags: ["intel", item.category],
+        });
+        entry = full.entry;
+      } else if (
+        !markOpened &&
+        (isPlaceholderArticle(entry.body) || (pdf && entry.body.trim().length < 2_500))
       ) {
-        throw new Error("暂未获取完整正文，已保留原始摘要和笔记。");
+        const fetched = await fetchWebArticle(item.url, { ...this.fetchOptions, signal });
+        signal.throwIfAborted();
+        if (
+          isPlaceholderArticle(fetched.body) ||
+          (resolveArxivPdfUrl(item.url) && fetched.body.trim().length < 2_500)
+        ) {
+          throw new Error("暂未获取完整正文，已保留原始摘要和笔记。");
+        }
+        // Preserve legacy excerpts and paragraph annotations when upgrading incomplete imports.
+        this.db.upsertReadingInsight({
+          entryId: entry.id,
+          kind: "legacy_excerpt",
+          payloadJson: JSON.stringify({ body: entry.body }),
+        });
+        entry = this.db.updateEntry({ id: entry.id, expectedRevision: entry.revision, body: fetched.body });
       }
-      // Preserve legacy excerpts and paragraph annotations when upgrading incomplete imports.
-      this.db.upsertReadingInsight({
-        entryId: entry.id,
-        kind: "legacy_excerpt",
-        payloadJson: JSON.stringify({ body: entry.body }),
-      });
-      entry = this.db.updateEntry({ id: entry.id, expectedRevision: entry.revision, body: fetched.body });
     }
     if (!entry && item.url) {
       entry = (

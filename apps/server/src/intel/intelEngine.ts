@@ -1,6 +1,12 @@
-import { catalogs, parseCatalog } from "./catalog.ts";
-import { focusReason, topicScore, activeTopics } from "../../../../packages/research-library/src/intake.ts";
-import { storyKey } from "../../../../packages/research-library/src/intelDedupe.ts";
+import { catalogs, parseCatalog, collectEditions } from "./catalog.ts";
+import {
+  focusReason,
+  topicScore,
+  activeTopics,
+  conferences,
+  conferenceOf,
+} from "../../../../packages/research-library/src/intake.ts";
+import { storyKey, mergeStory } from "../../../../packages/research-library/src/intelDedupe.ts";
 import crypto from "node:crypto";
 
 import {
@@ -10,7 +16,7 @@ import {
   type ProviderId,
 } from "@wagent/model-router";
 import { z } from "zod";
-import { canonicalIntelKey, preferredIntelItem, normalizeLibraryUrl } from "@wagent/research-library";
+import { canonicalIntelKey, normalizeLibraryUrl } from "@wagent/research-library";
 import type {
   IntelBriefRecord,
   IntelCategory,
@@ -249,6 +255,8 @@ async function fetchPortalCandidates(
   options: FetchWebArticleOptions,
   profile: IntelProfileRecord,
   known: ReadonlySet<string>,
+  cursor: number,
+  partial: string[],
 ): Promise<RawPortalItem[]> {
   function select<T extends { title: string; url: string | null; rawExcerpt: string }>(rows: T[]) {
     const scored = rows
@@ -258,16 +266,38 @@ async function fetchPortalCandidates(
       }))
       .filter(({ row }) => !row.url || !known.has(row.url))
       .sort((a, b) => b.score - a.score);
-    return scored
-      .filter(
-        (x) =>
-          portal.category !== "paper" ||
-          !catalogs.has(portal.target) ||
-          !profile.digestFormat.strictFocus ||
-          x.score > 0,
-      )
-      .slice(0, portal.maxItems)
-      .map((x) => x.row);
+    const top = scored.slice(0, portal.maxItems);
+    // Keep a discovery slot for cross-language topics without dictionary matches.
+    if (top.length > 0 && top.every((x) => x.score > 0) && (top.length > 1 || cursor % 2 === 1)) {
+      const other = scored.find((x) => x.score === 0);
+      if (other) top[Math.min(top.length - 1, 1)] = other;
+    }
+    return top.map((x) => x.row);
+  }
+  if (portal.adapter === "web_index" && conferences.some((c) => c.target === portal.target)) {
+    const { latest, historic, failures } = await collectEditions(
+      portal.target,
+      portal.maxItems === 1 ? Math.floor(cursor / 2) : cursor,
+      async (url) =>
+        (await fetchPublicTextDocument(url, { ...options, maxBytes: 48 * 1024 * 1024, timeoutMs: 90000 }))
+          .text,
+      options.signal,
+    );
+    partial.push(...failures);
+    const fresh = select(latest),
+      past = select(historic);
+    const budget = portal.maxItems;
+    const reserve = budget === 1 ? cursor % 2 : Math.max(1, Math.floor(budget / 3));
+    const split = Math.min(fresh.length, budget - Math.min(reserve, past.length));
+    return [...fresh.slice(0, split), ...past.slice(0, budget - split), ...fresh.slice(split)]
+      .slice(0, budget)
+      .map((row) => ({
+        ...row,
+        portalId: portal.id,
+        portalName: conferenceOf({ ...row, portalName: "" }) ?? portal.name,
+        category: portal.category,
+        dedupeKey: makeDedupeKey(portal.id, row.url, row.title),
+      }));
   }
   if (portal.adapter === "web_index" && catalogs.has(portal.target)) {
     const doc = await fetchPublicTextDocument(portal.target, {
@@ -627,12 +657,13 @@ export class IntelEngine {
     return { userMessage, assistantMessage, appliedRevision };
   }
 
-  private groupedItems(category?: IntelCategory) {
+  private groupedItems(category?: IntelCategory, display?: IntelProfileRecord) {
     const candidates = new Map<string, IntelItemRecord[]>();
     for (let offset = 0; ; offset += 200) {
       const page = this.db.listIntelItems({ category, limit: 200, offset, includeDismissed: true });
-      for (const item of page) {
-        const key = canonicalIntelKey(item);
+      for (const row of page) {
+        const item = display && focusReason(row, display) ? { ...row, filteredOut: true } : row;
+        const key = display ? storyKey(item) : canonicalIntelKey(item);
         const aliases = candidates.get(key) ?? [];
         aliases.push(item);
         candidates.set(key, aliases);
@@ -641,38 +672,16 @@ export class IntelEngine {
     }
     const groups = new Map<string, IntelItemRecord>();
     for (const [key, aliases] of candidates) {
-      const chosen = aliases.reduce(preferredIntelItem);
-      groups.set(
-        key,
-        aliases.length === 1
-          ? chosen
-          : {
-              ...chosen,
-              originalTitle:
-                chosen.originalTitle ||
-                aliases.find((item) => item.originalTitle)?.originalTitle ||
-                aliases.find((item) => !isLikelyChinese(item.title))?.title ||
-                null,
-              savedEntryId:
-                chosen.savedEntryId ?? aliases.find((item) => item.savedEntryId)?.savedEntryId ?? null,
-              openedAt: chosen.openedAt ?? aliases.find((item) => item.openedAt)?.openedAt ?? null,
-              dismissed: aliases.some((item) => item.dismissed),
-              filteredOut: aliases.every((item) => item.filteredOut),
-            },
-      );
+      groups.set(key, aliases.length === 1 ? aliases[0]! : mergeStory(aliases));
     }
     return groups;
   }
 
   listDistinctItems(options: { category?: IntelCategory; limit: number; offset: number }) {
     const profile = this.db.getIntelProfile();
-    return [
-      ...new Map(
-        [...this.groupedItems(options.category).values()]
-          .filter((it) => !it.dismissed && !it.filteredOut && !focusReason(it, profile))
-          .map((it) => [storyKey(it), it]),
-      ).values(),
-    ].slice(options.offset, options.offset + options.limit);
+    return [...this.groupedItems(options.category, profile).values()]
+      .filter((it) => !it.dismissed && !it.filteredOut)
+      .slice(options.offset, options.offset + options.limit);
   }
 
   restoreBackgroundJobs(): void {
@@ -916,7 +925,7 @@ export class IntelEngine {
       "若来源仅含标题、链接或讨论热度，明确指出可核实的范围。不要由热度推断成果价值，也不要从标题推断未提到的研究方向。matchedFocus 只包含直接相关的已有主题，可以为空。",
       ...(profile.digestFormat.strictFocus
         ? [
-            "只选正文主题直接符合用户当前关注的资料，matchedFocus 必须逐字使用当前有效主题名。仅背景提及不算匹配。会议、机构、热度不能代替主题匹配。技术报告说明发布机构及报告内容，论文保留会议、年份与已明确的录用类型。无匹配时返回空数组。",
+            "只选正文主题直接符合用户当前关注的资料，matchedFocus 必须逐字使用当前有效主题名。仅背景提及不算匹配。会议、机构、热度不能代替主题匹配。技术报告说明发布机构及报告内容，论文保留会议、年份与已明确的录用类型。每条均须输出，不得省略。无匹配时仅将该条 matchedFocus 设为 []。",
           ]
         : []),
       "按照研究画像与分类规则对相关性打分，relevanceScore 为 0–100。仅对明确无关或营销内容设 filteredOut=true 并说明理由。",
@@ -1041,13 +1050,10 @@ export class IntelEngine {
   ): IntelBriefRecord {
     const profile = this.db.getIntelProfile();
     const limit = issue?.limit ?? Math.min(100, Math.max(1, profile.digestFormat.maxItemsPerRun));
-    const visible = [
-      ...new Map(
-        items
-          .filter((it) => !it.dismissed && !it.filteredOut && !focusReason(it, profile))
-          .map((it) => [storyKey(it), it]),
-      ).values(),
-    ];
+    const storyIds = new Set(items.map(storyKey));
+    const visible = [...this.groupedItems(undefined, profile)]
+      .filter(([key, it]) => storyIds.has(key) && !it.dismissed && !it.filteredOut)
+      .map(([, it]) => it);
     const priority = (it: IntelItemRecord) =>
       Math.max(
         0,
@@ -1159,7 +1165,20 @@ export class IntelEngine {
           const known = new Set(
             [...previousItems.values()].flatMap((i) => (i.url && i.portalId === portal.id ? [i.url] : [])),
           );
-          const rows = await fetchPortalCandidates(portal, { ...this.fetchOptions, signal }, profile, known);
+          const cursorKey = "intel:archive:" + portal.id;
+          const cursor = Number(this.db.getReadingPreference(cursorKey)) || 0;
+          // Advance on failure too, so one unavailable archive cannot block every subsequent year.
+          if (portal.adapter === "web_index" && conferences.some((c) => c.target === portal.target))
+            this.db.setReadingPreference(cursorKey, String(cursor + 1));
+          const partial: string[] = [];
+          const rows = await fetchPortalCandidates(
+            portal,
+            { ...this.fetchOptions, signal },
+            profile,
+            known,
+            cursor,
+            partial,
+          );
           signal.throwIfAborted();
           const current = this.db.getIntelPortal(portal.id);
           if (!current?.enabled || current.target !== portal.target) return;
@@ -1223,7 +1242,7 @@ export class IntelEngine {
           this.db.recordIntelPortalRun({
             id: portal.id,
             status: "ok",
-            error: null,
+            error: partial.length ? "部分届次暂不可用，已读取其他届次。" + partial.join("；") : null,
             fetchedCount: rows.length,
           });
           this.queueItems(items, options, false, revisions);

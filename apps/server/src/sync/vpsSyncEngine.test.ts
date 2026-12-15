@@ -2205,6 +2205,8 @@ it("imports only a preview of the remote interests without overwriting local cho
     excludedTopics: ["广告"],
   });
   expect(db.getIntelProfile()).toEqual(before);
+  engine.updateConfig({deviceToken:"replacement-token"});
+  expect(engine.getSharedFocus()).toBeNull();
   engine.updateConfig({ syncIntel: false });
   expect(engine.getSharedFocus()).toBeNull();
 });

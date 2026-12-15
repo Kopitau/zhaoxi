@@ -1,3 +1,22 @@
+export const conferences = [
+  {
+    venue: "ICLR",
+    target: "https://iclr.cc/",
+    legacy: "https://iclr.cc/static/virtual/data/iclr-2026-orals-posters.json",
+  },
+  { venue: "ICML", target: "https://proceedings.mlr.press/", legacy: "https://proceedings.mlr.press/v306/" },
+  {
+    venue: "CVPR",
+    target: "https://openaccess.thecvf.com/",
+    legacy: "https://openaccess.thecvf.com/CVPR2026?day=all",
+  },
+] as const;
+export function conferenceOf(item: { rawExcerpt: string; portalName: string }) {
+  return (
+    /^(ICLR|ICML|CVPR) (\d{4}) · /.exec(item.rawExcerpt)?.slice(1).join(" ") ??
+    (/^(ICLR|ICML|CVPR) \d{4}$/.test(item.portalName) ? item.portalName : null)
+  );
+}
 // Presets are opt-in. A source never adds a topic to the user's profile.
 export const sources = [
   ...["cs.AI", "cs.LG", "cs.CL", "cs.RO", "q-bio.BM", "cond-mat.mtrl-sci"].map((code) => ({
@@ -21,13 +40,9 @@ export const sources = [
     adapter: "rss" as const,
     maxItems: 8,
   })),
-  ...[
-    ["ICLR 2026", "https://iclr.cc/static/virtual/data/iclr-2026-orals-posters.json"],
-    ["ICML 2026", "https://proceedings.mlr.press/v306/"],
-    ["CVPR 2026", "https://openaccess.thecvf.com/CVPR2026?day=all"],
-  ].map(([name, target]) => ({
-    name: name!,
-    target: target!,
+  ...conferences.map(({ venue, target }) => ({
+    name: venue + " · 跨年论文集",
+    target,
     category: "paper" as const,
     adapter: "web_index" as const,
     maxItems: 8,

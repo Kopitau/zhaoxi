@@ -67,7 +67,10 @@ pub async fn desktop_update(app: AppHandle, action: String) -> Result<String, St
         }
         let text = String::from_utf8_lossy(&output.stdout);
         let mut lines = text.lines();
-        let status = lines.next().ok_or("无法读取更新信息")?.to_owned();
+        let status = lines
+            .next()
+            .ok_or("更新程序未返回结果，请检查安装目录中的 service/updater.mjs 是否为最新版本。")?
+            .to_owned();
         if status.starts_with("ready:") {
             let dir = PathBuf::from(lines.next().ok_or("安装包未就绪")?);
             if !dir.join("apply.mjs").is_file() {

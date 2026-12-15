@@ -680,3 +680,198 @@ it("strict mode removes off-topic results before full-text download and retains 
    expect(f.intel.listDistinctItems({limit:5,offset:0})).toHaveLength(1);
  }finally{f.close();}
 });
+
+it("collects current and archival ICML without excluding a custom Chinese topic before curation", async () => {
+  const f = fixture(async ({ url }) => {
+    if (url.pathname === "/")
+      return response(
+        '<li><a href="v350">Volume 350</a> Proceedings of ICML 2027</li><li><a href="v267">Volume 267</a> Proceedings of ICML 2025</li>',
+        "text/html",
+      );
+    return response(
+      '<div class="paper"><p class="title">Transformers for quantum computing</p><a href="https://proceedings.mlr.press' +
+        url.pathname +
+        'test.html">abs</a></div>',
+      "text/html",
+    );
+  });
+  try {
+    f.intel.setBackgroundPaused(true);
+    f.intel.togglePortal(f.source.id, false);
+    f.intel.upsertPortal({
+      category: "paper",
+      adapter: "web_index",
+      name: "My papers",
+      target: "https://proceedings.mlr.press/",
+      maxItems: 2,
+    });
+    f.intel.applyProfilePatch({
+      baseRevision: f.db.getIntelProfile().revision,
+      patch: {
+        summary: "测试",
+        replaceFocus: [{ label: "量子计算", weight: 1, id: "quantum", expiresAt: null }],
+        digestFormatPatch: { strictFocus: true },
+      },
+    });
+    await f.intel.refresh();
+    expect(
+      f.db
+        .listIntelItems()
+        .map((i) => i.portalName)
+        .sort(),
+    ).toEqual(["ICML 2025", "ICML 2027"]);
+    expect(f.intel.listDistinctItems({ limit: 10, offset: 0 })).toHaveLength(0);
+    await f.intel.refresh();
+    expect(f.db.listIntelItems()).toHaveLength(2);
+  } finally {
+    f.close();
+  }
+});
+it("does not save a CVPR abstract as full text after PDF failure", async () => {
+  const f = fixture(async ({ url }) => {
+    if (url.pathname.includes("/papers/")) throw Error("offline");
+    return response("Abstract. We present new results. Download PDF");
+  });
+  try {
+    const url = "https://openaccess.thecvf.com/content/CVPR2027/html/demo.html";
+    await expect(f.reading.saveUrl({ url })).rejects.toThrow("会议论文 PDF");
+    expect(f.db.findEntryByUrl(url)).toBeNull();
+  } finally {
+    f.close();
+  }
+});
+
+it("migrates old conference presets once without losing IDs, enabled flags, limits or saved papers", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zx-venue-"));
+  const dbPath = path.join(dir, "library.sqlite");
+  let db = openLibraryDatabase({ dbPath });
+  try {
+    db.ensureIntelSeeded();
+    const p = db.upsertIntelPortal({
+      name: "ICML 2026",
+      target: "https://proceedings.mlr.press/v306/",
+      adapter: "web_index",
+      category: "paper",
+      enabled: false,
+      maxItems: 7,
+    });
+    const [item] = db.upsertIntelItems([
+      {
+        portalName: p.name,
+        portalId: p.id,
+        category: "paper",
+        title: "Published",
+        url: "https://proceedings.mlr.press/v306/old.html",
+        dedupeKey: "old",
+        rawExcerpt: "ICML 2026 · PMLR 306",
+        author: null,
+        publishedAt: null,
+        fetchedAt: "2026-03-01",
+        matchedFocus: [],
+        whyItMatters: "",
+        digestBullets: [],
+        relevanceScore: 85,
+        filteredOut: false,
+        filterReason: null,
+      },
+    ]);
+    db.updateIntelItemState({ id: item!.id, markOpened: true });
+    db.close();
+    db = openLibraryDatabase({ dbPath });
+    db.ensureIntelSeeded();
+    expect(db.getIntelPortal(p.id)).toMatchObject({
+      enabled: false,
+      maxItems: 7,
+      target: "https://proceedings.mlr.press/",
+    });
+    expect(db.getIntelItem(item!.id)).toMatchObject({
+      portalName: "ICML 2026",
+      openedAt: expect.any(String),
+    });
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("visits all four archive years with a single-paper budget", async () => {
+  const f = fixture(async ({ url }) => {
+    if (url.pathname === "/")
+      return response(
+        [2028, 2027, 2026, 2025, 2024]
+          .map((y) => '<li><a href="v' + y + '">Volume ' + y + "</a> Proceedings of ICML " + y + "</li>")
+          .join(""),
+        "text/html",
+      );
+    return response(
+      Array.from(
+        { length: 10 },
+        (_, i) =>
+          '<div class="paper"><p class="title">Test ' +
+          i +
+          '</p><a href="https://proceedings.mlr.press' +
+          url.pathname +
+          i +
+          '.html">abs</a></div>',
+      ).join(""),
+      "text/html",
+    );
+  });
+  try {
+    f.intel.setBackgroundPaused(true);
+    f.intel.togglePortal(f.source.id, false);
+    f.intel.upsertPortal({
+      category: "paper",
+      adapter: "web_index",
+      name: "ICML",
+      target: "https://proceedings.mlr.press/",
+      maxItems: 1,
+    });
+    for (let n = 0; n < 8; n++) await f.intel.refresh();
+    const years = f.db.listIntelItems().map((i) => i.portalName);
+    expect(years).toHaveLength(8);
+    expect(new Set(years).size).toBe(5);
+  } finally {
+    f.close();
+  }
+});
+
+it("retries a legacy OpenReview abstract as a PDF on explicit open without deleting the old note", async () => {
+  const f = fixture(async ({ url }) => response("pdf bytes", "application/pdf"));
+  try {
+    const url = "https://openreview.net/forum?id=abc";
+    const old = f.db.saveEntry({ kind: "web", title: "Demo", url, body: "Abstract", note: "Keep me" });
+    const [item] = f.db.upsertIntelItems([
+      {
+        portalId: f.source.id,
+        portalName: "ICLR 2025",
+        category: "paper",
+        title: "Demo",
+        url,
+        dedupeKey: "openreview",
+        rawExcerpt: "Demo",
+        author: null,
+        publishedAt: null,
+        fetchedAt: "2026-01-01",
+        matchedFocus: [],
+        whyItMatters: "",
+        digestBullets: [],
+        relevanceScore: 90,
+        filteredOut: false,
+        filterReason: null,
+      },
+    ]);
+    f.db.updateIntelItemState({ id: item!.id, savedEntryId: old.id });
+    f.reading.setBackgroundPaused(true);
+    const pdf = f.db.saveEntry({ kind: "pdf", title: "full paper", pageCount: 1 });
+    const ingest = vi.spyOn(f.reading, "ingestPdfBuffer").mockResolvedValue(pdf);
+    const opened = await f.reading.openIntelInDeepRead(item!.id);
+    expect(ingest).toHaveBeenCalledWith(
+      expect.objectContaining({ url: "https://openreview.net/pdf?id=abc" }),
+    );
+    expect(opened.entry.id).toBe(pdf.id);
+    expect(f.db.getEntry(old.id)?.note).toBe("Keep me");
+  } finally {
+    f.close();
+  }
+});

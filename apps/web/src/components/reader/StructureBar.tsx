@@ -158,6 +158,7 @@ function Choice<T extends string | number>({
 
 export function StructureBar({
   doc,
+  onMarkdown,
   mode,
   onMode,
   settings,
@@ -190,6 +191,7 @@ export function StructureBar({
   onLegacy,
 }: {
   doc: DocumentView;
+  onMarkdown?: (()=>void) | undefined;
   returnLabel?: string;
   mode: ReadingMode;
   onMode: (mode: ReadingMode) => void;
@@ -376,6 +378,7 @@ export function StructureBar({
         <strong className="dr-ztitle" title={doc.entry.title}>
           {book ? shortBookTitle(doc.entry.title) : doc.entry.title}
         </strong>
+        {onMarkdown && <button className="dr-tool" onClick={onMarkdown}>Markdown 原版</button>}
         <PageField book={book} page={point.page} total={doc.totalPages} onJump={onJump} />
         {hasPdf && (
           <div className="dr-segments dr-modes" role="group" aria-label="阅读模式">

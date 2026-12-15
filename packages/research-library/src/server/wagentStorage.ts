@@ -1,3 +1,4 @@
+import { conferences } from "../intake.ts";
 import * as NodeCrypto from "node:crypto";
 import type * as NodeSqlite from "node:sqlite";
 
@@ -858,6 +859,12 @@ export function createWagentStorageMethods(deps: {
       | { readonly count: number }
       | undefined;
     if (Number(revCheck?.count ?? 0) > 0) {
+      // Upgrade only the original presets. Keep IDs, enabled flags, caps and all historical rows.
+      for (const { venue, target, legacy } of conferences) {
+        db.prepare(
+          "UPDATE intel_portals SET target=?,name=CASE WHEN name=? THEN ? ELSE name END WHERE adapter='web_index' AND category='paper' AND target=?",
+        ).run(target, venue + " 2026", venue + " · 跨年论文集", legacy);
+      }
       intelSeeded = true;
       return;
     }
@@ -1606,7 +1613,7 @@ export function createWagentStorageMethods(deps: {
           JSON.stringify(item.digestBullets.slice(0, 12).map((b) => b.slice(0, 600))),
           item.whyItMatters.slice(0, 1_000),
           item.relevanceScore,
-          JSON.stringify(item.matchedFocus.slice(0, 16).map((m) => m.slice(0, 120))),
+          JSON.stringify(item.matchedFocus.slice(0, 16).map((m) => m.slice(0, 200))),
           item.filteredOut ? 1 : 0,
           item.filterReason ? item.filterReason.slice(0, 300) : null,
         );

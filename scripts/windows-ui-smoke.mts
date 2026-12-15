@@ -193,6 +193,8 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
     }
     if (
       req.method() !== "GET" &&
+      !(req.method()==="POST" && url.pathname==="/api/library/import-markdown") &&
+      !(req.method()==="PATCH" && /^\/api\/library\/entries\/[^/]+$/.test(url.pathname)) &&
       !/^\/api\/(?:library\/(?:upload-(?:epub|pdf)|entries\/[^/]+\/position)|study|intel\/items\/[^/]+)$/u.test(
         url.pathname,
       )
@@ -521,6 +523,25 @@ async function run({ width, height, scale }: (typeof profiles)[number]) {
       await checkWorkbench("12c-restored");
     }
     await click(button("关闭工作台"));
+    await click(button("返回书库"));
+    await page.locator(".dr-open-entry").first().waitFor();
+    step = "Markdown import";
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "学习资料.md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from(
+        "# 光学笔记\n\n## 观察与记录\n\n观察 $x^2$ 的变化。\n\n| 试验 | 计数 |\n| --- | --- |\n| A | 8 |\n\n```python\nprint(42)\n```",
+      ),
+    });
+    await page.locator(".md-prose table").waitFor();
+    await capture("12d-markdown", true);
+    await click(button("编辑"));
+    const draft = page.getByRole("textbox", { name: "Markdown 源码" });
+    await draft.fill((await draft.inputValue()) + "\n\n新段落");
+    await press("Control+s");
+    await page.getByText("新段落", { exact: true }).waitFor();
+    await click(button("精读"));
+    await click(button("Markdown 原版"));
     await click(button("返回书库"));
     await page.locator(".dr-open-entry").first().waitFor();
     step = "EPUB import";

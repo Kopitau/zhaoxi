@@ -143,7 +143,9 @@ async function apply(parent, app, restart) {
   }
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(self)) {
+// Windows may spell the same path differently in argv and the module URL.
+// Node's entry-point flag also works after this script is copied to apply.mjs.
+if (import.meta.main ?? ["check", "download", "apply"].includes(process.argv[2])) {
   const [, , action, ...args] = process.argv;
   try {
     if (action === "apply") await apply(...args);

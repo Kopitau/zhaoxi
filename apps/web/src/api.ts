@@ -270,6 +270,7 @@ export interface DocumentView {
     createdAt: string;
   }[];
   readonly entry: {
+    readonly body?: string;
     readonly id: string;
     readonly kind: string;
     readonly title: string;
@@ -601,10 +602,14 @@ export const wagentApi = {
       method: "POST",
       body: JSON.stringify({ url, ...(title ? { title } : {}) }),
     }),
-  importMarkdown: (title: string, body: string) =>
+  saveMarkdown: (id: string, body: string, expectedRevision: number) =>
+    requestJson<{entry:{body:string;revision:number}}>(`/api/library/entries/${encodeURIComponent(id)}`, {
+      method: "PATCH", body: JSON.stringify({body,expectedRevision}),
+    }),
+  importMarkdown: (title: string, body: string, markdown = true) =>
     requestJson<{ entry: { id: string } }>("/api/library/import-markdown", {
       method: "POST",
-      body: JSON.stringify({ title, body }),
+      body: JSON.stringify({ title, body, tags: markdown ? ["note","markdown"] : ["note","txt"] }),
     }),
   saveGlossary: (terms: readonly GlossaryTerm[]) =>
     requestJson<{ terms: GlossaryTerm[] }>("/api/reading/glossary", {

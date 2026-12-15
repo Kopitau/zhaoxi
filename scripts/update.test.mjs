@@ -34,3 +34,40 @@ test("partial install rolls back all moved files, unrelated data survives", t =>
   assert.equal(fs.readFileSync(path.join(dest,"app"),"utf8"),"new");
   assert.equal(fs.readFileSync(path.join(dest,"private"),"utf8"),"old");
 });
+
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+test("the updater runs even when Windows path representations differ", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "朝夕 更新-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const service = path.join(dir, "service");
+  fs.mkdirSync(service);
+  for (const name of ["updater.mjs", "update.pub"]) {
+    fs.copyFileSync(fileURLToPath(new URL("../apps/desktop/" + name, import.meta.url)), path.join(service, name));
+  }
+  // Keep the loader intact. Simulate a different drive-letter case only after
+  // it has loaded the script and read the public key.
+  const preload = `
+    import fs from "node:fs";
+    const read = fs.readFileSync;
+    fs.readFileSync = function(file, ...args) {
+      const bytes = read.call(this, file, ...args);
+      if (String(file).endsWith("update.pub")) {
+        const resolve = fs.realpathSync;
+        let n = 0;
+        fs.realpathSync = (p, ...args) => String(p).endsWith(".mjs")
+          ? (n++ === 0 ? "C:/App/updater.mjs" : "c:/App/updater.mjs")
+          : resolve(p, ...args);
+      }
+      return bytes;
+    };
+    globalThis.fetch = async () => ({ ok: false, status: 503 });
+  `;
+  const result = spawnSync(process.execPath, [
+    "--import", "data:text/javascript," + encodeURIComponent(preload),
+    path.join(service, "updater.mjs"), "check", "0.3.2",
+  ], { encoding: "utf8", timeout: 10000 });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /无法连接更新服务/);
+});

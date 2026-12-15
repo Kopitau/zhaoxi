@@ -202,7 +202,7 @@ export function PortalManager({ data, reload, onClose }: Props) {
             <details className="catalog-picker">
               <summary>从推荐目录添加来源</summary>
               <p className="help-text">
-                仅采集你启用的来源。论文集按主题匹配，分批收录。来源名称中的年份是会议年份。
+                仅采集你启用的来源。会议来源自动发现已公开的新一届，同时轮流补充历年论文。年份以官方目录为准。
               </p>
               {["paper", "blog"].map((category) => (
                 <section key={category}>

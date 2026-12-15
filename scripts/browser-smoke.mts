@@ -132,7 +132,7 @@ try {
     .getByRole("button", { name: /信息源管理/ })
     .click();
   await page.getByText("从推荐目录添加来源").click();
-  await button("ICLR 2026").waitFor();
+  await button("ICLR · 跨年论文集").waitFor();
   await audit("Source catalog");
   await page.keyboard.press("Escape");
   await button("采编偏好").click();
@@ -213,6 +213,96 @@ try {
   assert.equal(await page.locator(".dr-ztitle").textContent(), title);
   await audit("Focus reader");
   await button("返回书库").click();
+  const mdText = [
+    "# 数学笔记",
+    "",
+    "[跳转](#公式)",
+    "",
+    "## 公式",
+    "",
+    "$x^2$ 和脚注[^1]",
+    "",
+    "| 方法 | 结果 |",
+    "| --- | --- |",
+    "| PPO | 12 |",
+    "",
+    "```python",
+    "def square(x):",
+    "    return x*x",
+    "```",
+    "",
+    "```mermaid",
+    "graph LR",
+    "A --> B",
+    "```",
+    "",
+    "![本地配图](assets/example.png)",
+    "",
+    "![外部](https://example.org/blocked.png)",
+    "",
+    "<script>alert(1)</script>",
+    "",
+    "[^1]: 例子",
+  ].join("\n");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "数学笔记.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(mdText),
+  });
+  await page.locator(".md-prose table").waitFor();
+  await page.locator(".md-code img").waitFor();
+  assert.equal(await page.locator(".md-prose .katex").count(), 1);
+  assert.equal(await page.locator(".md-prose .hljs-keyword").first().textContent(), "def");
+  assert.equal(await page.locator(".md-prose script").count(), 0);
+  await page.getByRole("link", { name: "跳转" }).click();
+  await page.locator(".md-prose .footnotes").waitFor();
+  const mdFolder = path.join(dir, "导入的文件夹");
+  fs.mkdirSync(path.join(mdFolder, "assets"), { recursive: true });
+  fs.copyFileSync("apps/web/dist/folio.png", path.join(mdFolder, "assets", "example.png"));
+  await page.locator("input[webkitdirectory]").setInputFiles(mdFolder);
+  await page.locator('img[alt="本地配图"]').waitFor();
+  await page.waitForFunction(
+    () => document.querySelector<HTMLImageElement>('img[alt="本地配图"]')!.naturalWidth > 0,
+  );
+  await button("编辑").click();
+  const editor = page.getByRole("textbox", { name: "Markdown 源码" });
+  assert.equal(await editor.inputValue(), mdText);
+  const reloadPicker = page.waitForEvent("filechooser");
+  await button("从文件载入").click();
+  await (
+    await reloadPicker
+  ).setFiles({
+    name: "revised.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(mdText + "\n\n追加的测试段落。"),
+  });
+  await page.waitForFunction(() => document.querySelector("textarea")?.value.endsWith("追加的测试段落。"));
+  await page.keyboard.press("Escape");
+  await button("继续编辑").click();
+  await button("保存到书库").click();
+  await page.getByText("追加的测试段落。", { exact: true }).waitFor();
+  await button("精读").click();
+  await button("Markdown 原版").click();
+  await page.getByText("追加的测试段落。", { exact: true }).waitFor();
+  await button("返回书库").click();
+  await page.locator('input[type="file"]').setInputFiles(
+    ["first", "second"].map((name) => ({
+      name: name + ".md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from("# " + name + "\n\nReading material."),
+    })),
+  );
+  await page.getByText("已导入 2 / 2 份资料").waitFor();
+  fs.writeFileSync(path.join(mdFolder, "intro.md"), "# Folder note");
+  fs.writeFileSync(path.join(mdFolder, "assets", "sub.md"), "# Nested note");
+  fs.writeFileSync(path.join(mdFolder, "private.txt"), "not markdown");
+  const picker = page.waitForEvent("filechooser");
+  await button("导入目录").click();
+  await (await picker).setFiles(mdFolder);
+  await page.getByText(/将创建 2 份独立/).waitFor();
+  await button("确认导入").click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByText("Nested note", { exact: true }).first().waitFor();
   const book = buildMinimalEpubBuffer({
     title: "光的传播",
     chapters: Array.from({ length: 24 }, (_, i) => ({

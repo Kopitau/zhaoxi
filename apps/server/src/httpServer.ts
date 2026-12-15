@@ -32,7 +32,7 @@ import { updateStudy } from "./study.ts";
 
 import { dispatchCodingHandoff, discoverCodingHarnesses, type CodingHarnessTarget } from "./handoff.ts";
 import { createWagentMcpServer } from "./mcp/createWagentMcpServer.ts";
-import type { GlossaryTerm } from "./reading/readingEngine.ts";
+import { resolveReadingBlocks, extractStoredTranslation, type GlossaryTerm } from "./reading/readingEngine.ts";
 import type { WagentRuntime } from "./runtime.ts";
 import type { VpsDeviceRole, VpsSyncMode } from "./sync/vpsSyncEngine.ts";
 
@@ -192,7 +192,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.4.0",
+          version: "0.4.2",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -743,8 +743,69 @@ export async function startWagentHttpServer(
         const body = (await readJsonBody(req)) as Record<string, unknown>;
         const existing = runtime.db.getEntry(id);
         if (!existing) throw new LibraryNotFoundError(id);
+        if (
+          body.body !== undefined &&
+          (existing.kind !== "note" ||
+            typeof body.body !== "string" ||
+            !body.body.trim() ||
+            !Number.isSafeInteger(body.expectedRevision))
+        ) {
+          throw new LibraryValidationError("body", "仅允许保存有版本号的非空笔记正文。");
+        }
+        if (typeof body.body === "string") {
+          if (existing.revision !== body.expectedRevision) {
+            sendJson(res, 409, { error: "书库版本已变化。草稿已保留，请另存副本或重新打开后再编辑。" });
+            return;
+          }
+          const state = runtime.db.getReadingState(id, { includePages: true });
+          if (
+            state.pages.length ||
+            existing.tags.some((tag) => ["vps-layout-2", "vps-sync", "vps-bilingual"].includes(tag))
+          ) {
+            throw new LibraryValidationError("body", "同步版式不能直接覆盖，请另存副本。");
+          }
+          const before = resolveReadingBlocks(existing, [], state.paragraphs);
+          const after = resolveReadingBlocks({ ...existing, body: body.body }, [], state.paragraphs);
+          const citations = new Set<string>();
+          for (const question of state.questions) {
+            if (question.anchor) citations.add(question.anchor);
+            try {
+              const refs: unknown = JSON.parse(question.sourcesJson);
+              if (Array.isArray(refs))
+                for (const ref of refs) {
+                  if (typeof ref?.anchor === "string") citations.add(ref.anchor);
+                }
+            } catch {
+              /* Older answers can be plain text without structured citations. */
+            }
+          }
+          const mapped = new Map(after.blocks.map((block) => [block.anchor, block.text]));
+          if (
+            before.blocks.some(
+              (block) => citations.has(block.anchor) && mapped.get(block.anchor) !== block.text,
+            )
+          ) {
+            sendJson(res, 409, { error: "修改会使已有问答引用无法定位。请保留引用段落或另存副本。" });
+            return;
+          }
+          if (
+            [...before.used].some(
+              (row) =>
+                !after.used.has(row) &&
+                (row.note ||
+                  row.marked ||
+                  row.highlighted ||
+                  row.wkbKind ||
+                  extractStoredTranslation(row.analysisJson)?.edited),
+            )
+          ) {
+            sendJson(res, 409, { error: "修改会使已有批注或改译失去原文位置。请保留对应段落或另存副本。" });
+            return;
+          }
+        }
         const entry = runtime.db.updateEntry({
           id,
+          body: typeof body.body === "string" ? body.body : undefined,
           expectedRevision: Number(body.expectedRevision ?? existing.revision),
           title: typeof body.title === "string" ? body.title : undefined,
           note: typeof body.note === "string" ? body.note : undefined,

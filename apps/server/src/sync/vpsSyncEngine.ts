@@ -835,9 +835,9 @@ class SyncRun {
     // Cloud topics are a proposal. Never apply another machine's model, credentials or sources.
     if (this.allowPull) {
       const cloud = readSharedFocus(remote.profile);
-      const cached = this.previous("shared-focus");
+      const cached = this.previous("shared-focus:"+fingerprint(this.config.deviceToken));
       if (JSON.stringify(cloud) !== JSON.stringify(cached.value))
-        this.remember("shared-focus", { value: cloud });
+        this.remember("shared-focus:"+fingerprint(this.config.deviceToken), { value: cloud });
     }
     const previous = this.previous("intel");
     const remoteBrief = asRow(remote.brief);
@@ -3400,7 +3400,7 @@ export class VpsSyncEngine {
     )
       return null;
     const scope = fingerprint([this.config.vpsUrl, this.config.workerId]);
-    const row = parseRecord(this.db.getReadingPreference("sync:" + fingerprint([scope, "shared-focus"])));
+    const row = parseRecord(this.db.getReadingPreference("sync:" + fingerprint([scope, "shared-focus:"+fingerprint(this.config.deviceToken)])));
     const parsed = sharedFocus.safeParse(row.value);
     return parsed.success ? parsed.data : null;
   }

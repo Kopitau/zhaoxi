@@ -299,6 +299,7 @@ export function LibraryShelf({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [revision, setRevision] = useState(0);
+  const [folderFiles,setFolderFiles]=useState<File[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [modalError, setModalError] = useState("");
@@ -408,27 +409,47 @@ export function LibraryShelf({
     onOpen(id);
   }
 
-  const importFile = async (file?: File) => {
-    if (!file || busy) return;
-    setBusy(`正在导入 ${file.name}…`);
+  const importFiles = async (list: FileList | File[] | null) => {
+    const files = Array.from(list ?? []);
+    if (busy || !files.length) return;
     setError("");
+    setDelivered("");
+    const errors: string[] = [];
+    let imported = 0;
     try {
-      let result: { entry: { id: string } };
-      if (/\.pdf$/iu.test(file.name) || file.type === "application/pdf") {
-        result = await wagentApi.uploadPdfFile(file);
-      } else if (/\.epub$/iu.test(file.name) || file.type === "application/epub+zip") {
-        result = await wagentApi.uploadEpubFile(file);
-      } else if (/\.(md|markdown|txt)$/iu.test(file.name)) {
-        const body = await file.text();
-        if (!body.trim()) throw new Error("文档内容为空。");
-        const heading = /^#\s+([^\n]+)/mu.exec(body)?.[1]?.trim();
-        result = await wagentApi.importMarkdown(heading || file.name.replace(/\.[^.]+$/u, ""), body);
-      } else {
-        throw new Error("请选择 PDF、EPUB、Markdown 或 TXT 文件。");
+      for (const [index, file] of files.entries()) {
+        setBusy(`正在导入 ${index + 1} / ${files.length} · ${file.name}`);
+        try {
+          let result: { entry: { id: string } };
+          if (/\.pdf$/iu.test(file.name) || file.type === "application/pdf") {
+            result = await wagentApi.uploadPdfFile(file);
+          } else if (/\.epub$/iu.test(file.name) || file.type === "application/epub+zip") {
+            result = await wagentApi.uploadEpubFile(file);
+          } else if (/\.(md|markdown|txt)$/iu.test(file.name)) {
+            const body = await file.text();
+            if (!body.trim()) throw new Error("文档内容为空。");
+            const heading = /^# +([^\n]+)/mu.exec(body)?.[1]?.trim();
+            result = await wagentApi.importMarkdown(
+              heading || file.name.replace(/\.[^.]+$/u, ""),
+              body,
+              !/\.txt$/i.test(file.name),
+            );
+          } else throw new Error("请选择 PDF、EPUB、Markdown 或 TXT 文件。");
+          imported++;
+          if (files.length === 1) openImportedEntry(result.entry.id);
+        } catch (cause) {
+          errors.push(file.name + " · " + displayError(cause));
+        }
       }
-      openImportedEntry(result.entry.id);
-    } catch (cause) {
-      setError(displayError(cause));
+      if (files.length > 1 && imported) {
+        setQuery("");
+        setFilter("all");
+        setLimit(60);
+        setRevision((v) => v + 1);
+        setDelivered(`已导入 ${imported} / ${files.length} 份资料`);
+      }
+      if (errors.length)
+        setError(errors.slice(0, 3).join("；") + (errors.length > 3 ? `（共 ${errors.length} 项失败）` : ""));
     } finally {
       setBusy("");
       if (fileInput.current) fileInput.current.value = "";
@@ -552,6 +573,23 @@ export function LibraryShelf({
   }, [removing, undoSeconds]);
 
   const openFile = () => fileInput.current?.click();
+  function chooseMarkdownFolder() {
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.multiple = true;
+    picker.setAttribute("webkitdirectory", "");
+    picker.onchange = () => {
+      const files = Array.from(picker.files ?? []).filter(
+        (f) =>
+          /\.(md|markdown)$/i.test(f.name) &&
+          !f.webkitRelativePath.split("/").some((part) => part.startsWith(".") || part === "node_modules"),
+      );
+      if (!files.length) setError("没有找到 Markdown 文档。");
+      else setFolderFiles(files);
+    };
+    picker.click();
+  }
+
   const resume = useMemo(
     () =>
       entries
@@ -578,8 +616,7 @@ export function LibraryShelf({
       onDrop={(event) => {
         event.preventDefault();
         setDragging(false);
-        if (event.dataTransfer.files.length > 1) setError("请一次导入一个文件。");
-        else void importFile(event.dataTransfer.files[0]);
+        void importFiles(event.dataTransfer.files);
       }}
     >
       <div className="dr-library-content">
@@ -590,8 +627,9 @@ export function LibraryShelf({
               ref={fileInput}
               hidden
               type="file"
+              multiple
               accept=".pdf,.epub,.md,.markdown,.txt,application/pdf,application/epub+zip"
-              onChange={(event) => void importFile(event.target.files?.[0])}
+              onChange={(event) => void importFiles(event.target.files)}
             />
             <button
               className="btn"
@@ -604,12 +642,14 @@ export function LibraryShelf({
             >
               <Link2 size={16} /> 添加链接
             </button>
+            <button className="btn" type="button" disabled={!!busy} onClick={chooseMarkdownFolder}
+              title="批量导入文件夹中的 Markdown 文档">导入目录</button>
             <button
               className="btn btn-primary"
               type="button"
               disabled={!!busy}
               onClick={openFile}
-              title="导入 PDF、EPUB、Markdown 或 TXT"
+              title="导入 PDF、EPUB、Markdown 或 TXT，可多选"
             >
               <FileUp size={16} /> 导入文件
             </button>
@@ -814,6 +854,11 @@ export function LibraryShelf({
         </div>
       )}
 
+      {folderFiles.length>0 && <ReaderDialog title="导入 Markdown 目录" onClose={()=>setFolderFiles([])}>
+        <p>将创建 {folderFiles.length} 份独立的书库副本。重复导入会新增副本，更新旧笔记请在编辑时选择“从文件载入”。</p>
+        <ul style={{maxHeight:"35vh",overflow:"auto"}}>{folderFiles.map(f=><li key={f.webkitRelativePath||f.name}>{f.webkitRelativePath||f.name}</li>)}</ul>
+        <button className="btn btn-primary" onClick={()=>{setFolderFiles([]);void importFiles(folderFiles)}}>确认导入</button>
+      </ReaderDialog>}
       {importUrl !== null && (
         <ReaderDialog title="添加链接" busy={!!busy} onClose={() => setImportUrl(null)}>
           <form

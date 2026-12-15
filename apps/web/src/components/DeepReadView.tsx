@@ -3,6 +3,8 @@ import { bookHeadingTails } from "./reader/epubContents.ts";
 import { epubTextLabel } from "./reader/epubImages.ts";
 import { ArrowLeft, LoaderCircle, X } from "lucide-react";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -42,6 +44,7 @@ import {
 } from "./reader/reading.ts";
 
 interface ReaderProps {
+  readonly onMarkdown?: ((doc: DocumentView) => void) | undefined;
   readonly original?: boolean;
   readonly returnLabel?: string;
   readonly preferredProvider?: string;
@@ -96,6 +99,8 @@ export function DeepReadView({
   );
 }
 
+const MarkdownReader = lazy(() => import("./reader/MarkdownReader.tsx"));
+
 function OpenDocument({
   id,
   fromSync,
@@ -104,6 +109,7 @@ function OpenDocument({
 }: ReaderProps & { id: string; fromSync: boolean; onBack: () => void }) {
   const [doc, setDoc] = useState<DocumentView | null>(null);
   const [error, setError] = useState("");
+  const [markdown, setMarkdown] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
@@ -113,7 +119,18 @@ function OpenDocument({
       if (!active) return;
       try {
         const result = await wagentApi.getDocumentView(id, fromSync);
-        if (active) setDoc(result);
+        if (active) {
+          setDoc(result);
+          const entry = result.entry;
+          setMarkdown(
+            entry.kind === "note" &&
+              !!entry.body &&
+              !entry.tags.includes("txt") &&
+              (entry.tags.includes("markdown") ||
+                entry.tags.includes("harness-note") ||
+                /^(?:```|~~~|\|.+\||#{1,6} .+\n[^\n])/m.test(entry.body)),
+          );
+        }
       } catch (cause) {
         if (active) setError(displayError(cause));
       }
@@ -138,10 +155,34 @@ function OpenDocument({
     return () => window.removeEventListener("keydown", exit);
   }, [doc, onBack]);
 
+  if (doc && markdown)
+    return (
+      <Suspense fallback={<div className="dr-empty">正在排版…</div>}>
+        <MarkdownReader
+          doc={doc}
+          onBack={onBack}
+          returnLabel={props.returnLabel}
+          onRead={() => setMarkdown(false)}
+          onSaved={setDoc}
+        />
+      </Suspense>
+    );
   if (doc)
     return (
       <PdfDocument url={doc.pdfUrl}>
-        <Reader initial={doc} onBack={onBack} {...props} />
+        <Reader
+          initial={doc}
+          onMarkdown={
+            doc.entry.kind === "note" && doc.entry.body
+              ? (current) => {
+                  setDoc(current);
+                  setMarkdown(true);
+                }
+              : undefined
+          }
+          onBack={onBack}
+          {...props}
+        />
       </PdfDocument>
     );
   return (
@@ -295,6 +336,7 @@ interface SelectionPopup {
 
 function Reader({
   initial,
+  onMarkdown,
   original,
   onBack,
   preferredProvider,
@@ -731,6 +773,7 @@ function Reader({
       style={{ "--dr-zoom": settings.zoom / 100, "--dr-lines": settings.lineSpacing } as CSSProperties}
     >
       <StructureBar
+        onMarkdown={onMarkdown?()=>onMarkdown(doc):undefined}
         returnLabel={returnLabel}
         doc={doc}
         mode={mode}
