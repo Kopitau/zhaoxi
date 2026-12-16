@@ -12,6 +12,7 @@
     "mcp:stdio": "pnpm --filter @wagent/server mcp:stdio",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
+    "test:platforms": "tsx scripts/cross-platform.mts",
     "test:updates": "node --test scripts/update.test.mjs",
     "test:acceptance": "pnpm build:web && tsx scripts/browser-smoke.mts && tsx scripts/intake-smoke.mts && tsx scripts/topic-navigation-smoke.mts && tsx scripts/reader-smoke.mts && tsx scripts/pdf-range-smoke.mts && tsx scripts/knowledge-smoke.mts && tsx scripts/study-smoke.mts && tsx scripts/windows-ui-smoke.mts",
     "test:service": "pnpm build:web && node scripts/bundle-service.mjs && tsx scripts/service-smoke.mts",

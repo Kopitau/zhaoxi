@@ -73,6 +73,18 @@ pnpm build:desktop
 
 调试时可分别运行 `pnpm dev:server` 与 `pnpm dev:web`，或先 `pnpm build:web` 再启动服务。`pnpm mcp:stdio` 用于单独调试 MCP。`pnpm test:acceptance` 依次运行主界面、采编、关注主题导航、阅读、PDF 范围请求、知识、学习与 Windows 界面测试。`pnpm test:service` 启动打包后的服务，使用独立临时书库验证离线 OCR、权限、备份与恢复。
 
+### 桌面和安卓联合验收
+
+两个项目分别维护版本号和签名。准备更新时，先生成桌面签名清单、Mac 和 Windows 压缩包，再在桌面仓库运行以下命令。参数应指向独立安卓项目根目录，包含 `apps/android/gradlew` 和 `scripts/package-zhaoxi-android.py`。安卓需要 JDK 21、Android SDK、NDK 和对应的 Rust 目标。
+
+```sh
+pnpm test:platforms /path/to/native-android
+```
+
+这条命令运行桌面类型检查、单元测试、更新回滚、原生窗口与界面验收，并按签名清单核对两端压缩包。它还对照推荐来源标识，执行安卓单测、Release 构建、Lint、签名和原生库对齐检查。各组分开报告，任一组失败时返回非零。该命令只做本地构建和验证。
+
+每次迭代记录三个平台各自的版本与改动。没有更新的平台注明原因。发布前在隔离设备上检查旧版覆盖安装、数据保留和设备同步。发布后分别从 GitHub 桌面通道与已配对服务的安卓通道核对版本号和实际下载文件。Windows 模拟和安卓模拟器的结果与真机记录分开。
+
 ## Windows x64 打包与检查
 
 在原生 Windows 上安装 Rust MSVC 工具链和 Visual Studio C++ 构建工具后运行 `pnpm build:windows`。在 macOS 或 Linux 上可用 LLVM-MinGW 交叉构建，先安装 `rustup target add x86_64-pc-windows-gnu`，将 `WAGENT_LLVM_MINGW_DIR` 指向解压后的工具链根目录。交叉构建时需要 `bsdtar`。
