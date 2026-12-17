@@ -1,3 +1,7 @@
+import { isPaperItem } from "../../../packages/research-library/src/paperDigest.ts";
+import { downloadPaperPdf } from "./intel/paperReview.ts";
+import { resolveArxivPdfUrl } from "./intel/paperLinks.ts";
+import { containsCredentialLink } from "./sync/publicLinks.ts";
 import { ParagraphChangedError } from "./reading/readingEngine.ts";
 import { retainStructuralTags } from "../../../packages/research-library/src/entryTags.ts";
 import { manageBackups } from "./maintenance/backups.ts";
@@ -213,7 +217,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.5.2",
+          version: "0.6.0",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -509,6 +513,44 @@ export async function startWagentHttpServer(
         return;
       }
 
+      const paperMatch = /^\/api\/intel\/items\/([^/]+)\/paper-pdf$/u.exec(pathname);
+      if (req.method === "GET" && paperMatch?.[1]) {
+        const item = runtime.db.getIntelItem(decodeURIComponent(paperMatch[1]));
+        if (!item || !isPaperItem(item)) {
+          sendJson(res, 404, { error: "找不到论文。" });
+          return;
+        }
+        const linked = openLocalPdf(runtime.db, runtime.reading, item);
+        const entryId = linked?.id ?? item.savedEntryId;
+        if (entryId && runtime.reading.getPdfFilePath(entryId)) {
+          res.writeHead(307, {
+            location: "/api/library/entries/" + encodeURIComponent(entryId) + "/pdf",
+            "cache-control": "no-store",
+          });
+          res.end();
+          return;
+        }
+        const pdf = item.url && resolveArxivPdfUrl(item.url);
+        if (!pdf || containsCredentialLink(item.url ?? "")) {
+          sendJson(res, 404, { error: "该来源没有公开 PDF。" });
+          return;
+        }
+        const controller = new AbortController();
+        res.once("close", () => controller.abort());
+        try {
+          const bytes = await downloadPaperPdf(pdf, {}, controller.signal);
+          res.writeHead(200, {
+            "content-type": "application/pdf",
+            "content-length": bytes.length,
+            "cache-control": "private, no-store",
+            "content-disposition": "attachment",
+          });
+          res.end(bytes);
+        } catch {
+          if (!controller.signal.aborted) sendJson(res, 502, { error: "原件暂不可用。" });
+        }
+        return;
+      }
       const pdfLink = /^\/api\/intel\/items\/([^/]+)\/local-pdf$/u.exec(pathname);
       if (req.method === "POST" && pdfLink?.[1]) {
         const item = setLocalPdf(

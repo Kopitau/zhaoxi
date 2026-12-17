@@ -157,6 +157,7 @@ export async function runCliProvider(input: {
   readonly model: string;
   readonly prompt: string;
   readonly system?: string;
+  readonly images?: readonly string[];
   readonly jsonSchema?: Record<string, unknown>;
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
@@ -182,6 +183,18 @@ export async function runCliProvider(input: {
     return text;
   };
 
+  if (input.provider === "agy" && input.images?.length) {
+    const res = await input.spawner({
+      command: input.binaryPath,
+      args: ["acp", "--sandbox", "--include-default-customizations=false"],
+      agyVision: { model: input.model, images: input.images },
+      stdinText: fullPrompt,
+      timeoutMs: input.timeoutMs,
+      signal: input.signal,
+    });
+    if (res.exitCode !== 0) throw cliFailure(input.provider, res);
+    return finish(res.stdout.trim());
+  }
   if (input.provider === "agy") {
     const args = [
       "--disable-slash-commands",
@@ -261,8 +274,13 @@ export async function runCliProvider(input: {
     if (input.model.trim()) {
       args.push("-m", input.model.trim());
     }
-    args.push("-");
     try {
+      for (const [i, data] of (input.images ?? []).entries()) {
+        const image = path.join(outputDir, "page-" + i + ".jpg");
+        await fs.promises.writeFile(image, Buffer.from(data, "base64"), { mode: 0o600 });
+        args.push("--image", image);
+      }
+      args.push("-");
       const res = await input.spawner({
         command: input.binaryPath,
         args,

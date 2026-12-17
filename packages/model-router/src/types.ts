@@ -32,6 +32,8 @@ export interface GenerateTextRequest {
 }
 
 export interface GenerateJsonRequest<T = unknown> extends GenerateTextRequest {
+  /** JPEG images encoded as base64, in prompt order. */
+  readonly images?: readonly string[];
   readonly jsonSchema?: Record<string, unknown>;
   readonly validate?: (value: unknown) => value is T;
 }
@@ -90,6 +92,7 @@ export interface SpawnCliInput {
   readonly args: readonly string[];
   /** A single non-interactive AGY turn, encoded as one stdin event at launch. */
   readonly protocol?: "agy-print";
+  readonly agyVision?: { model: string; images: readonly string[] };
   readonly stdinText?: string;
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;

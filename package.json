@@ -1,7 +1,7 @@
 {
   "name": "wagent-desktop",
   "private": true,
-  "version": "0.5.2",
+  "version": "0.6.0",
   "type": "module",
   "description": "朝夕 · Personal knowledge workspace for curated feeds, reading, notes and study",
   "scripts": {

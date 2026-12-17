@@ -3,12 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { probeApiProviders, runApiProvider, type FetchLike } from "./apiAdapters.ts";
-import {
-  defaultBinaryLocator,
-  defaultCliSpawner,
-  probeCliProviders,
-  runCliProvider,
-} from "./cliAdapters.ts";
+import { defaultBinaryLocator, defaultCliSpawner, probeCliProviders, runCliProvider } from "./cliAdapters.ts";
 import type {
   ApiProviderId,
   BinaryLocator,
@@ -247,7 +242,9 @@ export class ModelRouter {
     const api = this.config.api;
     const started = performance.now();
     const timeoutMs = req.timeoutMs ?? 120_000;
-    const candidates = this.buildCandidateChain(req.provider, req.model, req.allowFailover !== false);
+    const candidates = this.buildCandidateChain(req.provider, req.model, req.allowFailover !== false).filter(
+      ({ info }) => !req.images?.length || !["deepseek", "claude", "gemini"].includes(info.id),
+    );
     if (candidates.length === 0) {
       throw new ModelUnavailableError("没有可用的模型，请在设置中选择已登录的 CLI 或配置 API 密钥。");
     }
@@ -273,6 +270,7 @@ export class ModelRouter {
               prompt: req.prompt,
               system: jsonSystem,
               jsonSchema: req.jsonSchema,
+              images: req.images,
               timeoutMs,
               signal: req.signal,
               spawner: this.spawner,
@@ -285,6 +283,7 @@ export class ModelRouter {
                 { role: "user", content: req.prompt },
               ],
               expectJson: true,
+              images: req.images,
               timeoutMs,
               signal: req.signal,
               overrides: api,

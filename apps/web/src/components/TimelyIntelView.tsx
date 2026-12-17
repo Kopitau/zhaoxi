@@ -1,4 +1,10 @@
 import {
+  isPaperItem,
+  paperSource,
+  paperSources,
+  visualReviewStatus,
+} from "../../../../packages/research-library/src/paperDigest.ts";
+import {
   Archive,
   ArrowDown,
   ArrowLeft,
@@ -16,7 +22,7 @@ import {
   Send,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { wagentApi, requestJson, type IntelBootstrap, type IntelItem, type JobStatus } from "../api.ts";
 import {
   canonicalIntelKey as legacyKey,
@@ -85,6 +91,86 @@ function display(text: string) {
     .replace(/\s+/gu, " ")
     .trim();
 }
+const PaperFigures = lazy(() => import("./PaperFigures.tsx"));
+
+function PaperOriginals({ item }: { item: IntelItem }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="paper-originals" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>查看论文原图与表格</summary>
+      {open && (
+        <Suspense fallback={<span>正在载入原图…</span>}>
+          <PaperFigures id={item.id} />
+        </Suspense>
+      )}
+    </details>
+  );
+}
+
+function PaperReview({ item }: { item: IntelItem }) {
+  const bullets = item.digestBullets;
+  const source = paperSource(bullets)!;
+  const sections = bullets.slice(1).map((line) => {
+    const split = line.indexOf("｜");
+    return { heading: line.slice(0, split).split(" · ")[0], body: line.slice(split + 1) };
+  });
+  return (
+    <section className="paper-review" aria-label="论文解读">
+      <header>
+        <strong>论文解读</strong>
+        <span>{paperSources[source][0]}</span>
+        <span>{visualReviewStatus(bullets) === "reviewed" ? "已结合原图" : "仅文字解读"}</span>
+        <span>约 {Math.max(1, Math.ceil(bullets.join("").length / 360))} 分钟</span>
+      </header>
+      <p className="paper-lead">{display(bullets[0]!)}</p>
+      {source !== "paper" && (
+        <small>
+          {source === "sample"
+            ? "基于选取的正文片段，未覆盖整篇论文。"
+            : source === "listing"
+              ? "仅有题录，无法核实方法与实验结果。"
+              : "未取得完整正文。以下内容仅依据公开摘录，实验细节有待核实。"}
+        </small>
+      )}
+      <PaperOriginals item={item} />
+      {sections.map(({ heading, body }, index) => {
+        const content = <p>{body.split(/\n/u).map(display).join("\n")}</p>;
+        if (heading === "原图核对" || heading === "Visual review") {
+          if (visualReviewStatus(bullets) !== "reviewed") return null;
+          return (
+            <section className="paper-analysis" key={index}>
+              <h3>
+                {heading}
+                <span>AI 视觉分析</span>
+              </h3>
+              {content}
+            </section>
+          );
+        }
+        if (heading === "图表与证据" || heading === "Evidence")
+          return (
+            <details key={index}>
+              <summary>{heading}</summary>
+              {content}
+            </details>
+          );
+        const analysis = ["独立评价", "研究启发", "Critical assessment", "Research ideas"].includes(
+          heading ?? "",
+        );
+        return (
+          <section key={index} className={analysis ? "paper-analysis" : undefined}>
+            <h3>
+              {heading}
+              {analysis && <span>AI 分析</span>}
+            </h3>
+            {content}
+          </section>
+        );
+      })}
+    </section>
+  );
+}
+
 function day(value: string | null, long = false) {
   if (!value || !Number.isFinite(Date.parse(value))) return "";
   const date = new Date(value);
@@ -684,7 +770,8 @@ export function TimelyIntelView({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  const listingOnly = current && hasOnlyListing(current);
+  const review = current && isPaperItem(current) && paperSource(current.digestBullets);
+  const listingOnly = review ? review === "listing" : current && hasOnlyListing(current);
   const excerpt = current?.rawExcerpt && display(current.rawExcerpt);
   const brief = data?.latestBrief;
   const issue = useMemo(() => {
@@ -1152,12 +1239,49 @@ export function TimelyIntelView({
                       </button>
                     )}
                   </div>
-                  {current.digestBullets.length > 0 && (
-                    <section className="story-overview" aria-label="内容提要">
-                      {current.digestBullets.map((bullet, i) => (
-                        <p key={i}>{display(bullet)}</p>
-                      ))}
-                    </section>
+                  {isPaperItem(current) &&
+                    !current.dismissed &&
+                    !current.filteredOut &&
+                    !review &&
+                    ready(current) && (
+                      <div className="paper-wait">
+                        <span>
+                          {jobs?.intel.paused
+                            ? "论文解读已暂停"
+                            : jobs?.intel.budget?.exhausted
+                              ? "今日后台额度已用完，解读顺延"
+                              : "论文解读尚未完成，先看提要"}
+                        </span>
+                        <button onClick={onShowJobs}>查看队列</button>
+                        {!jobs?.intel.paused && (
+                          <button
+                            onClick={() => void translate(current)}
+                            title="手动调用模型，不计入后台自动任务额度"
+                          >
+                            优先解读此篇
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  {review ? (
+                    <PaperReview
+                      key={"paper-" + current.id + current.localPdf?.version + current.savedEntryId}
+                      item={current}
+                    />
+                  ) : (
+                    current.digestBullets.length > 0 && (
+                      <section className="story-overview" aria-label="内容提要">
+                        {current.digestBullets.map((bullet, i) => (
+                          <p key={i}>{display(bullet)}</p>
+                        ))}
+                      </section>
+                    )
+                  )}
+                  {!review && isPaperItem(current) && (
+                    <PaperOriginals
+                      key={"original-" + current.id + current.localPdf?.version + current.savedEntryId}
+                      item={current}
+                    />
                   )}
                   {data?.profile.digestFormat.includeWhyItMatters !== false &&
                     !listingOnly &&
@@ -1291,7 +1415,11 @@ export function TimelyIntelView({
                         <br />
                         {item.portalName}
                       </td>
-                      <td>{item.digestBullets.map(display).join(" ") || "待整理"}</td>
+                      <td>
+                        {paperSource(item.digestBullets)
+                          ? display(item.digestBullets[0]!)
+                          : item.digestBullets.map(display).join(" ") || "待整理"}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1313,7 +1441,8 @@ export function TimelyIntelView({
                         {ready(item) ? (
                           <span>
                             {display(
-                              data?.profile.digestFormat.style === "deep_memo"
+                              data?.profile.digestFormat.style === "deep_memo" &&
+                                !paperSource(item.digestBullets)
                                 ? item.digestBullets.join(" ")
                                 : item.digestBullets[0]!,
                             )}

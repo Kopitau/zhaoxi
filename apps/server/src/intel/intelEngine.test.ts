@@ -1402,3 +1402,249 @@ it.each([
     }
   },
 );
+
+describe("paper reviews", () => {
+  const papers = (source: { id: string; name: string }, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      portalId: source.id,
+      portalName: source.name,
+      category: "paper" as const,
+      dedupeKey: "review-" + i,
+      url: null,
+      title: "策略优化研究 " + i,
+      author: null,
+      publishedAt: null,
+      fetchedAt: "2026-01-01T00:00:00.000Z",
+      rawExcerpt: "Evaluation of training methods " + i,
+      digestBullets: ["旧摘要"],
+      whyItMatters: "关联研究",
+      relevanceScore: 1,
+      matchedFocus: [],
+      filteredOut: false,
+      filterReason: null,
+    }));
+  const respond = () => ({
+    exitCode: 0,
+    stdout: JSON.stringify({
+      result: JSON.stringify({
+        lead: "研究讨论如何优化策略。",
+        problem: "如何评估策略？",
+        method: "比较不同训练方式。",
+        critique: "未取得完整实验数据。",
+        ideas: "建议增加独立测试集。",
+      }),
+    }),
+    stderr: "",
+  });
+  it("reviews existing papers from paused public feeds without new downloads", async () => {
+    const fetch = vi.fn(async () => response(""));
+    const f = fixture(fetch, async () => respond());
+    try {
+      const [item] = f.db.upsertIntelItems([
+        { ...papers(f.source, 1)[0]!, url: "https://example.org/paper.pdf" },
+      ]);
+      f.intel.togglePortal(f.source.id, false);
+      f.intel.restoreBackgroundJobs(true);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().completed).toBe(1));
+      expect(f.db.getIntelItem(item!.id)?.digestBullets[1]).toContain("仅据摘录");
+      expect(fetch).not.toHaveBeenCalled();
+      expect(f.db.getIntelPortal(f.source.id)?.enabled).toBe(false);
+    } finally {
+      f.close();
+    }
+  });
+  it("keeps the earlier detailed review if no PDF can be retrieved during a visual upgrade", async () => {
+    const f = fixture(
+      async () => response(""),
+      async () => respond(),
+    );
+    try {
+      const original = ["保留已有研究结论。", "研究问题 · 论文正文｜原研究问题", "方法与原理｜原研究方法"];
+      const [item] = f.db.upsertIntelItems([{ ...papers(f.source, 1)[0]!, digestBullets: original }]);
+      f.intel.restoreBackgroundJobs(true);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().remaining).toBe(0));
+      expect(f.db.getIntelItem(item!.id)?.digestBullets).toEqual(original);
+      expect(f.intel.getBudgetStatus().used).toBe(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("resumes at the text fallback when the last automatic attempt failed to read images", async () => {
+    const review = await import("./paperReview.ts");
+    const source = vi.spyOn(review, "publicPaper").mockResolvedValue({
+      scope: "paper",
+      text: "[p.1] Figure 1: Results",
+      images: {
+        hash: "test",
+        pages: [1],
+        text: ["Figure 1: Results"],
+        render: async () => [{ page: 1, jpeg: "fixture" }],
+      },
+    });
+    const calls: string[] = [];
+    const f = fixture(
+      async () => response(""),
+      async (input) => {
+        calls.push(input.agyVision ? "image" : "text");
+        if (input.agyVision) throw Error("Image input unavailable");
+        const part = "对照实验和训练过程。".repeat(17);
+        const data = {
+          lead: "已有结论。",
+          problem: part,
+          method: part,
+          design: part,
+          results: part,
+          contribution: part,
+          critique: part,
+          ideas: "建议复核。",
+        };
+        return { exitCode: 0, stdout: JSON.stringify({ result: JSON.stringify(data) }), stderr: "" };
+      },
+    );
+    try {
+      const [item] = f.db.upsertIntelItems(papers(f.source, 1));
+      f.db.setReadingPreference("jobs:automaticAiLimit", "1");
+      f.intel.restoreBackgroundJobs(true);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().running).toBe(false));
+      expect(calls).toEqual(["image"]);
+      f.db.setReadingPreference("jobs:automaticAiLimit", "2");
+      f.intel.budgetChanged();
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().remaining).toBe(0));
+      expect(calls).toEqual(["image", "text"]);
+      expect(f.db.getIntelItem(item!.id)?.digestBullets.at(-1)).toContain("仅文字解读");
+    } finally {
+      source.mockRestore();
+      f.close();
+    }
+  });
+
+  it("synthesizes the final figure after pausing at the daily limit without resending earlier batches", async () => {
+    const review = await import("./paperReview.ts");
+    const pages = Array.from({ length: 37 }, (_, i) => i + 1);
+    const source = vi.spyOn(review, "publicPaper").mockResolvedValue({
+      scope: "paper",
+      text: "[p.1] Figure 1: Overview",
+      images: {
+        hash: "test",
+        pages,
+        text: pages.map((n) => "Figure " + n + ": Results"),
+        render: async (ids) => ids.map((page) => ({ page, jpeg: "image-" + page })),
+      },
+    });
+    const received: string[] = [];
+    let synthesis = "";
+    const f = fixture(
+      async () => response(""),
+      async (input) => {
+        if (input.agyVision) {
+          const images = input.agyVision.images;
+          received.push(...images);
+          const visual = images.includes("image-37")
+            ? [{ page: 37, ref: "Figure 37", note: "附录中的结果与主要结论不一致。" }]
+            : [];
+          return { exitCode: 0, stdout: JSON.stringify({ visual }), stderr: "" };
+        }
+        synthesis = input.stdinText!;
+        const part = "对照实验和训练过程。".repeat(17);
+        const data = {
+          lead: "模型获得提升。",
+          problem: part,
+          method: part,
+          design: part,
+          results: part,
+          contribution: part,
+          critique: part,
+          ideas: "建议复现。",
+        };
+        return { exitCode: 0, stdout: JSON.stringify({ result: JSON.stringify(data) }), stderr: "" };
+      },
+    );
+    try {
+      const [item] = f.db.upsertIntelItems(papers(f.source, 1));
+      f.db.setReadingPreference("jobs:automaticAiLimit", "1");
+      f.intel.restoreBackgroundJobs(true);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().running).toBe(false));
+      expect(received.length).toBeGreaterThan(0);
+      expect(received.length).toBeLessThan(pages.length);
+      expect(f.db.getIntelItem(item!.id)?.digestBullets).toEqual(["旧摘要"]);
+      f.db.setReadingPreference("jobs:automaticAiLimit", "100");
+      f.intel.budgetChanged();
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().remaining).toBe(0));
+      expect(received).toEqual(pages.map((n) => "image-" + n));
+      expect(synthesis).toContain("附录中的结果");
+      const digest = f.db.getIntelItem(item!.id)!.digestBullets;
+      expect(digest.at(-1)).toContain("1–37");
+      expect(digest[0]).toContain("图文差异待核实");
+    } finally {
+      source.mockRestore();
+      f.close();
+    }
+  });
+  it("backfills every visible paper across pages without a top-N cut, resumes after budget and keeps read state", async () => {
+    const calls: string[] = [];
+    const f = fixture(
+      async () => response(""),
+      async (input) => {
+        calls.push(input.stdinText!);
+        return respond();
+      },
+    );
+    try {
+      f.reading.setBackgroundPaused(true);
+      const all = papers(f.source, 205);
+      const items = f.db.upsertIntelItems([
+        ...all,
+        { ...all[0]!, dedupeKey: "excluded", filteredOut: true },
+        { ...all[0]!, dedupeKey: "blog", category: "blog" },
+      ]);
+      f.db.updateIntelItemState({ id: items[0]!.id, markOpened: true });
+      f.db.updateIntelItemState({ id: items[1]!.id, dismissed: true });
+      f.db.setReadingPreference("jobs:automaticAiLimit", "0");
+      f.intel.restoreBackgroundJobs(true);
+      expect(f.intel.getBackgroundStatus().remaining).toBe(204);
+      expect(calls).toHaveLength(0);
+      f.db.setReadingPreference("jobs:automaticAiLimit", "300");
+      f.intel.budgetChanged();
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().remaining).toBe(0), { timeout: 10000 });
+      expect(calls).toHaveLength(204);
+      expect(f.db.getIntelItem(items[0]!.id)?.openedAt).toBeTruthy();
+      expect(f.db.getIntelItem(items[0]!.id)?.digestBullets[1]).toContain("仅据摘录");
+      expect(f.db.getIntelItem(items[1]!.id)?.digestBullets).toEqual(["旧摘要"]);
+      f.intel.backfillPapers();
+      expect(f.intel.getBackgroundStatus().remaining).toBe(0);
+    } finally {
+      f.close();
+    }
+  }, 15000);
+
+  it("screens new papers before reviewing and preserves a good digest if the item is dismissed during generation", async () => {
+    let resolve!: () => void;
+    const block = new Promise<void>((r) => {
+      resolve = r;
+    });
+    let started = false;
+    const f = fixture(
+      async () => response(""),
+      async (input) => {
+        if (!input.stdinText?.includes("朝夕的论文研究员")) return model(input);
+        started = true;
+        await block;
+        return respond();
+      },
+    );
+    try {
+      f.reading.setBackgroundPaused(true);
+      const [item] = f.db.upsertIntelItems([{ ...papers(f.source, 1)[0]!, digestBullets: [] }]);
+      f.intel.restoreBackgroundJobs(true);
+      await vi.waitFor(() => expect(started).toBe(true));
+      f.intel.updateItemState({ id: item!.id, dismissed: true });
+      resolve();
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().running).toBe(false));
+      expect(f.db.getIntelItem(item!.id)?.digestBullets).toEqual(["内容摘要"]);
+    } finally {
+      resolve();
+      f.close();
+    }
+  });
+});

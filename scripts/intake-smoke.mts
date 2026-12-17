@@ -200,7 +200,7 @@ try {
   await dialog.waitFor({ state: "hidden" });
   const pdf = await runtime.reading.ingestPdfBuffer({
     title: "本地原件",
-    buffer: scannedPdf(),
+    buffer: process.env.WAGENT_FIGURE_PDF ? fs.readFileSync(process.env.WAGENT_FIGURE_PDF) : scannedPdf(),
     autoPretranslate: false,
   });
   const [article] = db.upsertIntelItems([
@@ -215,7 +215,16 @@ try {
       publishedAt: null,
       fetchedAt: new Date().toISOString(),
       rawExcerpt: "Study abstract on GRPO",
-      digestBullets: ["摘要"],
+      digestBullets: [
+        "研究使用规则奖励改进策略学习。",
+        "研究问题 · 正文选段｜怎样提高训练稳定性？",
+        "方法与原理｜比较不同的奖励设计。",
+        "关键结果｜实验报告了不同条件下的表现。",
+        "独立评价｜还需检验跨任务泛化。",
+        "研究启发｜可比较奖励稀疏程度。",
+        "图表与证据｜图 1 展示流程。",
+        "原图核对｜PDF 第 1 页\nFigure 1 · p.1　流程包含失败分支。",
+      ],
       whyItMatters: "与强化学习相关",
       matchedFocus: ["RL / Post-Training"],
       relevanceScore: 1,
@@ -231,11 +240,50 @@ try {
   assert(await page.locator(".intel").evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
+  const review = page.locator(".paper-review");
+  await review.getByText("正文选段", { exact: true }).waitFor();
+  await review.getByText("已结合原图", { exact: true }).waitFor();
+  await review.getByText(/流程包含失败分支/).waitFor();
+  assert.equal(await review.getByText("AI 分析").count(), 2);
+  assert.equal(await review.getByText("图 1 展示流程。").isVisible(), false);
+  await review.getByText("图表与证据").click();
+  await review.getByText("图 1 展示流程。").waitFor();
   await btn("关联书库 PDF").click();
   await dialog.getByRole("radio", { name: /本地原件/ }).check();
   await audit("Manual PDF link");
   await btn("确认关联").click();
   await btn("更换或解除 PDF 关联").waitFor();
+  const gallery = review.locator(".paper-originals");
+  await gallery.locator("summary").click();
+  const image = gallery.locator("canvas");
+  await image.waitFor({ state: "visible", timeout: 20000 });
+  if (process.env.WAGENT_FIGURE_PDF) {
+    const list = gallery.getByLabel("选择论文图表");
+    await list.waitFor({ timeout: 20000 });
+    await gallery.getByText(/正在索引/).waitFor({ state: "hidden", timeout: 20000 });
+    const names = await list.locator("option").allTextContents();
+    console.log("PDF captions", names);
+    assert(names.some((name) => name.startsWith("图 ")));
+    assert(names.some((name) => name.startsWith("表 ")));
+    const target = process.env.WAGENT_FIGURE_TARGET;
+    if (target) {
+      const opt = names.findIndex((n) => n.startsWith(target + " ·"));
+      assert(opt >= 0, target);
+      await list.selectOption(String(opt));
+    }
+    await image.waitFor({ state: "visible" });
+    if (process.env.WAGENT_FIGURE_SHOT)
+      fs.writeFileSync(
+        process.env.WAGENT_FIGURE_SHOT,
+        Buffer.from((await image.evaluate((c: HTMLCanvasElement) => c.toDataURL())).split(",")[1]!, "base64"),
+      );
+    await btn("查看整页").click();
+    await btn("返回图表").click();
+  } else await gallery.getByText(/未识别到图注/).waitFor();
+  await btn("放大原图").click();
+  await btn("适应宽度").click();
+  await gallery.locator("summary").click();
+  await image.waitFor({ state: "detached" });
   await page.keyboard.press("Control+Shift+T");
   const linkPdf = dialog.getByRole("checkbox", { name: /附带本机关联 PDF/ });
   await linkPdf.waitFor();

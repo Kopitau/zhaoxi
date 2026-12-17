@@ -60,3 +60,16 @@ export function incompletePaperText(body: string, pdfUrl: string | null) {
     ) || /(?:^|\n)#{1,6}\s*[1-9]\d*(?:\.|\s)/mu.test(body);
   return !hasSections && /(?:arXiv:|Download PDF|arxiv\.org\/abs\/|^\s*Abstract\s*:)/imu.test(body);
 }
+
+export function resolveArxivPdfUrl(url: string): string | null {
+  const parsed = new URL(url);
+  const proceedings = proceedingsPdfUrl(parsed);
+  if (proceedings) return proceedings;
+  if (/^(?:www\.|export\.)?arxiv\.org$/iu.test(parsed.hostname) || parsed.hostname === "huggingface.co") {
+    const paper = /^\/(?:abs|html|pdf|papers)\/(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?\/?$/iu.exec(
+      parsed.pathname,
+    );
+    if (paper) return "https://arxiv.org/pdf/" + paper[1];
+  }
+  return /\.pdf$/iu.test(parsed.pathname) ? url : null;
+}

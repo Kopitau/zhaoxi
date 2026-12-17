@@ -105,7 +105,11 @@ export function createWagentRuntime(options: WagentRuntimeOptions = {}): WagentR
     fetchFn: transport.fetch,
     db,
     pdfPages: (id) => reading.pdfPagesForSync(id),
-    onPreferencesChanged: () => intel.dropIneligible(),
+    onPreferencesChanged: () => {
+      intel.dropIneligible();
+      intel.backfillPapers();
+    },
+    onIntelImported: () => intel.backfillPapers(),
     configPath: options.vpsConfigPath ?? path.join(configRoot, "vps-sync.json"),
   });
   // Keep the recovered library local until the reader has checked it.
@@ -346,7 +350,7 @@ export function createWagentRuntime(options: WagentRuntimeOptions = {}): WagentR
     if (closed || started) return;
     started = true;
     reading.restoreBackgroundJobs();
-    intel.restoreBackgroundJobs();
+    intel.restoreBackgroundJobs(Boolean(options.enableScheduler));
     if (options.enableBackgroundSync) vpsSync.startBackgroundPolling();
     if (options.enableScheduler) {
       timer = setInterval(() => void checkSchedule(), 30_000);

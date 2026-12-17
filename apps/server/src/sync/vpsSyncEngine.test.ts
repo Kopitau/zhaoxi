@@ -3170,3 +3170,54 @@ describe("cross-device editorial conflicts", () => {
     expect(remote().profile).toMatchObject({ focusTopics: [cloudTopic] });
   });
 });
+
+it("syncs a longer paper review at the same collection timestamp without replacing local read flags", async () => {
+  const when = "2026-12-07T00:00:00Z";
+  const digestBullets = ["策略优化研究", "研究问题 · 正文选段｜如何稳定训练？", "关键结果｜结果对奖励敏感。"];
+  const { db, engine } = fixture(
+    (endpoint) =>
+      endpoint === "hub/intel"
+        ? Response.json({
+            profile_revision: 1,
+            items: [
+              {
+                id: "remote-id",
+                title: "论文解读",
+                url,
+                category: "paper",
+                digestBullets,
+                fetchedAt: when,
+                matchedFocus: ["RL / Post-Training"],
+                whyItMatters: "与训练有关",
+              },
+            ],
+          })
+        : undefined,
+    { syncLibrary: false },
+  );
+  db.ensureIntelSeeded();
+  const [local] = db.upsertIntelItems([
+    {
+      portalId: db.listIntelPortals()[0]!.id,
+      portalName: "本机来源",
+      dedupeKey: "id",
+      category: "paper",
+      title: "论文解读",
+      url,
+      rawExcerpt: "研究材料",
+      author: null,
+      publishedAt: null,
+      fetchedAt: when,
+      digestBullets: ["摘要"],
+      matchedFocus: ["RL / Post-Training"],
+      whyItMatters: "与训练有关",
+      relevanceScore: 80,
+      filteredOut: false,
+      filterReason: null,
+    },
+  ]);
+  db.updateIntelItemState({ id: local!.id, markOpened: true });
+  expect((await engine.syncNow()).intelPulled).toBe(1);
+  expect(db.getIntelItem(local!.id)?.digestBullets).toEqual(digestBullets);
+  expect(db.getIntelItem(local!.id)?.openedAt).toBeTruthy();
+});

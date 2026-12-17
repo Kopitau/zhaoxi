@@ -1,3 +1,4 @@
+import { paperSource, visualReviewStatus } from "../../../../packages/research-library/src/paperDigest.ts";
 import { confirmResult, unconfirmed, type Hold } from "./coordination/holds.ts";
 import {
   DesktopCoordinator,
@@ -969,7 +970,11 @@ function compareIntel(a: IntelContent, b: IntelContent): number {
   const chinese = (s: string) => /[\u3400-\u9fff]/u.test(s);
   const quality = (item: IntelContent) =>
     2 * Number(chinese(item.title)) + Number(item.digestBullets.some(chinese));
-  return quality(a) - quality(b) || positiveTime(a.fetchedAt) - positiveTime(b.fetchedAt);
+  const depth = (item: IntelContent) => {
+    const source = paperSource(item.digestBullets);
+    return source ? { paper: 4, sample: 3, excerpt: 2, listing: 1 }[source] : 0;
+  };
+  return quality(a) - quality(b) || positiveTime(a.fetchedAt) - positiveTime(b.fetchedAt) || depth(a) - depth(b) || Number(visualReviewStatus(a.digestBullets)==="reviewed")-Number(visualReviewStatus(b.digestBullets)==="reviewed");
 }
 
 const emptyCounts = () => ({
@@ -3953,6 +3958,7 @@ export class VpsSyncEngine {
   private readonly fetchFn: FetchLike;
   private readonly pdfPages?: PdfPages;
   private readonly onPreferencesChanged?: () => void;
+  private readonly onIntelImported?: () => void;
   private config: VpsSyncConfig;
   private controller = new AbortController();
   private connected = false;
@@ -3980,12 +3986,14 @@ export class VpsSyncEngine {
     readonly fetchFn?: FetchLike;
     readonly pdfPages?: PdfPages;
     readonly onPreferencesChanged?: () => void;
+    readonly onIntelImported?: () => void;
   }) {
     this.db = options.db;
     this.configPath = options.configPath ?? path.join(os.homedir(), ".wagent", "vps-sync.json");
     this.fetchFn = options.fetchFn ?? proxyAwareFetch;
     this.pdfPages = options.pdfPages;
     this.onPreferencesChanged = options.onPreferencesChanged;
+    this.onIntelImported = options.onIntelImported;
     this.config = loadConfigFile(this.configPath);
   }
 
@@ -4625,6 +4633,7 @@ export class VpsSyncEngine {
       await execution.sync(bundlesOnly, publish);
       client.signal.throwIfAborted();
       counts = execution.counts;
+      if (counts.intelPulled) this.onIntelImported?.();
       if (receipt) receipt.confirmed = execution.confirmedBundles.has(receipt.entryId);
       if (!bundlesOnly && !publish) {
         choicesChanged =

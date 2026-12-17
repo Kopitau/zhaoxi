@@ -24,10 +24,7 @@ function resolveApiConfig(
         id,
         label: "DeepSeek Direct API",
         apiKey: (ov?.apiKey ?? env.DEEPSEEK_API_KEY ?? "").trim(),
-        baseUrl: (ov?.baseUrl ?? env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com/v1").replace(
-          /\/+$/u,
-          "",
-        ),
+        baseUrl: (ov?.baseUrl ?? env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com/v1").replace(/\/+$/u, ""),
         defaultModel: ov?.defaultModel?.trim() || "deepseek-chat",
         models: ["deepseek-chat", "deepseek-reasoner"],
       };
@@ -45,10 +42,7 @@ function resolveApiConfig(
         id,
         label: "Anthropic Direct API",
         apiKey: (ov?.apiKey ?? env.ANTHROPIC_API_KEY ?? "").trim(),
-        baseUrl: (ov?.baseUrl ?? env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com").replace(
-          /\/+$/u,
-          "",
-        ),
+        baseUrl: (ov?.baseUrl ?? env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com").replace(/\/+$/u, ""),
         defaultModel: ov?.defaultModel?.trim() || "claude-sonnet-4-5",
         models: ["claude-sonnet-4-5", "claude-haiku-4-5"],
       };
@@ -160,6 +154,7 @@ export async function runApiProvider(input: {
   readonly model?: string;
   readonly messages: readonly ChatMessage[];
   readonly expectJson?: boolean;
+  readonly images?: readonly string[];
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
   readonly overrides?: Partial<Record<ApiProviderId, ApiProviderConfig>>;
@@ -188,7 +183,19 @@ export async function runApiProvider(input: {
         .join("\n\n");
       const nonSystem = input.messages
         .filter((m) => m.role !== "system")
-        .map((m) => ({ role: m.role, content: m.content }));
+        .map((m) => ({
+          role: m.role,
+          content:
+            m.role === "user" && input.images?.length
+              ? [
+                  ...input.images.map((data) => ({
+                    type: "image",
+                    source: { type: "base64", media_type: "image/jpeg", data },
+                  })),
+                  { type: "text", text: m.content },
+                ]
+              : m.content,
+        }));
       const res = await fetchFn(`${cfg.baseUrl}/v1/messages`, {
         method: "POST",
         headers: {
@@ -231,7 +238,12 @@ export async function runApiProvider(input: {
         .filter((m) => m.role !== "system")
         .map((m) => ({
           role: m.role === "assistant" ? "model" : "user",
-          parts: [{ text: m.content }],
+          parts: [
+            { text: m.content },
+            ...(m.role === "user" ? (input.images ?? []) : []).map((data) => ({
+              inlineData: { mimeType: "image/jpeg", data },
+            })),
+          ],
         }));
       const endpoint = `${cfg.baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
       const res = await fetchFn(endpoint, {
@@ -271,7 +283,19 @@ export async function runApiProvider(input: {
       },
       body: JSON.stringify({
         model,
-        messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+        messages: input.messages.map((m) => ({
+          role: m.role,
+          content:
+            m.role === "user" && input.images?.length
+              ? [
+                  { type: "text", text: m.content },
+                  ...input.images.map((data) => ({
+                    type: "image_url",
+                    image_url: { url: "data:image/jpeg;base64," + data },
+                  })),
+                ]
+              : m.content,
+        })),
         ...(input.expectJson ? { response_format: { type: "json_object" } } : {}),
         ...(stream ? { stream: true } : {}),
       }),

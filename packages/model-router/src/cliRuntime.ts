@@ -1,3 +1,4 @@
+import { agyVision } from "./agyVision.ts";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -287,6 +288,7 @@ export async function runCliInDirectory(
       return;
     }
     const proc = child;
+    let visionResult: string | undefined;
     let stdout = "";
     let outputLength = 0;
     let stderr = "";
@@ -329,6 +331,12 @@ export async function runCliInDirectory(
     };
     const abort = () => stop(new DOMException("命令已取消。", "AbortError"));
     const timer = setTimeout(() => stop(new DOMException("命令执行超时。", "TimeoutError")), input.timeoutMs);
+    const vision = input.agyVision && agyVision(cwd,input.agyVision.model,launch.stdin,input.agyVision.images,
+      line => proc.stdin.write(line,"utf8"), result => {
+        visionResult=result;
+        proc.stdin.end();
+        terminate("SIGTERM");
+      });
     proc.stdout.setEncoding("utf8");
     proc.stderr.setEncoding("utf8");
     proc.stdout.on("data", (chunk: string) => {
@@ -336,7 +344,8 @@ export async function runCliInDirectory(
       outputLength += chunk.length;
       if (outputLength > 4_000_000) return stop(new Error("命令输出超出限制，请缩短输入。"));
       try {
-        if (events) events.push(chunk);
+        if (vision) vision.push(chunk);
+        else if (events) events.push(chunk);
         else {
           stdout += chunk;
           onChunk?.(chunk);
@@ -356,6 +365,10 @@ export async function runCliInDirectory(
       input.signal?.removeEventListener("abort", abort);
       if (failure) return reject(failure);
       try {
+        if(vision){
+          if(!visionResult)return reject(Error("图像会话未返回完整结果。"));
+          return resolve({exitCode:0,stdout:visionResult,stderr:""});
+        }
         resolve({ exitCode: code ?? 1, stdout: events && code === 0 ? events.finish() : stdout, stderr });
       } catch (error) {
         reject(error);
@@ -363,7 +376,8 @@ export async function runCliInDirectory(
     });
     input.signal?.addEventListener("abort", abort, { once: true });
     if (input.signal?.aborted) abort();
-    proc.stdin.end(failure ? "" : launch.stdin, "utf8");
+    if (vision && !failure) vision.start();
+    else proc.stdin.end(failure ? "" : launch.stdin, "utf8");
   });
 }
 

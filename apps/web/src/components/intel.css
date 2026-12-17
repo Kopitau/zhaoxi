@@ -1111,3 +1111,84 @@ html[data-desktop="windows"] .intel-director-content {
     margin-inline: 6px;
   }
 }
+
+.paper-review, .paper-wait {
+  overflow-wrap: anywhere;
+}
+.paper-review header, .paper-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 15px;
+  color: var(--text-muted);
+  font: 13px/1.7 var(--font-sans);
+  margin-bottom: 14px;
+}
+.paper-review header strong, .paper-wait button {
+  color: var(--accent);
+  font-weight: 600;
+}
+.paper-wait button:hover { text-decoration: underline; }
+.paper-review p {
+  white-space: pre-line;
+  color: var(--text-body);
+  font: 400 clamp(16px, 1.2vw, 17px)/1.95 var(--font-sans);
+  text-wrap: pretty;
+}
+.paper-review .paper-lead {
+  color: var(--text);
+  font: 600 clamp(18px, 1.5vw, 20px)/1.8 var(--font-serif);
+}
+.paper-review small {
+  display: block;
+  margin-top: 12px;
+  color: var(--text-muted);
+  line-height: 1.7;
+}
+.paper-review h3, .paper-review summary {
+  color: var(--text);
+  font: 650 16px/1.6 var(--font-title);
+  margin: 24px 0 6px;
+}
+.paper-review h3 span {
+  color: var(--signal);
+  font: 500 12px/1.6 var(--font-sans);
+  margin-inline-start: 12px;
+}
+.paper-review .paper-analysis { border-inline-start: 2px solid var(--border); padding-inline-start: 16px; }
+.paper-review details { border-top: 1px solid var(--border); margin-top: 22px; }
+.paper-review summary { cursor: pointer; margin-top: 14px; color: var(--accent); }
+.paper-originals {
+  margin: 18px 0;
+  min-width: 0;
+  border-block: 1px solid var(--border);
+  padding-bottom: 12px;
+}
+.paper-originals summary {
+  cursor: pointer;
+  margin-top: 12px;
+  font: 600 15px/1.65 var(--font-title);
+  color: var(--accent);
+}
+.paper-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 0;
+  font-size: 14px;
+  color: var(--text-muted);
+}
+.paper-tools select {
+  max-width: 100%;
+  padding: 5px;
+  font: inherit;
+  color: var(--text);
+  background: var(--paper, Canvas);
+  border: 1px solid var(--border);
+}
+.paper-tools button { color: var(--accent); padding: 6px 0; }
+.paper-tools button:disabled { color: var(--text-muted); cursor: default; }
+.paper-image-pane { overflow: auto; max-height: 65vh; overscroll-behavior: contain; }
+.paper-image-pane canvas:not([hidden]) { display: block; max-width: none; height: auto; }

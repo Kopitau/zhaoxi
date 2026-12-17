@@ -6,7 +6,7 @@ import { authorizeMcp, type McpChannel } from "../mcp/access.ts";
 import { recognizeScans } from "./pdfOcr.ts";
 import { isTechnicalLiteral } from "./translationFilter.ts";
 import { AutomaticBudgetError, BudgetWait, reserveAutomaticAttempt } from "../intel/modelBudget.ts";
-import { incompletePaperText, proceedingsPdfUrl } from "../intel/paperLinks.ts";
+import { incompletePaperText, resolveArxivPdfUrl } from "../intel/paperLinks.ts";
 import { openLocalPdf } from "../intel/localPdf.ts";
 import { exclusionReason, focusReason } from "../../../../packages/research-library/src/intake.ts";
 import crypto from "node:crypto";
@@ -1062,19 +1062,6 @@ function needsChineseTranslation(text: string): boolean {
     (cjk === 0 &&
       /[\p{Script=Cyrillic}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(prose))
   );
-}
-
-function resolveArxivPdfUrl(url: string): string | null {
-  const parsed = new URL(url);
-  const proceedings = proceedingsPdfUrl(parsed);
-  if (proceedings) return proceedings;
-  if (/^(?:www\.|export\.)?arxiv\.org$/iu.test(parsed.hostname) || parsed.hostname === "huggingface.co") {
-    const paper = /^\/(?:abs|html|pdf|papers)\/(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?\/?$/iu.exec(
-      parsed.pathname,
-    );
-    if (paper) return "https://arxiv.org/pdf/" + paper[1];
-  }
-  return /\.pdf$/iu.test(parsed.pathname) ? url : null;
 }
 
 function isPlaceholderArticle(body: string): boolean {
