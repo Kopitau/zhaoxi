@@ -1534,6 +1534,64 @@ describe("paper reviews", () => {
     }
   });
 
+  it("regenerates only visible older reviews on opt-in, respecting the daily budget", async () => {
+    const text = "逐项核对模型性能和数据来源，说明基线差异。".repeat(10);
+    const f = fixture(async () => response("Methods and results. ".repeat(200)), async () => ({
+      exitCode: 0, stderr: "", stdout: JSON.stringify({result: JSON.stringify({
+        lead: "这是深入解读。", problem: text, method: text, design: text, results: text,
+        critique: text, contribution: text, ideas: text,
+      })}),
+    }));
+    try {
+      const old = ["中文提要", "研究问题 · 正文选段｜旧问题", "原图核对｜仅文字解读"];
+      const rows = f.db.upsertIntelItems(papers(f.source, 3).map((item, i) => ({
+        ...item, url: "https://example.org/paper/" + i, digestBullets: old, filteredOut: i === 2,
+      })));
+      f.db.updateIntelItemState({id: rows[1]!.id, dismissed: true});
+      f.db.setReadingPreference("jobs:refreshVisibleReviews063", "true");
+      f.db.setReadingPreference("jobs:automaticAiLimit", "0");
+      f.intel.restoreBackgroundJobs(true);
+      expect(f.intel.getBackgroundStatus().remaining).toBe(1);
+      expect(f.db.getIntelItem(rows[0]!.id)?.digestBullets).toEqual(old);
+      f.db.setReadingPreference("jobs:automaticAiLimit", "1");
+      f.intel.budgetChanged();
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().completed).toBe(1));
+      expect(f.db.getIntelItem(rows[0]!.id)?.digestBullets.join("")).toMatch(/独立评价 · [0-9]{13}｜/);
+      expect(f.db.getIntelItem(rows[1]!.id)?.digestBullets).toEqual(old);
+      expect(f.db.getIntelItem(rows[2]!.id)?.digestBullets).toEqual(old);
+      f.intel.backfillPapers();
+      expect(f.intel.getBackgroundStatus().remaining).toBe(0);
+    } finally { f.close(); }
+  });
+
+  it("replaces a truncated Qwen teaser with a full article review and preserves long evidence", async () => {
+    const sourceText = "Public benchmark and baseline results. ".repeat(95) + "End of source";
+    const part = "重点比较模型的性能指标与实验对照。".repeat(12);
+    const f = fixture(async ({url}) => {
+      expect(url.pathname).toBe("/api/v2/article/");
+      return response(JSON.stringify({data:{path:"model-27b", type:"qwen_ai",title:"Model",content:"<article><p>"+sourceText+"</p></article>"}}), "application/json");
+    }, async (input) => {
+      expect(input.stdinText).toContain("End of source");
+      return { exitCode: 0, stderr: "", stdout: JSON.stringify({result: JSON.stringify({
+        lead: "新模型的技术解读。", problem: part, method: part, design: part,
+        results: part.repeat(4) + "末尾证据。", contribution: part, critique: part, ideas: part,
+      })}) };
+    });
+    try {
+      const [row] = f.db.upsertIntelItems([{...papers(f.source,1)[0]!,category:"blog",
+        url:"https://qwen.ai/blog?id=model-27b",digestBullets:["发布模型（摘要截断）"]}]);
+      f.intel.restoreBackgroundJobs(true);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().completed).toBe(1));
+      const bullets = f.db.getIntelItem(row!.id)!.digestBullets;
+      expect(bullets[1]).toContain("核心问题 · 文章正文");
+      expect(bullets[4]).toContain("末尾证据。");
+      f.intel.enqueueItem(row!.id, true);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().completed).toBe(2));
+      f.intel.backfillPapers();
+      expect(f.intel.getBackgroundStatus().remaining).toBe(0);
+    } finally { f.close(); }
+  });
+
   it("reviews existing papers from paused public feeds without new downloads", async () => {
     const fetch = vi.fn(async () => response(""));
     const f = fixture(fetch, async () => respond());

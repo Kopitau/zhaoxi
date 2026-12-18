@@ -222,7 +222,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.6.2",
+          version: "0.6.3",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -520,7 +520,7 @@ export async function startWagentHttpServer(
 
       const translateItem = /^\/api\/intel\/items\/([^/]+)\/translate$/u.exec(pathname);
       if (req.method === "POST" && translateItem?.[1]) {
-        runtime.intel.enqueueItem(decodeURIComponent(translateItem[1]));
+        runtime.intel.enqueueItem(decodeURIComponent(translateItem[1]), parsedUrl.searchParams.get("review") === "regenerate");
         sendJson(res, 202, runtime.getJobs());
         return;
       }

@@ -1160,6 +1160,23 @@ export async function fetchWebArticle(
       return cleanPaper;
     }
   }
+  // Qwen's RSS description ends mid-sentence. The public blog shell loads its
+  // body separately. Use the same pinned transport and verify the returned slug.
+  const blog = URL.parse(trimmedUrl);
+  const slug = blog?.searchParams.get("id");
+  if (blog?.origin === "https://qwen.ai" && blog.pathname === "/blog" && !blog.username && !blog.password &&
+      slug && /^[a-z0-9._-]{1,160}$/iu.test(slug)) {
+    const endpoint = "https://qwen.ai/api/v2/article/?language=en-US&path=" + encodeURIComponent(slug) + "&type=qwen_ai";
+    const doc = await fetchPublicTextDocument(endpoint, options);
+    const data = JSON.parse(doc.text)?.data;
+    if (new URL(doc.finalUrl).origin !== blog.origin || data?.path !== slug || data.type !== "qwen_ai" ||
+        typeof data.content !== "string" || !data.content.trim()) throw Error("未取得匹配的 Qwen 文章正文。");
+    const extracted = extractArticleFromHtml(data.content, trimmedUrl);
+    if (!extracted.body.trim()) throw Error("Qwen 文章正文为空。");
+    return { finalUrl: trimmedUrl, kind: inferWebEntryKind(trimmedUrl),
+      title: typeof data.title === "string" ? data.title.slice(0, LIBRARY_MAX_TITLE_CHARS) : extracted.title,
+      body: extracted.body };
+  }
   const normalized = normalizeLibraryUrl(trimmedUrl) ?? trimmedUrl;
   rejectConferenceSession(normalized);
   const arxivId = arxivPaperUrl.exec(normalized)?.[2];

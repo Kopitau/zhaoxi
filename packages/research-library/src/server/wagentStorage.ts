@@ -1766,7 +1766,7 @@ export function createWagentStorageMethods(deps: {
           item.publishedAt ? item.publishedAt.slice(0, 64) : null,
           item.fetchedAt,
           item.rawExcerpt.slice(0, 24_000),
-          JSON.stringify(item.digestBullets.slice(0, 12).map((b) => b.slice(0, 600))),
+          JSON.stringify(item.digestBullets.slice(0, 12).map((b) => b.slice(0, 1800))),
           item.whyItMatters.slice(0, 1_000),
           item.relevanceScore,
           JSON.stringify(item.matchedFocus.slice(0, 16).map((m) => m.slice(0, 200))),

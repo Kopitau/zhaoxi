@@ -1,5 +1,6 @@
 import { readingFilters, readingState, type ReadingFilter } from "./intelReadiness.ts";
 import {
+  canReview,
   isPaperItem,
   paperSource,
   paperSources,
@@ -94,14 +95,16 @@ function display(text: string) {
 }
 const PaperFigures = lazy(() => import("./PaperFigures.tsx"));
 
-function PaperOriginals({ item }: { item: IntelItem }) {
-  const [open, setOpen] = useState(false);
+function PaperOriginals({ item, inline = false, preview }: {
+  item: IntelItem; inline?: boolean; preview?: HTMLDivElement | null;
+}) {
+  const [open, setOpen] = useState(inline);
   return (
-    <details className="paper-originals" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>查看论文原图与表格</summary>
+    <details className="paper-originals" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>{inline ? "论文原图与表格" : "查看论文原图与表格"}</summary>
       {open && (
         <Suspense fallback={<span>正在载入原图…</span>}>
-          <PaperFigures id={item.id} />
+          <PaperFigures id={item.id} bullets={item.digestBullets} preview={preview} />
         </Suspense>
       )}
     </details>
@@ -109,33 +112,38 @@ function PaperOriginals({ item }: { item: IntelItem }) {
 }
 
 function PaperReview({ item }: { item: IntelItem }) {
+  const [preview, setPreview] = useState<HTMLDivElement | null>(null);
   const bullets = item.digestBullets;
   const source = paperSource(bullets)!;
+  const article = source === "article" || source === "articleSample";
+  const title = article ? "文章解读" : "论文解读";
   const sections = bullets.slice(1).map((line) => {
     const split = line.indexOf("｜");
     return { heading: line.slice(0, split).split(" · ")[0], body: line.slice(split + 1) };
   });
+  const results = sections.findIndex(({ heading }) => heading === "关键结果" || heading === "Results");
   return (
-    <section className="paper-review" aria-label="论文解读">
+    <section className="paper-review" aria-label={title}>
       <header>
-        <strong>论文解读</strong>
+        <strong>{title}</strong>
         <span>{paperSources[source][0]}</span>
         <span>{visualReviewStatus(bullets) === "reviewed" ? "已结合原图" : "仅文字解读"}</span>
         <span>约 {Math.max(1, Math.ceil(bullets.join("").length / 360))} 分钟</span>
       </header>
       <p className="paper-lead">{display(bullets[0]!)}</p>
-      {source !== "paper" && (
+      {source !== "paper" && source !== "article" && (
         <small>
-          {source === "sample"
-            ? "基于选取的正文片段，未覆盖整篇论文。"
+          {source === "sample" || source === "articleSample"
+            ? "基于选取的正文片段，未覆盖全文。"
             : source === "listing"
               ? "仅有题录，无法核实方法与实验结果。"
               : "未取得完整正文。以下内容仅依据公开摘录，实验细节有待核实。"}
         </small>
       )}
-      <PaperOriginals item={item} />
+      {!article && results >= 0 && <div ref={setPreview} />}
+      {!article && results < 0 && <PaperOriginals item={item} inline />}
       {sections.map(({ heading, body }, index) => {
-        const content = <p>{body.split(/\n/u).map(display).join("\n")}</p>;
+        const content = body.split(/\n+/u).filter(Boolean).map((line, i) => <p key={i}>{display(line)}</p>);
         if (heading === "原图核对" || heading === "Visual review") {
           if (visualReviewStatus(bullets) !== "reviewed") return null;
           return (
@@ -155,7 +163,7 @@ function PaperReview({ item }: { item: IntelItem }) {
               {content}
             </details>
           );
-        const analysis = ["独立评价", "研究启发", "Critical assessment", "Research ideas"].includes(
+        const analysis = ["独立评价", "研究启发", "实践启发", "Practical implications", "Critical assessment", "Research ideas"].includes(
           heading ?? "",
         );
         return (
@@ -165,6 +173,7 @@ function PaperReview({ item }: { item: IntelItem }) {
               {analysis && <span>AI 分析</span>}
             </h3>
             {content}
+            {!article && index === results && <PaperOriginals item={item} inline preview={preview} />}
           </section>
         );
       })}
@@ -259,7 +268,7 @@ function mergeIntel(items: readonly IntelItem[]) {
     // Keep the displayed revision, even if an older arXiv version has a translation.
     const revision = legacyKey({ ...story, portalId: "" });
     const aliases = group.filter((it) => !it.filteredOut && legacyKey({ ...it, portalId: "" }) === revision);
-    const review = aliases.find((it) => isPaperItem(it) && readingState(it).summary);
+    const review = aliases.find((it) => readingState(it).summary);
     const owner = story.localPdf ? story :
       aliases.find((it) => !it.localPdf && it.savedEntryId && it.translationProgress?.complete) ??
       aliases.find((it) => !it.localPdf && it.savedEntryId && it.translationProgress);
@@ -709,18 +718,18 @@ export function TimelyIntelView({
     }
   }
 
-  async function translate(item: IntelItem) {
+  async function translate(item: IntelItem, regenerate = false) {
     try {
       if (jobs?.intel.paused) {
         onShowJobs();
         return;
       }
-      await requestJson(`/api/intel/items/${encodeURIComponent(item.id)}/translate`, {
+      await requestJson(`/api/intel/items/${encodeURIComponent(item.id)}/translate${regenerate ? "?review=regenerate" : ""}`, {
         method: "POST",
         body: "{}",
       });
       onJobs(await wagentApi.jobs());
-      setMessage({ text: "已加入整理与翻译队列。" });
+      setMessage({ text: regenerate ? "已安排重新解读，成功后会替换当前版本。" : "已加入整理与翻译队列。" });
     } catch (err) {
       fail(err);
     }
@@ -793,7 +802,7 @@ export function TimelyIntelView({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  const review = current && isPaperItem(current) && paperSource(current.digestBullets);
+  const review = current && paperSource(current.digestBullets);
   const listingOnly = review ? review === "listing" : current && hasOnlyListing(current);
   const excerpt = current?.rawExcerpt && display(current.rawExcerpt);
   const brief = data?.latestBrief;
@@ -1275,13 +1284,17 @@ export function TimelyIntelView({
                         <ArrowUpRight size={15} />
                       </a>
                     )}
+                    {review && ready(current) && !current.filteredOut && !current.dismissed && (
+                      <button className="source-action" title="重新读取正文并调用模型，成功后替换当前解读"
+                        onClick={() => void translate(current, true)}>重新深入解读</button>
+                    )}
                     {!ready(current) && (
                       <button className="source-action" onClick={() => void translate(current)}>
                         {jobs?.intel.paused ? "翻译已暂停" : "翻译此篇"}
                       </button>
                     )}
                   </div>
-                  {isPaperItem(current) &&
+                  {canReview(current) &&
                     !current.dismissed &&
                     !current.filteredOut &&
                     !review &&
@@ -1289,10 +1302,10 @@ export function TimelyIntelView({
                       <div className="paper-wait">
                         <span>
                           {jobs?.intel.paused
-                            ? "论文解读已暂停"
+                            ? "深度解读已暂停"
                             : jobs?.intel.budget?.exhausted
                               ? "今日后台额度已用完，解读顺延"
-                              : "论文解读尚未完成，先看提要"}
+                              : "深度解读尚未完成，先看提要"}
                         </span>
                         <button onClick={onShowJobs}>查看队列</button>
                         {!jobs?.intel.paused && (

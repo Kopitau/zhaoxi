@@ -218,8 +218,8 @@ try {
       digestBullets: [
         "研究使用规则奖励改进策略学习。",
         "研究问题 · 正文选段｜怎样提高训练稳定性？",
-        "方法与原理｜比较不同的奖励设计。",
-        "关键结果｜实验报告了不同条件下的表现。",
+        "方法与原理｜" + "比较不同奖励如何影响更新方向，并控制训练步数。".repeat(16),
+        "关键结果｜" + "实验报告了不同条件下的表现，仍缺少跨任务复核。".repeat(16),
         "独立评价｜还需检验跨任务泛化。",
         "研究启发｜可比较奖励稀疏程度。",
         "图表与证据｜图 1 展示流程。",
@@ -260,10 +260,11 @@ try {
   await btn("确认关联").click();
   await btn("更换或解除 PDF 关联").waitFor();
   const gallery = review.locator(".paper-originals");
-  await gallery.locator("summary").click();
+  assert(await gallery.evaluate((node) => node.hasAttribute("open")));
   const image = gallery.locator("canvas");
   await image.waitFor({ state: "visible", timeout: 20000 });
   if (process.env.WAGENT_FIGURE_PDF) {
+    await review.locator(".paper-lead-figure canvas").waitFor({ state: "visible" });
     const list = gallery.getByLabel("选择论文图表");
     await list.waitFor({ timeout: 20000 });
     await gallery.getByText(/正在索引/).waitFor({ state: "hidden", timeout: 20000 });

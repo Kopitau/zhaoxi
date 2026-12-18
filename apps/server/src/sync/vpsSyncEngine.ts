@@ -1,4 +1,4 @@
-import { paperSource, visualReviewStatus } from "../../../../packages/research-library/src/paperDigest.ts";
+import { paperSource, reviewRevision, visualReviewStatus } from "../../../../packages/research-library/src/paperDigest.ts";
 import { confirmResult, unconfirmed, type Hold } from "./coordination/holds.ts";
 import {
   DesktopCoordinator,
@@ -972,9 +972,9 @@ function compareIntel(a: IntelContent, b: IntelContent): number {
     2 * Number(chinese(item.title)) + Number(item.digestBullets.some(chinese));
   const depth = (item: IntelContent) => {
     const source = paperSource(item.digestBullets);
-    return source ? { paper: 4, sample: 3, excerpt: 2, listing: 1 }[source] : 0;
+    return source ? { article: 4, articleSample: 3, paper: 4, sample: 3, excerpt: 2, listing: 1 }[source] : 0;
   };
-  return quality(a) - quality(b) || positiveTime(a.fetchedAt) - positiveTime(b.fetchedAt) || depth(a) - depth(b) || Number(visualReviewStatus(a.digestBullets)==="reviewed")-Number(visualReviewStatus(b.digestBullets)==="reviewed");
+  return quality(a) - quality(b) || positiveTime(a.fetchedAt) - positiveTime(b.fetchedAt) || depth(a) - depth(b) || Number(visualReviewStatus(a.digestBullets)==="reviewed")-Number(visualReviewStatus(b.digestBullets)==="reviewed") || reviewRevision(a.digestBullets) - reviewRevision(b.digestBullets);
 }
 
 const emptyCounts = () => ({

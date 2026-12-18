@@ -7,6 +7,10 @@ import {
 } from "./visualBatches.ts";
 import type { VisualPage } from "../reading/paperVision.ts";
 import {
+  canReview,
+  completeReview,
+  reviewRevision,
+  visualReviewStatus,
   isPaperItem,
   paperSource,
   needsPaperDigest,
@@ -677,15 +681,21 @@ export class IntelEngine {
   private syncing = false;
   private reviewsEnabled = false;
 
+  private readonly oldReviews = new Set<string>();
+
+  private upgradeRequested(item: IntelItemRecord) {
+    return this.oldReviews.has(item.id) && !!paperSource(item.digestBullets) && !reviewRevision(item.digestBullets);
+  }
+
   // Only the scheduler owns automatic backfill. A read-only API request
   // or an MCP connection must never start paid model work.
   backfillPapers() {
     if (!this.reviewsEnabled || this.shutdown.signal.aborted) return;
     const items = this.listDistinctItems({ limit: Infinity, offset: 0 })
-      .filter(isPaperItem)
+      .filter(canReview)
       .filter(
         (item) =>
-          needsPaperDigest(item.digestBullets) && !this.failures.has(item.id) && !this.queue.has(item.id),
+          (needsPaperDigest(item.digestBullets) || this.upgradeRequested(item)) && !this.failures.has(item.id) && !this.queue.has(item.id),
       );
     if (items.length) {
       this.queueItems(items, {});
@@ -693,11 +703,11 @@ export class IntelEngine {
     }
   }
 
-  private needsReview(item: IntelItemRecord, profile: IntelProfileRecord) {
+  private needsReview(item: IntelItemRecord, profile: IntelProfileRecord, regenerate = this.queue.get(item.id)?.regenerate) {
     return (
       this.reviewsEnabled &&
-      isPaperItem(item) &&
-      needsPaperDigest(item.digestBullets) &&
+      canReview(item) &&
+      (regenerate || this.upgradeRequested(item) || needsPaperDigest(item.digestBullets)) &&
       !needsTranslation(item, profile) &&
       !focusReason(item, profile) &&
       !this.pendingSources.has(item.id)
@@ -707,7 +717,7 @@ export class IntelEngine {
   private readonly shutdown = new AbortController();
   private readonly queue = new Map<
     string,
-    { provider?: ProviderId; model?: string; explicit?: boolean; review?: boolean }
+    { provider?: ProviderId; model?: string; explicit?: boolean; review?: boolean; regenerate?: boolean }
   >();
   private readonly budgetWait = new BudgetWait();
   private readonly failures = new Set<string>();
@@ -964,6 +974,23 @@ export class IntelEngine {
   restoreBackgroundJobs(enableReviews = false): void {
     this.reviewsEnabled = enableReviews;
     this.shutdown.signal.throwIfAborted();
+    // A local, opt-in request. Capture visible stories once and reuse their IDs
+    // after interruption. A later subscription change must not widen this batch.
+    const key = "jobs:refreshVisibleReviews063";
+    const request = enableReviews ? this.db.getReadingPreference(key) : null;
+    const initial = request === "true";
+    if (initial) {
+      const ids = this.listDistinctItems({ limit: Infinity, offset: 0 })
+        .filter((item) => canReview(item) && paperSource(item.digestBullets) && !reviewRevision(item.digestBullets))
+        .map((item) => item.id);
+      this.db.setReadingPreference(key, JSON.stringify(ids), request);
+      for (const id of ids) this.oldReviews.add(id);
+    } else if (request) {
+      try {
+        const ids = JSON.parse(request);
+        if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") this.oldReviews.add(id);
+      } catch { /* Ignore invalid local requests. */ }
+    }
     for (const row of this.db.jobs.restore("curate")) {
       const id = row.target_id;
       const item = this.db.getIntelItem(id);
@@ -993,6 +1020,7 @@ export class IntelEngine {
           provider: (row.provider ?? undefined) as ProviderId | undefined,
           model: row.model ?? undefined,
           explicit: Boolean(row.explicit_retry),
+          regenerate: Boolean(row.explicit_retry && !row.source_hash && paperSource(item.digestBullets)),
         };
         if (!this.db.jobs.claim("curate", id, { ...settings, hash: row.source_hash ?? undefined })) continue;
         if (this.excludedBeforeCuration(item, this.db.getIntelProfile(), undefined, settings.explicit)) {
@@ -1004,28 +1032,48 @@ export class IntelEngine {
           item.filteredOut ||
           (!needsTranslation(item, this.db.getIntelProfile()) &&
             !this.pendingSources.has(id) &&
-            !this.needsReview(item, this.db.getIntelProfile()))
+            !this.needsReview(item, this.db.getIntelProfile(), settings.regenerate))
         ) {
           if (!item.dismissed && !item.filteredOut && !focusReason(item, this.db.getIntelProfile()))
             this.onItemsRefreshed?.([item], settings.explicit);
           this.db.jobs.remove("curate", id);
         } else {
-          this.queue.set(id, { ...settings, review: this.needsReview(item, this.db.getIntelProfile()) });
+          this.queue.set(id, { ...settings, review: this.needsReview(item, this.db.getIntelProfile(), settings.regenerate) });
         }
       }
+    }
+    if (initial) {
+      const retry = this.listDistinctItems({ limit: Infinity, offset: 0 }).filter((item) =>
+        this.failures.has(item.id) && canReview(item) &&
+        (this.oldReviews.has(item.id) || needsPaperDigest(item.digestBullets)));
+      if (retry.length) this.queueItems(retry, {}, true);
     }
     this.finishPendingBrief();
     this.backfillPapers();
     void this.runQueue();
   }
 
-  enqueueItem(id: string): void {
+  enqueueItem(id: string, regenerate = false): void {
     this.shutdown.signal.throwIfAborted();
     const requested = this.db.getIntelItem(id);
     const item = requested && this.groupedItems(requested.category).get(canonicalIntelKey(requested));
     if (!item || item.dismissed || item.filteredOut) throw new Error("未找到可处理的资讯。");
     if (this.excludedBeforeCuration(item, this.db.getIntelProfile(), undefined, true))
       throw Error("此条与当前排除规则冲突，请先调整采编偏好。");
+    if (regenerate) {
+      if (!this.needsReview(item, this.db.getIntelProfile(), true))
+        throw Error("当前资料不适合重新解读，请先检查来源、主题和提要状态。");
+      if (this.queue.has(item.id)) return;
+      if (!this.db.jobs.claim("curate", item.id, { retry: true, explicit: true }))
+        throw Error("此篇已在其他任务中处理。");
+      this.failures.delete(item.id);
+      const rest = [...this.queue];
+      this.queue.clear();
+      this.queue.set(item.id, { explicit: true, review: true, regenerate: true });
+      for (const [key, settings] of rest) this.queue.set(key, settings);
+      void this.runQueue();
+      return;
+    }
     if (!this.needsReview(item, this.db.getIntelProfile())) this.db.jobs.retryIntelReading(item.id);
     this.queueItems([item], { explicit: true }, true);
     void this.runQueue();
@@ -1471,6 +1519,7 @@ export class IntelEngine {
         current.url !== item.url ||
         current.rawExcerpt !== item.rawExcerpt ||
         current.title !== item.title ||
+        JSON.stringify(current.digestBullets) !== JSON.stringify(item.digestBullets) ||
         this.db.getIntelProfile().revision !== profile.revision ||
         !this.db.jobs.owns("curate", item.id) ||
         !this.needsReview(current, profile) ||
@@ -1486,18 +1535,24 @@ export class IntelEngine {
     const canFetch = portal?.enabled || portal?.id === "vps-" + item.category;
     const material = await publicPaper(canFetch ? item : { ...item, url: null }, this.fetchOptions, signal);
     check();
+    if (!isPaperItem(item) && material.scope !== "article" && material.scope !== "articleSample")
+      throw Error("未取得足够的公开文章正文，保留提要，未计入已总结。");
     // Upgrading a previous full review must not replace it with just a
     // listing when the publisher is unavailable or a feed has been paused.
     const previousScope = paperSource(item.digestBullets);
     const images = material.images;
+    const upgrading = settings.explicit || this.upgradeRequested(item);
     if (
       previousScope &&
-      (!images?.pages.length ||
+      ((!images?.pages.length && !upgrading) ||
         (previousScope === "paper" && material.scope !== "paper") ||
-        material.scope === "listing" ||
-        material.scope === "excerpt")
-    )
+        (previousScope === "article" && material.scope !== "article") ||
+        (material.scope === "listing" && previousScope !== "listing") ||
+        (material.scope === "excerpt" && previousScope !== "excerpt" && previousScope !== "listing"))
+    ) {
+      if (upgrading) throw Error("没有取得足够的正文，原解读已保留。");
       return;
+    }
     const request = {
       provider: providerId(profile.preferredInstanceId) ?? settings.provider,
       model: profile.preferredModel ?? settings.model,
@@ -1614,8 +1669,13 @@ export class IntelEngine {
       return generate();
     });
     const current = check();
-    if (!digestBullets) throw Error("论文解读不完整，已保留原有摘要。");
-    if (!this.db.upsertIntelItems([{ ...current, digestBullets }]).length) throw Error("论文解读未能保存。");
+    if (!digestBullets || (completeReview(item.digestBullets) && !completeReview(digestBullets)) ||
+        (visualReviewStatus(item.digestBullets) === "reviewed" && visualReviewStatus(digestBullets) !== "reviewed"))
+      throw Error("未能完成正文或原图核对，已保留原有解读。");
+    const stamped = digestBullets.map((line) =>
+      line.replace(/^(独立评价|Critical assessment)｜/u, "$1 · " + Date.now() + "｜"));
+    if (!this.db.upsertIntelItems([{ ...current, digestBullets: stamped }]).length) throw Error("深度解读未能保存。");
+    this.oldReviews.delete(item.id);
     if (this.db.getReadingPreference(key)) this.db.setReadingPreference(key, "null");
     this.modelUsed = result.provider + "/" + result.model;
   }

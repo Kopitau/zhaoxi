@@ -1224,3 +1224,13 @@ html[data-desktop="windows"] .intel-director-content {
   color: var(--text-muted);
 }
 .feed-status [data-ready="true"] { color: var(--accent); font-weight: 600; }
+
+.paper-lead-figure { margin: 18px 0; }
+.paper-lead-figure button { display: block; width: 100%; cursor: zoom-in; }
+.paper-lead-figure canvas { display: block; width: 100%; height: auto; }
+.paper-lead-figure figcaption, .paper-review .figure-note {
+  color: var(--text-muted);
+  font: 400 14px/1.7 var(--font-sans);
+  margin: 8px 0 12px;
+}
+.paper-review p + p { margin-top: 0.7em; }
