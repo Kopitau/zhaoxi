@@ -286,3 +286,26 @@ describe("desktop CLI compatibility", () => {
     })).rejects.toThrow("未找到命令行程序");
   });
 });
+
+describe("Antigravity model selection", () => {
+  it.each(["low", "medium", "high", "xhigh"])("preserves the selected %s effort", async (level) => {
+    const model = "gemini-4-hydrogen-" + level;
+    await runCliProvider({
+      provider: "agy", binaryPath: "agy", model, prompt: "test", timeoutMs: 1000,
+      spawner: async (input) => {
+        const { args } = prepareCliLaunch(input);
+        expect(args).toContain("--model");
+        expect(args[args.indexOf("--model") + 1]).toBe(model);
+        expect(args.some((arg) => arg.startsWith("--effort"))).toBe(false);
+        return { exitCode: 0, stdout: '{"result":"ok"}', stderr: "" };
+      },
+    });
+  });
+
+  it("reports a model conflict without echoing private diagnostics", async () => {
+    await expect(runCliProvider({
+      provider: "agy", binaryPath: "agy", model: "gemini-4-hydrogen-high", prompt: "test", timeoutMs: 1000,
+      spawner: async () => ({ exitCode: 1, stdout: "", stderr: "private text conflicts with --effort=low" }),
+    })).rejects.toThrow(/^Antigravity 模型选择无效，请检查模型名称与推理强度是否冲突。$/u);
+  });
+});

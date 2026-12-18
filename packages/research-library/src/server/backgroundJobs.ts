@@ -187,6 +187,22 @@ export function createJobStore(db: DatabaseSync, transaction: <T>(fn: () => T) =
     remove: (lane: Lane, id: string) => {
       remove.run(lane, id, owner);
     },
+    // Only the desktop scheduler runs this once, before either queue restores.
+    // Old CLI errors did not distinguish effort conflicts from other exit-1 failures.
+    recoverHydrogenJobs: () => transaction(() => {
+      const inserted = db.prepare(
+        "INSERT OR IGNORE INTO reading_preferences(scope_key,value_json,updated_at) VALUES(?, 'true', ?)",
+      ).run("jobs:hydrogenEffort061", new Date().toISOString());
+      if (!inserted.changes) return 0;
+      return db.prepare(`
+        UPDATE background_jobs SET state='pending', error=NULL, explicit_retry=0,
+          provider=NULL, model=NULL
+        WHERE state='failed' AND owner IS NULL AND (
+          error LIKE '模型服务暂不可用：agy/gemini-4-hydrogen-high: agy 退出码 1，%'
+          OR error LIKE '模型服务暂不可用：agy/gemini-4-hydrogen-xhigh: agy 退出码 1，%'
+          OR error LIKE '模型服务暂不可用：agy/gemini-4-hydrogen-medium: agy 退出码 1，%'
+        )`).run().changes;
+    }),
     retryIntelReading: (id: string) => {
       // Keep this durable across a shutdown between the explicit retry and the
       // reading worker's claim. A blocked or already running item stays untouched.

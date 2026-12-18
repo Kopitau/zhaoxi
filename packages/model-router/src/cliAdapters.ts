@@ -60,6 +60,8 @@ export const CLI_PROVIDER_SPECS: readonly CliProviderSpec[] = [
 
 function cliFailure(provider: CliProviderId, result: SpawnCliOutput): Error {
   const detail = result.stderr || result.stdout;
+  if (provider === "agy" && /conflicts with --effort|invalid model selection/iu.test(detail))
+    return new Error("Antigravity 模型选择无效，请检查模型名称与推理强度是否冲突。");
   const reason = /not logged in|unauthorized|authentication|sign in|login required/iu.test(detail)
     ? "请先登录该命令行工具"
     : /quota|limit exceeded|rate limit|429/iu.test(detail)
@@ -203,9 +205,8 @@ export async function runCliProvider(input: {
       "plan",
       "--output-format",
       input.onDelta ? "text" : "json",
-      "--effort",
-      "low",
     ];
+    // AGY model IDs already encode effort. An additional flag can contradict them.
     if (input.model.trim()) {
       args.push("--model", input.model.trim());
     }

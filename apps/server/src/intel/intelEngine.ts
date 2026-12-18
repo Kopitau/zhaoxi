@@ -1298,19 +1298,12 @@ export class IntelEngine {
       const { signal } = controller;
       try {
         if (review) {
-          const item = batch[0]!;
           if (changed.size && !this.syncing) {
             this.finishPendingBrief(changed);
             changed.clear();
           }
-          await this.reviewPaper(item, profile, settings, signal);
-          signal.throwIfAborted();
-          this.queue.delete(item.id);
-          this.db.jobs.remove("curate", item.id);
-          this.failures.delete(item.id);
-          this.completed++;
-          this.outages = 0;
-          if (!this.failures.size) this.lastError = null;
+          await this.reviewPapers(profile, signal);
+          if (this.resumeAt) return;
           invalidBatches = 0;
           continue;
         }
@@ -1381,6 +1374,7 @@ export class IntelEngine {
         this.outages = 0;
         if (!this.failures.size) this.lastError = null;
       } catch (error) {
+        if (review) throw error;
         if (error instanceof IntakeChanged) {
           this.dropIneligible();
           continue;
@@ -1404,6 +1398,61 @@ export class IntelEngine {
       }
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
+  }
+
+  // Claim synchronously before any I/O. Keep the durable jobs and queue entries
+  // until each paper commits, so a pause or restart loses no unfinished work.
+  private async reviewPapers(profile: IntelProfileRecord, signal: AbortSignal) {
+    const active = new Set<string>();
+    let stopped = false;
+    const nextWaiting = () => {
+      for (const entry of this.queue) if (!active.has(entry[0])) return entry;
+    };
+    const worker = async () => {
+      while (!stopped && !signal.aborted && !this.paused && !this.resumeAt) {
+        if (this.db.getIntelProfile().revision !== profile.revision) return;
+        const next = nextWaiting();
+        if (!next) return;
+        const [id, request] = next;
+        // Return to the main scheduler for short summaries and budget wakeups.
+        if (!request.explicit && this.getBudgetStatus().exhausted) return;
+        const item = this.db.getIntelItem(id);
+        if (!item || !this.needsReview(item, profile) || !this.db.jobs.owns("curate", id)) return;
+        active.add(id);
+        try {
+          await this.reviewPaper(item, profile, request, signal);
+          if (signal.aborted) return;
+          this.db.jobs.remove("curate", id);
+          this.queue.delete(id);
+          this.failures.delete(id);
+          this.completed++;
+          if (!this.resumeAt) this.outages = 0;
+          if (!this.failures.size) this.lastError = null;
+        } catch (error) {
+          if (signal.aborted) return;
+          if (error instanceof IntakeChanged || error instanceof AutomaticBudgetError) {
+            stopped = true;
+            if (error instanceof IntakeChanged) this.dropIneligible();
+            return;
+          }
+          if (this.queue.delete(id) && this.db.jobs.owns("curate", id)) {
+            this.lastError = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+            this.failures.add(id);
+            this.db.jobs.fail("curate", id, this.lastError);
+          }
+          if (error instanceof ModelUnavailableError) {
+            stopped = true;
+            this.delayCuration();
+          }
+        } finally {
+          active.delete(id);
+        }
+      }
+    };
+    // An unexpected database error must not release the controller while
+    // sibling tasks can still write to the library.
+    const results = await Promise.allSettled(Array.from({ length: 3 }, worker));
+    for (const result of results) if (result.status === "rejected") throw result.reason;
   }
 
   private async reviewPaper(

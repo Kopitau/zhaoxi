@@ -1436,6 +1436,104 @@ describe("paper reviews", () => {
     }),
     stderr: "",
   });
+  it("requeues old Hydrogen exit failures once as budgeted work without touching other jobs", () => {
+    const f = fixture(async () => response(""));
+    try {
+      const [a, b, c] = f.db.upsertIntelItems(papers(f.source, 3));
+      const jobs = f.db.jobs;
+      const message = "模型服务暂不可用：agy/gemini-4-hydrogen-high: agy 退出码 1，请检查模型名称、网络与登录状态。";
+      jobs.claim("curate", a!.id, { hash: "source", explicit: true });
+      jobs.fail("curate", a!.id, message);
+      jobs.claim("intel", b!.id);
+      jobs.fail("intel", b!.id, message.replace("-high", "-xhigh"));
+      jobs.claim("intel", c!.id);
+      jobs.fail("intel", c!.id, "HTTP 403");
+      expect(jobs.recoverHydrogenJobs()).toBe(2);
+      expect(jobs.restore("curate")[0]).toMatchObject({
+        state: "pending", source_hash: "source", explicit_retry: 0, error: null,
+      });
+      expect(jobs.restore("intel").map((row) => row.state)).toEqual(["pending", "failed"]);
+      jobs.claim("intel", b!.id);
+      jobs.fail("intel", b!.id, message);
+      expect(jobs.recoverHydrogenJobs()).toBe(0);
+      expect(jobs.restore("intel")[0]?.state).toBe("failed");
+    } finally {
+      f.close();
+    }
+  });
+
+  it("refills three parallel reviews without waiting for the slowest or duplicating a paper", async () => {
+    const release: Array<() => void> = [];
+    const calls: string[] = [];
+    const f = fixture(async () => response(""), async (input) => {
+      calls.push(input.stdinText!);
+      await new Promise<void>((resolve) => release.push(resolve));
+      return respond();
+    });
+    try {
+      f.db.upsertIntelItems(papers(f.source, 5));
+      f.intel.restoreBackgroundJobs(true);
+      await vi.waitFor(() => expect(release).toHaveLength(3));
+      f.intel.backfillPapers();
+      release[1]!();
+      await vi.waitFor(() => expect(release).toHaveLength(4));
+      release[3]!();
+      await vi.waitFor(() => expect(release).toHaveLength(5));
+      release.forEach((finish) => finish());
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().remaining).toBe(0));
+      expect(new Set(calls).size).toBe(5);
+      expect(f.intel.getBackgroundStatus().completed).toBe(5);
+    } finally {
+      release.forEach((finish) => finish());
+      f.close();
+    }
+  });
+
+  it("pauses all active reviews, rejects late results and respects the shared budget on resume", async () => {
+    const release: Array<() => void> = [];
+    let hold = true;
+    const f = fixture(async () => response(""), async () => {
+      if (hold) await new Promise<void>((resolve) => release.push(resolve));
+      return respond();
+    });
+    try {
+      const rows = f.db.upsertIntelItems(papers(f.source, 6));
+      f.intel.restoreBackgroundJobs(true);
+      await vi.waitFor(() => expect(release).toHaveLength(3));
+      f.intel.setBackgroundPaused(true);
+      hold = false;
+      release.forEach((finish) => finish());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(rows.every((row) => f.db.getIntelItem(row.id)?.digestBullets[0] === "旧摘要")).toBe(true);
+      f.db.setReadingPreference("jobs:automaticAiLimit", "5");
+      f.intel.setBackgroundPaused(false);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().completed).toBe(2));
+      expect(f.intel.getBudgetStatus().used).toBe(5);
+      expect(f.intel.getBackgroundStatus()).toMatchObject({ remaining: 4, failed: 0 });
+      f.db.setReadingPreference("jobs:automaticAiLimit", "9");
+      f.intel.budgetChanged();
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().remaining).toBe(0));
+    } finally {
+      release.forEach((finish) => finish());
+      f.close();
+    }
+  });
+
+  it("isolates a malformed review from the other papers", async () => {
+    let calls = 0;
+    const f = fixture(async () => response(""), async () =>
+      ++calls === 1 ? { ...respond(), stdout: "{}" } : respond(),
+    );
+    try {
+      f.db.upsertIntelItems(papers(f.source, 5));
+      f.intel.restoreBackgroundJobs(true);
+      await vi.waitFor(() => expect(f.intel.getBackgroundStatus().remaining).toBe(0));
+      expect(f.intel.getBackgroundStatus()).toMatchObject({ completed: 4, failed: 1 });
+    } finally {
+      f.close();
+    }
+  });
+
   it("reviews existing papers from paused public feeds without new downloads", async () => {
     const fetch = vi.fn(async () => response(""));
     const f = fixture(fetch, async () => respond());

@@ -349,6 +349,7 @@ export function createWagentRuntime(options: WagentRuntimeOptions = {}): WagentR
   function startBackgroundWork() {
     if (closed || started) return;
     started = true;
+    if (options.enableScheduler) db.jobs.recoverHydrogenJobs();
     reading.restoreBackgroundJobs();
     intel.restoreBackgroundJobs(Boolean(options.enableScheduler));
     if (options.enableBackgroundSync) vpsSync.startBackgroundPolling();
