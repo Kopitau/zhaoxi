@@ -1,3 +1,4 @@
+import { readingFilters, readingState, type ReadingFilter } from "./intelReadiness.ts";
 import {
   isPaperItem,
   paperSource,
@@ -254,7 +255,20 @@ function mergeIntel(items: readonly IntelItem[]) {
       merged.push(group[0]!);
       continue;
     }
-    merged.push(mergeStory(group));
+    const story = mergeStory(group);
+    // Keep the displayed revision, even if an older arXiv version has a translation.
+    const revision = legacyKey({ ...story, portalId: "" });
+    const aliases = group.filter((it) => !it.filteredOut && legacyKey({ ...it, portalId: "" }) === revision);
+    const review = aliases.find((it) => isPaperItem(it) && readingState(it).summary);
+    const owner = story.localPdf ? story :
+      aliases.find((it) => !it.localPdf && it.savedEntryId && it.translationProgress?.complete) ??
+      aliases.find((it) => !it.localPdf && it.savedEntryId && it.translationProgress);
+    merged.push({
+      ...story,
+      digestBullets: review && !readingState(story).summary ? review.digestBullets : story.digestBullets,
+      savedEntryId: owner?.savedEntryId ?? story.savedEntryId,
+      translationProgress: owner?.translationProgress ?? null,
+    });
   }
   return { merged, groups };
 }
@@ -300,6 +314,10 @@ export function TimelyIntelView({
   const [data, setData] = useState<IntelBootstrap | null>(null);
   const ready = (item: IntelItem) => digestReady(item, data?.profile.digestFormat.language);
   const [folder, setFolder] = useState(() => preference("folder", "all"));
+  const [readiness, setReadiness] = useState<ReadingFilter>(() => {
+    const stored = preference("readiness");
+    return stored === "summary" || stored === "translated" ? stored : "all";
+  });
   const [pendingPause, setPendingPause] = useState("");
   const [study, setStudy] = useState<{ id: string; title: string }>();
   const [preparing, setPreparing] = useState("");
@@ -328,6 +346,7 @@ export function TimelyIntelView({
   const lastRefresh = useRef(0);
   const jobTick = (jobs?.intel.completed ?? 0) + (jobs?.reading.completed ?? 0);
   const previousTick = useRef(jobTick);
+  const wasInactive = useRef(inactive);
   const lastSync = useRef(syncStamp);
   const fail = (err: unknown) => setMessage({ text: errorText(err), error: true });
   async function load() {
@@ -354,7 +373,9 @@ export function TimelyIntelView({
     };
   }, []);
   useEffect(() => {
-    if (!inactive && (jobTick !== previousTick.current || lastSync.current !== syncStamp)) {
+    const returned = wasInactive.current && !inactive;
+    wasInactive.current = inactive;
+    if (!inactive && (returned || jobTick !== previousTick.current || lastSync.current !== syncStamp)) {
       lastSync.current = syncStamp;
       previousTick.current = jobTick;
       void load();
@@ -371,10 +392,10 @@ export function TimelyIntelView({
     return () => clearTimeout(timer);
   }, [message]);
   useEffect(() => {
-    for (const [key, value] of Object.entries({ folder, topic, source, selected, sort })) {
+    for (const [key, value] of Object.entries({ folder, topic, source, selected, sort, readiness })) {
       sessionStorage.setItem("intel." + key, value);
     }
-  }, [folder, topic, source, selected, sort]);
+  }, [folder, topic, source, selected, sort, readiness]);
 
   const { merged: items, groups } = useMemo(() => mergeIntel(data?.items ?? []), [data?.items]);
   function isSaved(item: IntelItem) {
@@ -407,7 +428,7 @@ export function TimelyIntelView({
     }
   }
   const lower = searchQuery.trim().toLowerCase();
-  const visible = useMemo(() => {
+  const scoped = useMemo(() => {
     const filtered = items.filter(
       (it) =>
         (matches(it, folder) ||
@@ -449,6 +470,8 @@ export function TimelyIntelView({
         byTime(b) - byTime(a),
     );
   }, [folder, topic, source, lower, sort, items, starred, selected, data?.profile]);
+  const states = useMemo(() => new Map(scoped.map((item) => [item.id, readingState(item)])), [scoped]);
+  const visible = useMemo(() => scoped.filter((item) => states.get(item.id)![readiness]), [scoped, states, readiness]);
   const current = visible.find((it) => it.id === selected) ?? visible[0];
   function handoff() {
     if (!current) return;
@@ -791,7 +814,7 @@ export function TimelyIntelView({
   const readyCount = issue.filter(ready).length;
   const collecting = refreshing || data?.syncing;
   const updating = jobs?.intel.running || jobs?.reading.running;
-  const scopedSearch = !!lower && (folder !== "all" || !!source || !!topic);
+  const scopedSearch = !!lower && (readiness !== "all" || folder !== "all" || !!source || !!topic);
   const firstIssue = data && !items.length && !topic && !source && folder === "all" && !lower;
   const enabledSources = data?.portals.filter((p) => p.enabled) ?? [];
 
@@ -903,6 +926,17 @@ export function TimelyIntelView({
                   </select>
                 </label>
               </div>
+              <div className="feed-readiness" role="group" aria-label="按阅读状态筛选">
+                {(Object.keys(readingFilters) as ReadingFilter[]).map((key) => (
+                  <button key={key} aria-pressed={readiness === key} onClick={() => {
+                    setReadiness(key);
+                    setMobileDetail(false);
+                    list.current?.scrollTo({ top: 0 });
+                  }}>
+                    {readingFilters[key]} <span>{scoped.filter((item) => states.get(item.id)![key]).length}</span>
+                  </button>
+                ))}
+              </div>
               {data?.cloudFocus && sharedFocusDiffers(data) && (
                 <button className="feed-cloud-hint" onClick={() => setDialog("shared")}>
                   本机 {data.profile.currentFocus.length} 个主题 · 云端 {data.cloudFocus.focusTopics.length}{" "}
@@ -923,7 +957,7 @@ export function TimelyIntelView({
               )}
             </header>
             <div className="feed-scroll" ref={list}>
-              {brief && !topic && !lower && folder === "all" && !source && (
+              {brief && readiness === "all" && !topic && !lower && folder === "all" && !source && (
                 <button className="brief-link" onClick={() => setDialog("brief")}>
                   <img className="engraving" src="/observatory.png" alt="" />
                   <span className="brief-cover">
@@ -942,36 +976,43 @@ export function TimelyIntelView({
                 </button>
               )}
               {!data && !message && <div className="subtle-state">正在载入资讯…</div>}
-              {visible.map((item) => (
-                <button
-                  key={item.id}
-                  className="feed-item"
-                  aria-current={current?.id === item.id}
-                  onClick={() => choose(item)}
-                  onDoubleClick={() => void open(item)}
-                >
-                  <strong>
-                    {!item.openedAt && <i className="unread" aria-label="未读" />}
-                    {display(item.title)}
-                  </strong>
-                  <span className="teaser">
-                    {display(item.digestBullets[0] || item.rawExcerpt || item.whyItMatters)}
-                  </span>
-                  <span className="feed-meta">
-                    <span className="source-name">{shortSource(item.portalName)}</span>
-                    <span>·</span>
-                    <time>{day(item.publishedAt || item.fetchedAt)}</time>
-                    {isSaved(item) && <Bookmark size={13} fill="currentColor" />}
-                  </span>
-                </button>
-              ))}
+              {visible.map((item) => {
+                const status = states.get(item.id)!;
+                return (
+                  <button
+                    key={item.id}
+                    className="feed-item"
+                    aria-current={current?.id === item.id}
+                    onClick={() => choose(item)}
+                    onDoubleClick={() => void open(item)}
+                  >
+                    <strong>
+                      {!item.openedAt && <i className="unread" aria-label="未读" />}
+                      {display(item.title)}
+                    </strong>
+                    <span className="teaser">
+                      {display(item.digestBullets[0] || item.rawExcerpt || item.whyItMatters)}
+                    </span>
+                    <span className="feed-status">
+                      <span data-ready={status.summary}>{status.label}</span>
+                      {status.translation && <span data-ready={status.translated}>{status.translation}</span>}
+                    </span>
+                    <span className="feed-meta">
+                      <span className="source-name">{shortSource(item.portalName)}</span>
+                      <span>·</span>
+                      <time>{day(item.publishedAt || item.fetchedAt)}</time>
+                      {isSaved(item) && <Bookmark size={13} fill="currentColor" />}
+                    </span>
+                  </button>
+                );
+              })}
               {data && !visible.length && (
                 <div className="subtle-state empty-collection">
                   <strong role="status">
-                    {lower ? "没有匹配的资讯" : folder === "starred" ? "还没有稍后读的资讯" : "这里暂无资讯"}
+                    {readiness !== "all" ? "当前范围内暂无" + readingFilters[readiness] + "的资讯" : lower ? "没有匹配的资讯" : folder === "starred" ? "还没有稍后读的资讯" : "这里暂无资讯"}
                   </strong>
                   <span>
-                    {scopedSearch
+                    {readiness !== "all" ? "可取消状态筛选，保留当前分类、来源和关键词。" : scopedSearch
                       ? "可以保留关键词，去掉当前筛选再找一次。"
                       : lower
                         ? "试试换个关键词，或清除搜索。"
@@ -983,11 +1024,12 @@ export function TimelyIntelView({
                     <button
                       className="btn"
                       onClick={() => {
-                        if (scopedSearch || !lower) move("all");
+                        if (readiness !== "all") setReadiness("all");
+                        else if (scopedSearch || !lower) move("all");
                         else onClearSearch();
                       }}
                     >
-                      {scopedSearch ? "在全部资讯中搜索" : lower ? "清除搜索" : "查看全部"}
+                      {readiness !== "all" ? "取消状态筛选" : scopedSearch ? "在全部资讯中搜索" : lower ? "清除搜索" : "查看全部"}
                     </button>
                     {scopedSearch && (
                       <button className="btn btn-ghost" onClick={onClearSearch}>
@@ -1300,6 +1342,7 @@ export function TimelyIntelView({
                           onClick={() => {
                             if (lower) onClearSearch();
                             move("all");
+                            setReadiness("all");
                             choose(item);
                           }}
                         >

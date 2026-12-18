@@ -63,6 +63,7 @@ export interface IntelBrief {
 }
 
 export interface IntelItem {
+  readonly translationProgress?: { translated: number; total: number; complete: boolean } | null;
   readonly localPdf?: { readonly id: string; readonly version: string; readonly title: string };
   readonly id: string;
   readonly portalName: string;

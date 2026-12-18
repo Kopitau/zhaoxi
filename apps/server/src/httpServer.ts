@@ -171,6 +171,11 @@ export async function startWagentHttpServer(
   const requestedPort = options.port ?? 4789;
   const webDistDir = options.webDistDir !== undefined ? options.webDistDir : resolveDefaultWebDistDir();
 
+  function intelForFeed(item: Parameters<typeof localPdfForView>[1]) {
+    const result = localPdfForView(runtime.db, item);
+    const entryId = "localPdf" in result ? result.localPdf.id : item.savedEntryId;
+    return { ...result, translationProgress: runtime.reading.intelTranslation(entryId) };
+  }
   const server = http.createServer(async (req, res) => {
     res.setHeader("x-content-type-options", "nosniff");
     res.setHeader("x-frame-options", "DENY");
@@ -217,7 +222,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.6.1",
+          version: "0.6.2",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -401,9 +406,16 @@ export async function startWagentHttpServer(
         if (!Number.isSafeInteger(offset) || offset < 0)
           throw new LibraryValidationError("offset", "无效的起始位置。");
         const items = runtime.db.listIntelItems({ category, limit: 180, offset, includeDismissed: true });
-        const itemsForView = items.map((item) => {
-          return localPdfForView(runtime.db, projectedFocus(item, state.profile));
-        });
+        const itemsForView = [];
+        let start = performance.now();
+        for (const item of items) {
+          itemsForView.push(intelForFeed(projectedFocus(item, state.profile)));
+          if (performance.now() - start > 12) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            if (res.destroyed) return;
+            start = performance.now();
+          }
+        }
         sendJson(res, 200, {
           ...state,
           cloudFocus: runtime.vpsSync.getSharedFocus(),
@@ -590,7 +602,7 @@ export async function startWagentHttpServer(
           markSentToT3: body.markSentToT3 === true,
         });
         sendJson(res, 200, {
-          item: localPdfForView(runtime.db, projectedFocus(item, runtime.db.getIntelProfile())),
+          item: intelForFeed(projectedFocus(item, runtime.db.getIntelProfile())),
         });
         return;
       }

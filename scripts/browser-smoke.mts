@@ -193,6 +193,14 @@ try {
   await brief.waitFor();
   assert.equal(await page.locator(".feed-item").count(), 2);
   await audit("Feed");
+  const readiness = page.getByRole("group", { name: "按阅读状态筛选" });
+  await readiness.getByRole("button", { name: "已翻译 1" }).click();
+  assert.equal(await page.locator(".feed-item").count(), 1);
+  assert((await page.locator(".feed-item").innerText()).includes(other!.title));
+  await page.locator(".feed-item").click();
+  await page.waitForLoadState("networkidle");
+  assert.equal(await page.locator(".feed-status").getByText("已翻译", { exact: true }).count(), 1);
+  await readiness.getByRole("button", { name: "全部 2" }).click();
   await page
     .locator(".feed-nav")
     .getByRole("button", { name: /信息源管理/ })

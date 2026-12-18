@@ -286,6 +286,7 @@ export interface LibraryDatabase {
     readonly question: string;
     readonly maxTotalChars?: number | undefined;
   }) => ComposeLibraryDraftResult;
+  readonly translationStamp: (entryId: string) => string | null;
   readonly getReadingState: (
     entryId: string,
     options?: { readonly includePages?: boolean | undefined },
@@ -1910,6 +1911,18 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
     const getReadingPosition = (entryId: string): SavedReadingPosition | null =>
       (readingPosition.get(entryId) as SavedReadingPosition | undefined) ?? null;
 
+    // Skip document reconstruction for entries without translated paragraphs.
+    const translationRevision = db.prepare(`
+      SELECT e.updated_at || ':' || max(p.updated_at) || ':' || count(*) || ':' ||
+        sum(length(p.analysis_json)) AS stamp
+      FROM entries e JOIN reading_paragraphs p ON p.entry_id=e.id
+      WHERE e.id=? AND p.hidden=0 AND p.analysis_json IS NOT NULL
+      HAVING max(CASE WHEN json_valid(p.analysis_json) THEN
+        length(trim(json_extract(p.analysis_json,'$.translation'))) > 0 END) = 1
+    `);
+    const translationStamp = (entryId: string) =>
+      (translationRevision.get(entryId)?.stamp as string | undefined) ?? null;
+
     const getReadingState = (
       entryId: string,
       options?: { readonly includePages?: boolean | undefined },
@@ -3065,6 +3078,7 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
       updateEntry,
       deleteEntry,
       composeDraft,
+      translationStamp,
       getReadingState,
       getReadingPosition,
       restoreReadingPosition,

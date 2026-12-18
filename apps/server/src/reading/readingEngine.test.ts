@@ -482,10 +482,12 @@ describe("DeepRead document processing", () => {
       await expect(reading.pretranslateEntry(item.id)).rejects.toThrow("1 段需重试");
       const partial = reading.getDocumentView(item.id)!;
       expect(partial.translatedCount).toBe(22);
+      expect(reading.intelTranslation(item.id)).toEqual({ translated: 22, total: 23, complete: false });
       expect(partial.paragraphs.at(-1)?.translation).toContain("22");
       repaired = true;
       const before = calls;
       expect((await reading.pretranslateEntry(item.id)).translatedCount).toBe(23);
+      expect(reading.intelTranslation(item.id)).toEqual({ translated: 23, total: 23, complete: true });
       expect(calls).toBe(before + 1);
       expect(reading.getDocumentView(item.id)?.translationError).toBeNull();
     } finally {

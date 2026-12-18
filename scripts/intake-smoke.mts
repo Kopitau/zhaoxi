@@ -240,6 +240,12 @@ try {
   assert(await page.locator(".intel").evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
+  const status = page.getByRole("group", { name: "按阅读状态筛选" });
+  await status.getByRole("button", { name: /^已总结/ }).click();
+  await page.locator(".feed-item").getByText("已总结 · 选段", { exact: true }).first().waitFor();
+  await status.getByRole("button", { name: /^已翻译/ }).click();
+  await btn("取消状态筛选").click();
+  assert.equal(await status.getByRole("button", { name: /^全部/ }).getAttribute("aria-pressed"), "true");
   const review = page.locator(".paper-review");
   await review.getByText("正文选段", { exact: true }).waitFor();
   await review.getByText("已结合原图", { exact: true }).waitFor();

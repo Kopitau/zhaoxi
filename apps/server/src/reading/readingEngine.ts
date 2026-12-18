@@ -1919,6 +1919,28 @@ export class ReadingEngine {
     return this.geometricPagesCache.get(entryId);
   }
 
+  private readonly feedProgress = new Map<string, {
+    stamp: string;
+    value: { translated: number; total: number; complete: boolean } | null;
+  }>();
+
+  intelTranslation(entryId: string | null | undefined) {
+    if (!entryId) return null;
+    const stamp = this.db.translationStamp(entryId);
+    if (!stamp) return null;
+    const cached = this.feedProgress.get(entryId);
+    if (cached?.stamp === stamp && !this.geometricPagesCache.has(entryId)) return cached.value;
+    const view = this.getDocumentView(entryId);
+    const value = view?.translatedCount ? {
+      translated: view.translatedCount,
+      total: view.translatableCount,
+      complete: !view.truncatedPages && view.translatedCount === view.translatableCount,
+    } : null;
+    if (this.feedProgress.size >= 4096) this.feedProgress.clear();
+    if (!this.geometricPagesCache.has(entryId)) this.feedProgress.set(entryId, { stamp, value });
+    return value;
+  }
+
   getDocumentView(entryId: string) {
     const entry = this.db.getEntry(entryId);
     if (!entry) return null;

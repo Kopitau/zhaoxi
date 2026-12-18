@@ -1192,3 +1192,35 @@ html[data-desktop="windows"] .intel-director-content {
 .paper-tools button:disabled { color: var(--text-muted); cursor: default; }
 .paper-image-pane { overflow: auto; max-height: 65vh; overscroll-behavior: contain; }
 .paper-image-pane canvas:not([hidden]) { display: block; max-width: none; height: auto; }
+
+.feed-readiness {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 8px;
+}
+.feed-readiness button {
+  flex: 1 0 auto;
+  min-height: 30px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.feed-readiness button:hover { background: var(--bg-soft); }
+.feed-readiness button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 700;
+}
+.feed-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.feed-status [data-ready="true"] { color: var(--accent); font-weight: 600; }
