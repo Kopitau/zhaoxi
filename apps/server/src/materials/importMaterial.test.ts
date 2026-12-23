@@ -263,3 +263,82 @@ it("preserves the complete Markdown source across long edits, revision conflicts
   expect((await view(id)).entry.body).toBe("短稿");
   expect(runtime.db.getEntryPages(id)).toHaveLength(0);
 });
+
+it("imports Markdown as a book with categories, supports role switching and streams large PDFs", async () => {
+  const mdId = await save(
+    form("强化学习手册.md", "# 强化学习手册\n\n第一章 内容。", {
+      role: "book",
+      tags: ["强化学习", "教材"],
+    }),
+  );
+  expect(runtime.db.getEntry(mdId)?.tags).toEqual(
+    expect.arrayContaining(["md", "markdown", "role:book", "强化学习", "教材"]),
+  );
+
+  // Switch role via PATCH without touching user categories or structural tags
+  const toPaper = await fetch(base + "/api/library/entries/" + mdId, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ expectedRevision: 1, role: "paper" }),
+  });
+  expect(toPaper.status).toBe(200);
+  const paperTags = runtime.db.getEntry(mdId)?.tags ?? [];
+  expect(paperTags).toContain("role:paper");
+  expect(paperTags).not.toContain("role:book");
+  expect(paperTags).toEqual(expect.arrayContaining(["markdown", "强化学习", "教材"]));
+
+  // Build an 18 MB PDF (> 16 MB threshold to exercise disk-backed range extraction) and upload as a book
+  const parts: Buffer[] = [];
+  const offsets: number[] = [];
+  let cursor = 0;
+  const push = (v: string | Buffer) => {
+    const b = typeof v === "string" ? Buffer.from(v, "ascii") : v;
+    parts.push(b);
+    cursor += b.length;
+  };
+  const obj = (body: string | Buffer) => {
+    offsets.push(cursor);
+    push(`${offsets.length} 0 obj\n`);
+    push(body);
+    push("\nendobj\n");
+  };
+  push("%PDF-1.7\n");
+  obj("<< /Type /Catalog /Pages 2 0 R >>");
+  obj("<< /Type /Pages /Count 1 /Kids [4 0 R] >>");
+  obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>");
+  const textStream = "BT /F1 12 Tf 50 750 Td (Large Textbook Chapter 1) Tj ET\n";
+  obj(`<< /Length ${textStream.length} >>\nstream\n${textStream}endstream`);
+  const padSize = 18 * 1024 * 1024;
+  obj(Buffer.concat([Buffer.from(`<< /Length ${padSize} >>\nstream\n`), Buffer.alloc(padSize, 0x20), Buffer.from("\nendstream")]));
+  const xref = cursor;
+  push(`xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n`);
+  for (const offset of offsets) push(`${String(offset).padStart(10, "0")} 00000 n \n`);
+  push(`trailer\n<< /Root 1 0 R /Size ${offsets.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`);
+  const largePdf = Buffer.concat(parts);
+
+  const uploadRes = await fetch(
+    `${base}/api/library/upload-pdf?filename=${encodeURIComponent("大部头教材.pdf")}&role=book&tag=${encodeURIComponent("教材")}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/pdf" },
+      body: largePdf,
+    },
+  );
+  expect(uploadRes.status).toBe(201);
+  const uploaded = ((await uploadRes.json()) as { entry: { id: string; tags: string[]; pageCount: number } }).entry;
+  expect(uploaded.pageCount).toBe(1);
+  expect(uploaded.tags).toContain("role:book");
+  expect(uploaded.tags).toContain("教材");
+  expect(uploaded.tags).not.toContain("paper");
+
+  const headRes = await fetch(`${base}/api/library/entries/${uploaded.id}/pdf`, { method: "HEAD" });
+  expect(headRes.status).toBe(200);
+  expect(Number(headRes.headers.get("content-length"))).toBe(largePdf.length);
+
+  const rangeRes = await fetch(`${base}/api/library/entries/${uploaded.id}/pdf`, {
+    headers: { range: "bytes=0-15" },
+  });
+  expect(rangeRes.status).toBe(206);
+  expect(await rangeRes.text()).toContain("%PDF-1.7");
+});

@@ -1,6 +1,55 @@
 // PDF.js asks for [begin,end). An HTTP byte range includes its last byte.
 export const PDF_CHUNK_BYTES = 65536;
 
+export function pdfChunkSizeForLength(length: number) {
+  if (length > 64 * 1024 * 1024) return 524_288;
+  if (length > 16 * 1024 * 1024) return 262_144;
+  return PDF_CHUNK_BYTES;
+}
+
+function waitForRetry(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function fetchWithNetworkRetry(url: string, begin: number, end: number, signal: AbortSignal) {
+  const retryDelays = [120, 320];
+  let attempt = 0;
+  for (;;) {
+    signal.throwIfAborted();
+    try {
+      return await fetch(url, {
+        headers: { Range: `bytes=${begin}-${end - 1}` },
+        signal,
+      });
+    } catch (error) {
+      if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+      // Retry only transient network-level errors (e.g. keep-alive reset / "Failed to fetch").
+      if (error instanceof TypeError && attempt < retryDelays.length) {
+        await waitForRetry(retryDelays[attempt++]!, signal);
+        continue;
+      }
+      if (error instanceof TypeError) {
+        throw new Error("PDF 分段读取中断（网络连接失败），请点击重试。", { cause: error });
+      }
+      throw error;
+    }
+  }
+}
+
 export async function fetchPdfRange(
   url: string,
   begin: number,
@@ -17,10 +66,7 @@ export async function fetchPdfRange(
     (total !== undefined && end > total)
   )
     throw Error("PDF 读取范围无效。");
-  const response = await fetch(url, {
-    headers: { Range: `bytes=${begin}-${end - 1}` },
-    signal,
-  });
+  const response = await fetchWithNetworkRetry(url, begin, end, signal);
   if (!response.ok) throw Error(`PDF 读取失败（HTTP ${response.status}）。`);
   // Some local preview handlers only implement a full response. Accept it
   // at startup only; later ranges may never be spliced into a different file.

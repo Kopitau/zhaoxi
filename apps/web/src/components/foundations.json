@@ -1,0 +1,304 @@
+[
+  {
+    "name": "起步 · 模型怎么学",
+    "intro": "先弄懂预测、犯错、更新这三个动作。遇到公式先跳过，能用自己的话举例就可以继续。",
+    "steps": [
+      {
+        "id": "loss",
+        "kind": "中文教材",
+        "title": "动手学深度学习 · 线性回归",
+        "url": "https://zh.d2l.ai/chapter_linear-regression/linear-regression.html",
+        "goal": "从一次预测错误理解训练",
+        "read": "只读预测、损失函数和梯度下降的直觉。先把模型想成一条可以调整斜率的直线。",
+        "ask": "预测一次测试需要 8 秒，实际 5 秒。预测值、误差、参数分别是什么？",
+        "answer": "8 秒是预测值，差了 3 秒。参数是控制直线斜率和截距的数字。用误差构造损失，训练时调整参数，让许多样本上的损失变小。"
+      },
+      {
+        "id": "prob",
+        "kind": "中文教材",
+        "title": "动手学深度学习 · Softmax 回归",
+        "url": "https://zh.d2l.ai/chapter_linear-classification/softmax-regression.html",
+        "goal": "从预测一个数到选择下一个词元",
+        "read": "只读分类、概率和交叉熵。把“补全代码”想成在几个候选符号中做选择。",
+        "ask": "正确答案是右括号。模型给它 0.8 和 0.2 的概率，哪次损失更小？",
+        "answer": "0.8 那次。交叉熵鼓励模型给正确选项更高的概率。能猜中下一个符号，还不能说明整段代码可以运行。"
+      },
+      {
+        "id": "block",
+        "kind": "中文教材",
+        "title": "动手学深度学习 · Transformer 块",
+        "url": "https://zh.d2l.ai/chapter_transformers/transformer-block.html",
+        "goal": "理解模型如何利用前文",
+        "read": "先看结构图，找到自注意力、残差连接与前馈网络。把注意力理解为当前位置从前文哪些位置取信息。",
+        "ask": "模型补全 return 后的变量名，哪些地方值得回看？",
+        "answer": "函数参数、较早的变量定义和分支条件都可能有关。注意力按当前上下文加权组合信息，并不保证找对了定义。"
+      },
+      {
+        "id": "attention",
+        "kind": "经典论文",
+        "title": "Attention Is All You Need",
+        "url": "https://arxiv.org/abs/1706.03762",
+        "goal": "读懂第一张模型架构图",
+        "read": "看图 1、图 2 和第 3.2 节。先沿着箭头走一遍，再读查询、键和值的定义。",
+        "ask": "生成代码时，为什么要遮住后面的正确答案？",
+        "answer": "如果训练时直接看见未来词元，模型就能抄答案。因果遮罩让每个位置只用允许看见的内容做预测。原论文是编码器与解码器架构。"
+      },
+      {
+        "id": "llm",
+        "kind": "综述",
+        "title": "A Survey of Large Language Models",
+        "url": "https://arxiv.org/abs/2303.18223",
+        "goal": "把预训练、微调和评测放在同一张图里",
+        "read": "只读引言和目录。给预训练、适配和能力评估各写一个问题，细节以后查。",
+        "ask": "会续写代码和能按要求修改代码，差在哪里？",
+        "answer": "前者着重预测序列，后者还要理解指令和约束。接下来读后训练，观察训练信号怎样改变模型行为。"
+      }
+    ]
+  },
+  {
+    "name": "核心 · 强化学习与后训练",
+    "intro": "先完成起步。带着同一个问题往下读：如果一段补丁有很多写法，怎样让模型更常选中好写法？",
+    "steps": [
+      {
+        "id": "rl",
+        "kind": "入门课",
+        "title": "Hugging Face · The Reinforcement Learning Framework",
+        "url": "https://huggingface.co/learn/deep-rl-course/en/unit1/rl-framework",
+        "goal": "认识状态、动作、策略与奖励",
+        "read": "先看智能体和环境交互的示意图。把策略理解为给定当前信息后选择动作的规则。",
+        "ask": "让智能体修代码时，提交补丁、测试通过和当前报错分别扮演什么角色？",
+        "answer": "补丁是动作，测试通过可以产生奖励，报错是智能体观察到的信息。奖励只是目标的代理，可能遗漏没有测到的错误。"
+      },
+      {
+        "id": "instruct",
+        "kind": "经典论文",
+        "title": "InstructGPT · Training language models to follow instructions with human feedback",
+        "url": "https://arxiv.org/abs/2203.02155",
+        "goal": "看清示范、偏好和强化学习如何接力",
+        "read": "重点看图 2。按顺序辨认监督微调（SFT）、奖励模型和策略优化，先不推公式。",
+        "ask": "工程师写标准补丁，和给两个补丁排优劣，教给模型的是同一种东西吗？",
+        "answer": "示范告诉模型可以怎么写。排序告诉模型同一道题中人更喜欢哪个答案。论文用偏好训练奖励模型，再用奖励调整生成策略。"
+      },
+      {
+        "id": "rlhf",
+        "kind": "综述",
+        "title": "A Survey of Reinforcement Learning from Human Feedback",
+        "url": "https://arxiv.org/abs/2312.14925",
+        "goal": "知道人类反馈会在哪一步出错",
+        "read": "只读概览及反馈、奖励建模和策略学习的分类。对照上一步的三段流程。",
+        "ask": "如果评审总偏爱更长的解释，奖励提高能否证明补丁更正确？",
+        "answer": "不能。奖励模型可能学到篇幅偏好。还要独立检查未见测试的通过率、代码质量和执行成本。"
+      },
+      {
+        "id": "ppo",
+        "kind": "经典论文",
+        "title": "Proximal Policy Optimization Algorithms",
+        "url": "https://arxiv.org/abs/1707.06347",
+        "goal": "理解为什么不能一次把策略改得太猛",
+        "read": "读摘要、第 3 节和图 1。先把优势看作“这次动作比预期好多少”，再看裁剪目标。",
+        "ask": "一次碰巧通过测试，就应该大幅提高这种补丁的概率吗？",
+        "answer": "单次结果有噪声。PPO 的裁剪目标削弱部分过大更新带来的额外收益，有助于稳定训练，但不保证每一步都更好。"
+      },
+      {
+        "id": "dpo",
+        "kind": "方法论文",
+        "title": "Direct Preference Optimization",
+        "url": "https://arxiv.org/abs/2305.18290",
+        "goal": "比较两条利用偏好的路线",
+        "read": "读引言和图 1。用同一对优劣补丁，对比 DPO 与 InstructGPT 训练时需要的模型和数据。",
+        "ask": "DPO 省掉了什么，仍然依赖什么？",
+        "answer": "标准 DPO 直接使用偏好对和参考策略，不单独训练奖励模型再跑 PPO。偏好数据的质量仍然重要。"
+      },
+      {
+        "id": "grpo",
+        "kind": "方法论文",
+        "title": "DeepSeekMath · Group Relative Policy Optimization",
+        "url": "https://arxiv.org/abs/2402.03300",
+        "goal": "理解组内比较怎样提供训练信号",
+        "read": "在文中搜索 GRPO，读 PPO 与 GRPO 对比图。只追踪同一道题采样多条答案后如何比较。",
+        "ask": "四个补丁都没通过，只有通过或不通过两档奖励，能从组内分出优劣吗？",
+        "answer": "不能。相同的任务奖励没有相对差异。这也解释了为什么后续论文会讨论部分得分、采样难度和奖励设计。"
+      },
+      {
+        "id": "r1",
+        "kind": "案例",
+        "title": "DeepSeek-R1",
+        "url": "https://arxiv.org/abs/2501.12948",
+        "goal": "把不同训练环节连成一条可检验的解释",
+        "read": "对照 R1-Zero 与 R1 的训练流程，关注冷启动、强化学习和筛选数据。把与数学验证有关的做法迁移到代码题思考。",
+        "ask": "两套流程的最终分数不同，能否把差异全归功于某一种算法？",
+        "answer": "不能同时改了数据、训练阶段和奖励再只归因于算法。应固定其余条件做消融，并检查未见任务。下一步可以读朝夕里已有的 ReCode。"
+      }
+    ]
+  },
+  {
+    "name": "应用 · Agent 与代码评测",
+    "intro": "完成起步后可以先读这组。区分模型参数、工具接口、任务环境和评测方式。",
+    "steps": [
+      {
+        "id": "agents",
+        "kind": "综述",
+        "title": "A Survey on Large Language Model based Autonomous Agents",
+        "url": "https://arxiv.org/abs/2308.11432",
+        "goal": "辨认一个智能体的组成",
+        "read": "只看框架总图和记忆、规划、行动部分。画出模型、工具和外部环境。",
+        "ask": "给同一个模型接上代码搜索和测试工具，模型本身是否被重新训练了？",
+        "answer": "工具改变了可以观察和执行的操作。只接入工具不会自动更新模型参数。"
+      },
+      {
+        "id": "react",
+        "kind": "经典论文",
+        "title": "ReAct · Synergizing Reasoning and Acting in Language Models",
+        "url": "https://arxiv.org/abs/2210.03629",
+        "goal": "理解行动与观察如何交替",
+        "read": "只跟一条示例轨迹，标记每次行动之前已知什么，之后新增了什么证据。",
+        "ask": "运行一次测试为什么可能比继续猜测有用？",
+        "answer": "测试能带回实际错误和位置，改变下一步可用的信息。要核对智能体是否据此修正计划。"
+      },
+      {
+        "id": "swebench",
+        "kind": "评测",
+        "title": "SWE-bench",
+        "url": "https://arxiv.org/abs/2310.06770",
+        "goal": "读懂修复成功率的分母",
+        "read": "看任务构造与评估方法，区分题目描述、仓库版本、补丁和测试。",
+        "ask": "同样标着 SWE-bench 的两个分数可以直接比较吗？",
+        "answer": "先核对版本、子集、采样次数、工具权限和预算，再比较结果。"
+      },
+      {
+        "id": "sweagent",
+        "kind": "案例",
+        "title": "SWE-agent · Agent-Computer Interfaces Enable Automated Software Engineering",
+        "url": "https://arxiv.org/abs/2405.15793",
+        "goal": "拆开模型能力与工具设计的贡献",
+        "read": "看编辑和搜索接口示例，以及接口设计的对照实验。",
+        "ask": "怎么单独检验工具接口有用？",
+        "answer": "固定模型、题集和预算，只改变接口，比较修复率与交互次数。读模型发布稿时也用这张检查表。"
+      }
+    ]
+  },
+  {
+    "name": "延伸 · 上下文与记忆",
+    "intro": "学完注意力之后再来，区分能装下、能找到、能用对。",
+    "steps": [
+      {
+        "id": "lost",
+        "kind": "评测",
+        "title": "Lost in the Middle",
+        "url": "https://arxiv.org/abs/2307.03172",
+        "goal": "理解上下文长度和利用率的差异",
+        "read": "读图 1。比较同一证据放在开头、中间和末尾时的表现。",
+        "ask": "模型能输入长文档，就一定能用好中间一条约束吗？",
+        "answer": "不一定。固定问题、内容与长度，移动证据位置，可以单独检查位置效应。"
+      },
+      {
+        "id": "rag",
+        "kind": "经典论文",
+        "title": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+        "url": "https://arxiv.org/abs/2005.11401",
+        "goal": "理解检索与生成的分工",
+        "read": "先看图 1，追踪检索器取回的材料怎样交给生成器。",
+        "ask": "答案错了，怎么判断问题出在哪一步？",
+        "answer": "先检查正确证据是否被取回，再把正确证据直接交给生成器做对照。"
+      },
+      {
+        "id": "memory",
+        "kind": "综述",
+        "title": "A Survey on the Memory Mechanism of Large Language Model based Agents",
+        "url": "https://arxiv.org/abs/2404.13501",
+        "goal": "区分记忆的写入、保留与调用",
+        "read": "读分类图，用一次跨会话修复记录举例。",
+        "ask": "存下了上次的修复方法，为什么下一次仍然会失败？",
+        "answer": "可能没检索到，也可能版本已变化。分开检查写入、检索和使用。"
+      }
+    ]
+  },
+  {
+    "name": "延伸 · 自我改进",
+    "intro": "读完 Agent 评测后再看。先区分一次回答的修改和跨任务能力的增长。",
+    "steps": [
+      {
+        "id": "refine",
+        "kind": "方法论文",
+        "title": "Self-Refine · Iterative Refinement with Self-Feedback",
+        "url": "https://arxiv.org/abs/2303.17651",
+        "goal": "看清生成、反馈与修订循环",
+        "read": "对照初稿、反馈和修订稿，记录修改依据。",
+        "ask": "一次答案变好，能否证明模型参数已经更新？",
+        "answer": "不能。迭代提示也能改变答案，应在新任务上去掉旧上下文再验证。"
+      },
+      {
+        "id": "evolution",
+        "kind": "综述",
+        "title": "A Survey on Self-Evolution of Large Language Models",
+        "url": "https://arxiv.org/abs/2404.14387",
+        "goal": "读懂自我改进的证据标准",
+        "read": "只看分类和评测挑战，标记反馈由谁提供、改动保存在哪里。",
+        "ask": "如何排除模型只记住了重复题？",
+        "answer": "使用未参与迭代的独立题集，并固定推理预算，比较改进能否迁移。"
+      }
+    ]
+  },
+  {
+    "name": "选修 · 具身与触觉",
+    "intro": "能解释状态、动作和观察以后再来。第一轮只关心机器人看到了什么、输出了什么。",
+    "steps": [
+      {
+        "id": "vla",
+        "kind": "综述",
+        "title": "Survey of Vision-Language-Action Models for Embodied Manipulation",
+        "url": "https://arxiv.org/abs/2508.15201",
+        "goal": "认识视觉、语言与动作之间的接口",
+        "read": "看系统结构图，区分任务指令、传感观测和动作表示。",
+        "ask": "“拿起杯子”和机械臂下一刻的控制指令差在哪？",
+        "answer": "前者描述目标，后者必须落实为具体动作，并随环境反馈调整。"
+      },
+      {
+        "id": "rt2",
+        "kind": "代表作",
+        "title": "RT-2 · Vision-Language-Action Models Transfer Web Knowledge to Robotic Control",
+        "url": "https://arxiv.org/abs/2307.15818",
+        "goal": "比较语义理解和真实执行",
+        "read": "先看动作表示与泛化实验，区分新物体和新动作。",
+        "ask": "认出杯子是否就代表抓取一定成功？",
+        "answer": "还需要定位和控制。应把物体识别、动作选择和执行失败分开统计。"
+      },
+      {
+        "id": "touch",
+        "kind": "综述",
+        "title": "Tactile Sensing",
+        "url": "https://arxiv.org/abs/2105.05089",
+        "goal": "理解接触信息补充了什么",
+        "read": "先读概览和传感方式，想一想视线被遮挡时哪些信息仍可测量。",
+        "ask": "杯子在手中开始滑动，为什么触觉有价值？",
+        "answer": "接触变化可以提供视觉难以获得的信息。可对照加入触觉前后的抓取表现。"
+      }
+    ]
+  },
+  {
+    "name": "选修 · AI4S 材料",
+    "intro": "先从材料属性预测理解科学机器学习的表示和验证。第一轮不必同时扩展到其他学科。",
+    "steps": [
+      {
+        "id": "materials",
+        "kind": "综述",
+        "title": "A Survey of AI for Materials Science",
+        "url": "https://arxiv.org/abs/2506.20743",
+        "goal": "区分数据、预测任务和验证方式",
+        "read": "看任务分类和数据集部分，先选一种属性预测任务。",
+        "ask": "随机划分的高分是否说明能预测全新的材料家族？",
+        "answer": "未必。训练与测试可能包含相近材料，还应看按家族划分的结果。"
+      },
+      {
+        "id": "crystal",
+        "kind": "经典论文",
+        "title": "Crystal Graph Convolutional Neural Networks",
+        "url": "https://arxiv.org/abs/1710.10324",
+        "goal": "把模型的输入表示与预测任务联系起来",
+        "read": "看晶体图的示意图，识别节点、边和图级输出。",
+        "ask": "为什么不能只看组成元素的名单？",
+        "answer": "相同组成可能具有不同结构。图表示能纳入邻接关系，再检验结构信息是否改善预测。"
+      }
+    ]
+  }
+]

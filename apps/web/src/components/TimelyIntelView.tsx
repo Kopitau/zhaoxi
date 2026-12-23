@@ -1,3 +1,5 @@
+import { FoundationGuide, useFoundationGuide } from "./FoundationGuide.tsx";
+import { foundationOrder, lessons, placement, tracks } from "./foundations.ts";
 import { readingFilters, readingState, type ReadingFilter } from "./intelReadiness.ts";
 import {
   canReview,
@@ -66,8 +68,8 @@ const labels = {
   x: "动态",
   custom: "其他",
 };
-type Sort = "recommend" | "newest" | "relevance";
-const sorts: Record<Sort, string> = { recommend: "推荐排序", newest: "最新发布", relevance: "相关优先" };
+type Sort = "foundation" | "recommend" | "newest" | "relevance";
+const sorts: Record<Sort, string> = { recommend: "推荐排序", foundation: "由浅入深", newest: "最新发布", relevance: "相关优先" };
 const entities: Record<string, string> = {
   amp: "&",
   lt: "<",
@@ -327,6 +329,8 @@ export function TimelyIntelView({
     const stored = preference("readiness");
     return stored === "summary" || stored === "translated" ? stored : "all";
   });
+  const guide = useFoundationGuide();
+  const [focused, setFocused] = useState(false);
   const [pendingPause, setPendingPause] = useState("");
   const [study, setStudy] = useState<{ id: string; title: string }>();
   const [preparing, setPreparing] = useState("");
@@ -460,6 +464,9 @@ export function TimelyIntelView({
             ...it.matchedFocus.map(topicName),
           ].some((s) => s && display(s).toLowerCase().includes(lower))),
     );
+    if (sort === "foundation") return foundationOrder(
+      focused ? filtered.filter((it) => placement(it, guide.track).group === guide.track) : filtered, guide.track,
+    );
     if (sort === "newest") return filtered.sort((a, b) => byTime(b) - byTime(a));
     if (sort === "relevance")
       return filtered.sort(
@@ -478,7 +485,7 @@ export function TimelyIntelView({
         score(b.relevanceScore) - score(a.relevanceScore) ||
         byTime(b) - byTime(a),
     );
-  }, [folder, topic, source, lower, sort, items, starred, selected, data?.profile]);
+  }, [folder, topic, source, lower, sort, focused, guide.track, items, starred, selected, data?.profile]);
   const states = useMemo(() => new Map(scoped.map((item) => [item.id, readingState(item)])), [scoped]);
   const visible = useMemo(() => scoped.filter((item) => states.get(item.id)![readiness]), [scoped, states, readiness]);
   const current = visible.find((it) => it.id === selected) ?? visible[0];
@@ -566,6 +573,7 @@ export function TimelyIntelView({
     }
   }, [dialog, current?.id]);
   function move(next: string) {
+    setFocused(false);
     setFolder(next);
     setSource("");
     setTopic("");
@@ -865,6 +873,7 @@ export function TimelyIntelView({
               </button>
             )}
             <div className="row wrap">
+              <button className="source-action" onClick={() => setDialog("foundation")}>从零开始</button>
               {enabledSources.length > 0 && (
                 <button className="read-action" disabled={!!collecting} onClick={() => void refresh()}>
                   <RefreshCw size={15} className={collecting ? "spin" : ""} />
@@ -919,13 +928,21 @@ export function TimelyIntelView({
                     ))}
                   </select>
                 </label>
+                <button className="foundation-entry" onClick={() => setDialog("foundation")}>
+                  <BookOpen size={14} /> 从零开始
+                </button>
                 <label className="compact-select">
                   <span>{sorts[sort]}</span>
                   <ChevronDown size={13} />
                   <select
                     aria-label="资讯排序"
                     value={sort}
-                    onChange={(e) => setSort(e.target.value as Sort)}
+                    onChange={(e) => {
+                      setFocused(false);
+                      setSort(e.target.value as Sort);
+                      setSelected("");
+                      list.current?.scrollTo({ top: 0 });
+                    }}
                   >
                     {Object.entries(sorts).map(([k, v]) => (
                       <option key={k} value={k}>
@@ -935,6 +952,13 @@ export function TimelyIntelView({
                   </select>
                 </label>
               </div>
+              {sort === "foundation" && (
+                <button className="track-focus" aria-pressed={focused} onClick={() => {
+                  setFocused(!focused);
+                  setSelected("");
+                  list.current?.scrollTo({ top: 0 });
+                }}>{focused ? "✓ 已聚焦" : "只看本阶段"} · {tracks[guide.track]!.name.split(" · ")[1]}</button>
+              )}
               <div className="feed-readiness" role="group" aria-label="按阅读状态筛选">
                 {(Object.keys(readingFilters) as ReadingFilter[]).map((key) => (
                   <button key={key} aria-pressed={readiness === key} onClick={() => {
@@ -966,7 +990,13 @@ export function TimelyIntelView({
               )}
             </header>
             <div className="feed-scroll" ref={list}>
-              {brief && readiness === "all" && !topic && !lower && folder === "all" && !source && (
+              {sort === "foundation" && !lower && (
+                <button className="foundation-next" onClick={() => setDialog("foundation")}>
+                  <span>{guide.next ? "下一步 · " + guide.next.kind : "路线已完成"}　{guide.done.size}/{lessons.length}</span>
+                  <strong>{guide.next?.goal ?? "回顾经典与综述"} ↗</strong>
+                </button>
+              )}
+              {sort !== "foundation" && brief && readiness === "all" && !topic && !lower && folder === "all" && !source && (
                 <button className="brief-link" onClick={() => setDialog("brief")}>
                   <img className="engraving" src="/observatory.png" alt="" />
                   <span className="brief-cover">
@@ -1003,6 +1033,7 @@ export function TimelyIntelView({
                       {display(item.digestBullets[0] || item.rawExcerpt || item.whyItMatters)}
                     </span>
                     <span className="feed-status">
+                      {sort === "foundation" && <span>{placement(item, guide.track).label}</span>}
                       <span data-ready={status.summary}>{status.label}</span>
                       {status.translation && <span data-ready={status.translated}>{status.translation}</span>}
                     </span>
@@ -1433,6 +1464,18 @@ export function TimelyIntelView({
           onClose={() => setDialog(null)}
         />
       )}
+      {dialog === "foundation" && (
+        <FoundationGuide guide={guide} close={() => setDialog(null)}
+          open={(id) => { setDialog(null); onOpenEntryInDeepRead(id, true); }}
+          apply={() => {
+            setFocused(false);
+            setSort("foundation");
+            setSelected("");
+            setMobileDetail(false);
+            setDialog(null);
+            list.current?.scrollTo({ top: 0 });
+          }} />
+      )}
       {dialog === "portals" && data && (
         <PortalManager data={data} reload={load} onClose={() => setDialog(null)} />
       )}
@@ -1530,6 +1573,7 @@ export function TimelyIntelView({
                   onClick={() => {
                     setDialog(null);
                     move("all");
+                    setFocused(false);
                     setSort("newest");
                   }}
                 >

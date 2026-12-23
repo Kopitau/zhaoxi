@@ -8,6 +8,8 @@ const pdfjs = path.dirname(createRequire(import.meta.url).resolve("pdfjs-dist/pa
 const proxy: ProxyOptions = {
   target: "http://127.0.0.1:4789",
   changeOrigin: true,
+  timeout: 0,
+  proxyTimeout: 0,
   configure(server) {
     server.on("proxyReq", (request, source) => {
       if (

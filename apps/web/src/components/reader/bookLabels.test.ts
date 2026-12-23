@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { binding, editableBookTags, mergeBookTags, shortBookTitle } from "./bookLabels.ts";
+import {
+  applyEntryRole,
+  displayCategoryTags,
+  explicitEntryRole,
+  resolveEntryRole,
+} from "../../../../../packages/research-library/src/entryTags.ts";
+import {
+  binding,
+  editableBookTags,
+  editableCategoryTags,
+  mergeBookTags,
+  mergeCategoryTags,
+  shortBookTitle,
+} from "./bookLabels.ts";
 
 describe("book labels", () => {
   it("preserves the source layout when editing user tags without exposing internal flags", () => {
@@ -17,5 +30,27 @@ describe("book labels", () => {
     expect(
       new Set(Array.from({ length: 16 }, (_, i) => binding("教材第" + i + "册"))).size,
     ).toBeGreaterThan(3);
+  });
+  it("lets Markdown and PDF entries switch freely between book, paper and note roles while keeping categories", () => {
+    const mdBookTags = applyEntryRole(["md", "markdown", "强化学习"], "book");
+    expect(explicitEntryRole(mdBookTags)).toBe("book");
+    expect(resolveEntryRole({ kind: "note", tags: mdBookTags })).toBe("book");
+    expect(editableCategoryTags(mdBookTags)).toBe("强化学习");
+    expect(displayCategoryTags(mdBookTags)).toEqual(["强化学习"]);
+
+    const updatedMd = mergeCategoryTags(mdBookTags, "强化学习，教材");
+    expect(explicitEntryRole(updatedMd)).toBe("book");
+    expect(updatedMd).toContain("markdown");
+    expect(displayCategoryTags(updatedMd)).toEqual(["强化学习", "教材"]);
+
+    const pdfAsBook = mergeCategoryTags(["pdf", "paper"], "数学基础", "book");
+    expect(resolveEntryRole({ kind: "pdf", tags: pdfAsBook })).toBe("book");
+    expect(pdfAsBook).not.toContain("paper");
+    expect(pdfAsBook).toContain("pdf");
+    expect(displayCategoryTags(pdfAsBook)).toEqual(["数学基础"]);
+
+    const pdfAuto = mergeCategoryTags(pdfAsBook, "数学基础", "auto");
+    expect(explicitEntryRole(pdfAuto)).toBeNull();
+    expect(resolveEntryRole({ kind: "pdf", tags: pdfAuto })).toBe("paper");
   });
 });

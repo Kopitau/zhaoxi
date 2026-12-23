@@ -1,4 +1,19 @@
 export { canonicalIntelKey, preferredIntelItem } from "./intelDedupe.ts";
+export {
+  applyEntryRole,
+  CONTENT_ROLE_LABELS,
+  defaultEntryRole,
+  displayCategoryTags,
+  explicitEntryRole,
+  isContentRole,
+  isRoleTag,
+  LIBRARY_CONTENT_ROLES,
+  resolveEntryRole,
+  retainStructuralTags,
+  structuralTags,
+  systemCatalogTags,
+  type LibraryContentRole,
+} from "./entryTags.ts";
 export { composeLibraryDraft } from "./draft.ts";
 export {
   LibraryDuplicateUrlError,

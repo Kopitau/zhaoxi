@@ -5,6 +5,8 @@ import { pipeline } from "node:stream/promises";
 import { Busboy } from "@fastify/busboy";
 import { z } from "zod";
 import {
+  applyEntryRole,
+  LIBRARY_CONTENT_ROLES,
   LIBRARY_MAX_BODY_CHARS,
   LibraryValidationError,
   LibraryUploadTooLargeError,
@@ -18,7 +20,7 @@ import { mediaTypes, resourcePath, extension, publish, stage, rasterType, type S
 const MB = 1024 * 1024;
 const MAX_MEDIA = 2048 * MB;
 const MAX_OFFICE = 48 * MB;
-const MAX_TEXT = 8 * MB;
+const MAX_TEXT = 32 * MB;
 const MAX_IMAGE = 12 * MB;
 const MAX_ATTACHMENTS = 96 * MB;
 
@@ -28,12 +30,14 @@ const metadata = z
     folder: z.object({ group: z.string().uuid(), name: z.string().min(1).max(1024) }).optional(),
     images: z.array(z.string().min(1).max(1024)).max(128).optional(),
     transcript: z.enum(["srt", "vtt", "txt"]).optional(),
+    role: z.enum(LIBRARY_CONTENT_ROLES).optional(),
+    tags: z.array(z.string().trim().min(1).max(64)).max(24).optional(),
   })
   .strict();
 
 const invalid = (message: string) => new LibraryValidationError("file", message);
 function chunks(text: string, preserve: boolean) {
-  if (text.length > 2_000_000) throw invalid("文稿超过 200 万字，请按章节拆分导入。");
+  if (text.length > 4_000_000) throw invalid("文稿超过 400 万字，请按章节拆分导入。");
   const pages: string[] = [];
   while (text.length > 60_000) {
     let cut = text.lastIndexOf("\n\n", 60_000);
@@ -201,7 +205,7 @@ export async function importMaterial(db: LibraryDatabase, root: string, req: Inc
     }
     const content = markdown ? extracted.join("") : extracted.join("\n\n").trim();
     if (!content) throw invalid("文件中没有提取到可阅读的文字。");
-    if (content.length > 2_000_000) throw invalid("文稿超过 200 万字，请按章节拆分。");
+    if (content.length > 4_000_000) throw invalid("文稿超过 400 万字，请按章节拆分。");
     const preservePages = suffix === "pptx" || suffix === "ppt" || (office && extracted.length > 1);
     const { body, pages } = preservePages
       ? {
@@ -217,12 +221,13 @@ export async function importMaterial(db: LibraryDatabase, root: string, req: Inc
     // shared files in between a digest check and its database attachment.
     for (const { file, name, mime } of images) assets.push(publish(root, file, "image", name, mime));
     assets.push(publish(root, file, media ? "media" : "source", name, media ?? "application/octet-stream"));
+    const finalTags = applyEntryRole([...new Set([...tags, ...(meta.tags ?? [])])], meta.role);
     return db.saveWithResources(
       {
         kind: media ? "video" : pages.length ? "file" : "note",
         title: label.slice(0, 300),
         body,
-        tags: [...new Set(tags)],
+        tags: finalTags,
         pages,
       },
       { folder: meta.folder, assets },

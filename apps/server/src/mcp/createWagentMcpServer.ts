@@ -34,7 +34,7 @@ export function createWagentMcpServer(runtime: WagentRuntime, channel: McpChanne
   const access = mcpAccess(runtime.db);
   const server = new McpServer({
     name: "wagent-research",
-    version: "0.6.3",
+    version: "0.6.4",
   });
 
   if (access[channel] === "off") return server;

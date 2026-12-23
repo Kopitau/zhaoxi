@@ -1,10 +1,12 @@
 import * as pdfjs from "pdfjs-dist";
-import { fetchPdfRange, PDF_CHUNK_BYTES } from "./pdfRange.ts";
+import { fetchPdfRange, PDF_CHUNK_BYTES, pdfChunkSizeForLength } from "./pdfRange.ts";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
   import.meta.url,
 ).toString();
+
+const MAX_CONCURRENT_RANGES = 4;
 
 // PDF.js's URL reader can abort an outstanding native stream without observing
 // its cancellation promise. Own the local GETs through its public range API so
@@ -32,21 +34,47 @@ export function localPdf(
   };
 
   class Ranges extends pdfjs.PDFDataRangeTransport {
+    private readonly queue: Array<{ begin: number; end: number; key: string }> = [];
+    private readonly tracked = new Set<string>();
+    private active = 0;
+
+    private pump() {
+      while (!signal.aborted && this.active < MAX_CONCURRENT_RANGES && this.queue.length > 0) {
+        const next = this.queue.shift()!;
+        this.active++;
+        void fetchPdfRange(url, next.begin, next.end, signal, this.length)
+          .then(({ bytes }) => {
+            if (!signal.aborted) this.onDataRange(next.begin, bytes);
+          })
+          .catch((error) => {
+            if (signal.aborted) return;
+            // The public transport has no onDataError. Fail the entire load,
+            // including a range requested after the first page was displayed.
+            this.queue.length = 0;
+            this.tracked.clear();
+            void destroy(error);
+            if (ready) options.onFailure?.(error);
+          })
+          .finally(() => {
+            this.active--;
+            this.tracked.delete(next.key);
+            this.pump();
+          });
+      }
+    }
+
     override requestDataRange(begin: number, end: number) {
       if (signal.aborted) return;
-      void fetchPdfRange(url, begin, end, signal, this.length)
-        .then(({ bytes }) => {
-          if (!signal.aborted) this.onDataRange(begin, bytes);
-        })
-        .catch((error) => {
-          if (signal.aborted) return;
-          // The public transport has no onDataError. Fail the entire load,
-          // including a range requested after the first page was displayed.
-          void destroy(error);
-          if (ready) options.onFailure?.(error);
-        });
+      const key = `${begin}:${end}`;
+      if (this.tracked.has(key)) return;
+      this.tracked.add(key);
+      this.queue.push({ begin, end, key });
+      this.pump();
     }
+
     override abort() {
+      this.queue.length = 0;
+      this.tracked.clear();
       controller.abort();
     }
   }
@@ -54,12 +82,13 @@ export function localPdf(
   const start = async () => {
     const { bytes, length } = await fetchPdfRange(url, 0, PDF_CHUNK_BYTES, signal);
     signal.throwIfAborted();
+    const rangeChunkSize = pdfChunkSizeForLength(length);
     task = pdfjs.getDocument({
       ...(length === bytes.length
         ? { data: bytes }
         : {
             range: new Ranges(length, bytes, true),
-            rangeChunkSize: PDF_CHUNK_BYTES,
+            rangeChunkSize,
             disableAutoFetch: true,
             disableStream: true,
           }),

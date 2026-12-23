@@ -2,6 +2,7 @@ import type * as pdfjs from "pdfjs-dist";
 import { useEffect, useRef, useState } from "react";
 
 import type { LibrarySummary } from "../../api.ts";
+import { resolveEntryRole } from "../../../../../packages/research-library/src/entryTags.ts";
 import { localPdf } from "./localPdf.ts";
 import "./document-cover.css";
 import { binding, shortBookTitle } from "./bookLabels.ts";
@@ -133,10 +134,17 @@ function subscribe(id: string, key: string, epub: boolean, listener: Listener) {
 }
 
 function imprint(entry: LibrarySummary) {
-  if (entry.kind === "pdf" || entry.kind === "epub") return entry.kind.toUpperCase();
+  const role = resolveEntryRole(entry);
+  if (entry.kind === "epub") return "W.";
+  if (entry.kind === "pdf") return "PDF";
   if (entry.kind === "video") return entry.tags.includes("音频") ? "音频" : "视频";
   const format = entry.tags.find((t) => /^(?:docx?|pptx?|html?|srt|vtt)$/iu.test(t));
   if (format) return format.toUpperCase();
+  if (entry.tags.includes("markdown") || entry.tags.includes("md")) {
+    return role === "book" ? "MD" : role === "paper" ? "论文" : "MD";
+  }
+  if (role === "book") return "书籍";
+  if (role === "paper") return "论文";
   if (entry.kind === "note") return "笔记";
   if (entry.url) {
     try {
@@ -154,6 +162,7 @@ export function DocumentCover({ entry }: { entry: LibrarySummary }) {
   const key = `${entry.id}:${entry.revision ?? entry.updatedAt}`;
   const { id, hasLocalPdf } = entry;
   const epub = entry.kind === "epub" && entry.pageCount > 0;
+  const isBook = resolveEntryRole(entry) === "book";
 
   useEffect(() => {
     const element = host.current;
@@ -184,16 +193,16 @@ export function DocumentCover({ entry }: { entry: LibrarySummary }) {
       className="document-cover"
       aria-hidden="true"
       data-kind={entry.kind}
-      data-cloth={epub ? binding(entry.title) : undefined}
+      data-cloth={isBook ? binding(entry.title) : undefined}
     >
       {(epub || hasLocalPdf) && cover?.key === key ? (
         <img src={cover.image} alt="" draggable={false} />
       ) : (
         <span className="cover-letterpress">
           <span className="cover-book-title" lang={/^[\x00-\x7F]+$/u.test(entry.title) ? "en" : undefined}>
-            {epub ? shortBookTitle(entry.title) : entry.title}
+            {isBook ? shortBookTitle(entry.title) : entry.title}
           </span>
-          <span className="cover-imprint">{epub ? "W." : imprint(entry)}</span>
+          <span className="cover-imprint">{imprint(entry)}</span>
         </span>
       )}
     </span>

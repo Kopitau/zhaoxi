@@ -62,8 +62,8 @@ export async function downloadPaperPdf(pdf: string, options: FetchWebArticleOpti
     ...options,
     signal,
     accept: "pdf",
-    maxBytes: 32 * 1024 * 1024,
-    timeoutMs: 45000,
+    maxBytes: 100 * 1024 * 1024,
+    timeoutMs: 60000,
   });
   if (!doc.body.subarray(0, 1024).includes("%PDF-")) throw Error("未取得有效的 PDF。");
   return doc.body;

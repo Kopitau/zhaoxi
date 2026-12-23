@@ -2,9 +2,11 @@ import { KnowledgeDesk } from "../knowledge/KnowledgeDesk.tsx";
 import { directoryDocuments, materialAccept, planImport } from "./importFiles.ts";
 import {
   ArrowUpRight,
+  BookOpen,
   Check,
   Cloud,
   Ellipsis,
+  FileText,
   FileUp,
   Library,
   Link2,
@@ -13,6 +15,8 @@ import {
   PencilLine,
   Search,
   Smartphone,
+  StickyNote,
+  Tag,
   Trash2,
   Undo2,
   X,
@@ -20,37 +24,67 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { wagentApi, type LibrarySummary, type OpenLocation } from "../../api.ts";
+import {
+  CONTENT_ROLE_LABELS,
+  defaultEntryRole,
+  displayCategoryTags,
+  explicitEntryRole,
+  LIBRARY_CONTENT_ROLES,
+  resolveEntryRole,
+  type LibraryContentRole,
+} from "../../../../../packages/research-library/src/entryTags.ts";
 import { DocumentCover } from "./DocumentCover.tsx";
-import { shortBookTitle, editableBookTags, mergeBookTags } from "./bookLabels.ts";
+import {
+  shortBookTitle,
+  editableCategoryTags,
+  mergeCategoryTags,
+  parseTagDraft,
+} from "./bookLabels.ts";
 import { headingTranslation } from "./reading.ts";
 import { displayError, ReaderDialog } from "./ReaderDialog.tsx";
 
 const filters = [
   { id: "all", title: "全部" },
-  { id: "pdf", title: "PDF 论文" },
-  { id: "epub", title: "电子书" },
-  { id: "web", title: "网页" },
+  { id: "book", title: "书籍" },
+  { id: "paper", title: "论文" },
+  { id: "article", title: "资讯与网页" },
   { id: "note", title: "笔记" },
   { id: "media", title: "音视频" },
 ] as const;
 
 type FilterKind = (typeof filters)[number]["id"];
-type EditDraft = { entry: LibrarySummary; title: string; tags: string; note: string };
+type EditDraft = {
+  entry: LibrarySummary;
+  title: string;
+  role: LibraryContentRole | "auto";
+  tags: string;
+  note: string;
+};
 type SortOrder = "recent" | "title" | "pages" | "read" | "notes";
+const UNCATEGORIZED = "__uncategorized__";
 
-function kindFor(entry: LibrarySummary): FilterKind {
-  switch (entry.kind) {
-    case "pdf":
-    case "epub":
-    case "note":
-      return entry.kind;
-    case "file":
-      return "note";
-    case "video":
-      return "media";
-    default:
-      return "web";
-  }
+function kindFor(entry: LibrarySummary): LibraryContentRole {
+  return resolveEntryRole(entry);
+}
+
+function formatFor(entry: LibrarySummary): string {
+  if (entry.kind === "pdf") return "PDF";
+  if (entry.kind === "epub") return "EPUB";
+  if (entry.kind === "video") return entry.tags.includes("音频") ? "音频" : "视频";
+  const office = entry.tags.find((t) => /^(?:docx?|pptx?|html?|srt|vtt)$/iu.test(t));
+  if (office) return office.toUpperCase();
+  if (entry.tags.includes("markdown") || entry.tags.includes("md")) return "MD";
+  if (entry.tags.includes("txt")) return "TXT";
+  if (entry.kind === "web" || entry.kind === "wechat") return "网页";
+  return "";
+}
+
+function toggleTagInDraft(draft: string, tag: string): string {
+  const current = parseTagDraft(draft);
+  const key = tag.toLowerCase();
+  const exists = current.some((item) => item.toLowerCase() === key);
+  const next = exists ? current.filter((item) => item.toLowerCase() !== key) : [...current, tag];
+  return next.join("，");
 }
 
 function hostLabel(url: string | null) {
@@ -126,6 +160,7 @@ function LibraryItem({
   onOpen,
   onResume,
   onSend,
+  onSetRole,
   onEdit,
   onDelete,
   busy,
@@ -136,24 +171,19 @@ function LibraryItem({
   onOpen: () => void;
   onResume: () => void;
   onSend: () => void;
+  onSetRole: (role: LibraryContentRole) => void;
   onEdit: () => void;
   onDelete: () => void;
   busy: boolean;
 }) {
-  const kind = kindFor(entry);
+  const role = kindFor(entry);
+  const isBook = role === "book";
   const source = entry.tags.includes("vps-book") ? "" : hostLabel(entry.url);
   const summary = entry.contentsPreview && !query.trim() ? entry.contentsPreview : entrySummary(entry, query);
-  const format = entry.tags.find((t) => /^(?:docx?|pptx?|html?|srt|vtt)$/iu.test(t));
-  const typeLabel =
-    format?.toUpperCase() ??
-    {
-      pdf: "PDF",
-      epub: "EPUB",
-      note: "笔记",
-      web: "网页",
-      media: entry.tags.includes("音频") ? "音频" : "视频",
-      all: "",
-    }[kind];
+  const format = formatFor(entry);
+  const roleShort = role === "article" ? "资讯" : CONTENT_ROLE_LABELS[role];
+  const typeLabel = format && format !== roleShort ? `${roleShort} · ${format}` : roleShort;
+  const categories = displayCategoryTags(entry.tags);
   const [menu, setMenu] = useState(false);
   const action = useRef<HTMLButtonElement>(null);
   const menuBox = useRef<HTMLDivElement>(null);
@@ -172,7 +202,7 @@ function LibraryItem({
         <span className="dr-item-details">
           <strong>
             {matchText(
-              entry.kind === "epub" && !query.trim() ? shortBookTitle(entry.title) : entry.title,
+              isBook && !query.trim() ? shortBookTitle(entry.title) : entry.title,
               query,
             )}
           </strong>
@@ -185,6 +215,15 @@ function LibraryItem({
               </span>
             )}
             {source && <span>{source}</span>}
+            {categories.length > 0 && (
+              <span className="dr-item-tags">
+                {categories.slice(0, 3).map((tag) => (
+                  <span key={tag} className="dr-tag-chip">
+                    {tag}
+                  </span>
+                ))}
+              </span>
+            )}
             {entry.syncResume && <span className="dr-compact-local">本机 {entry.readingProgress ?? 0}%</span>}
             {!!entry.annotationCount && <span>{entry.annotationCount} 条批注</span>}
           </span>
@@ -263,6 +302,42 @@ function LibraryItem({
                 <Smartphone size={15} /> 在手机上接着读
               </button>
             )}
+            {role !== "book" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(false);
+                  onSetRole("book");
+                }}
+              >
+                <BookOpen size={15} />
+                设为书籍
+              </button>
+            )}
+            {role !== "paper" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(false);
+                  onSetRole("paper");
+                }}
+              >
+                <FileText size={15} />
+                设为论文
+              </button>
+            )}
+            {role !== "note" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(false);
+                  onSetRole("note");
+                }}
+              >
+                <StickyNote size={15} />
+                设为笔记
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -271,7 +346,7 @@ function LibraryItem({
               }}
             >
               <PencilLine size={15} />
-              编辑书目信息
+              编辑书目与分类
             </button>
             <button
               className="dr-danger"
@@ -305,6 +380,10 @@ export function LibraryShelf({
   const [mode, setMode] = useState<"shelf" | "search" | "notes">("shelf");
   const [entries, setEntries] = useState<LibrarySummary[]>([]);
   const [filter, setFilter] = useState<FilterKind>("all");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [importRole, setImportRole] = useState<LibraryContentRole | "auto">("auto");
+  const [folderRole, setFolderRole] = useState<LibraryContentRole | "auto">("auto");
+  const [folderTags, setFolderTags] = useState("");
   const [query, setQuery] = useState(initialQuery);
   const [sortOrder, setSortOrder] = useState<SortOrder>("recent");
   const [limit, setLimit] = useState(60);
@@ -322,6 +401,8 @@ export function LibraryShelf({
   const [removing, setRemoving] = useState<LibrarySummary | null>(null);
   const [undoSeconds, setUndoSeconds] = useState<number | null>(null);
   const [importUrl, setImportUrl] = useState<string | null>(null);
+  const [urlRole, setUrlRole] = useState<LibraryContentRole | "auto">("auto");
+  const [urlTags, setUrlTags] = useState("");
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -330,7 +411,7 @@ export function LibraryShelf({
   const pendingKey = useRef<"Enter" | "ArrowDown" | null>(null);
 
   useEffect(() => setQuery(initialQuery), [initialQuery]);
-  useEffect(() => setLimit(60), [filter, query]);
+  useEffect(() => setLimit(60), [filter, categoryFilter, query]);
   useEffect(() => {
     if (!visible || mode !== "shelf") return;
     const handleFind = (event: KeyboardEvent) => {
@@ -378,8 +459,64 @@ export function LibraryShelf({
     };
   }, [query, revision, visible, libraryChangedAt, mode]);
 
+  const roleCounts = useMemo(() => {
+    const counts: Record<FilterKind, number> = {
+      all: entries.length,
+      book: 0,
+      paper: 0,
+      article: 0,
+      note: 0,
+      media: 0,
+    };
+    for (const entry of entries) counts[kindFor(entry)]++;
+    return counts;
+  }, [entries]);
+
+  const allCategories = useMemo(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    for (const entry of entries) {
+      for (const tag of displayCategoryTags(entry.tags)) {
+        const key = tag.toLowerCase();
+        const existing = map.get(key);
+        if (existing) existing.count++;
+        else map.set(key, { label: tag, count: 1 });
+      }
+    }
+    return [...map.values()].sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label, "zh-CN"),
+    );
+  }, [entries]);
+
+  const roleScoped = useMemo(
+    () => entries.filter((entry) => filter === "all" || kindFor(entry) === filter),
+    [entries, filter],
+  );
+
+  const shelfCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    let uncategorized = 0;
+    for (const entry of roleScoped) {
+      const tags = displayCategoryTags(entry.tags);
+      if (!tags.length) uncategorized++;
+      for (const tag of tags) {
+        const key = tag.toLowerCase();
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    const items = allCategories
+      .map((item) => ({ label: item.label, count: counts.get(item.label.toLowerCase()) ?? 0 }))
+      .filter((item) => item.count > 0 || item.label.toLowerCase() === categoryFilter.toLowerCase());
+    return { items, uncategorized };
+  }, [roleScoped, allCategories, categoryFilter]);
+
   const filtered = useMemo(() => {
-    const result = entries.filter((entry) => filter === "all" || kindFor(entry) === filter);
+    const result = roleScoped.filter((entry) => {
+      if (!categoryFilter) return true;
+      const tags = displayCategoryTags(entry.tags);
+      if (categoryFilter === UNCATEGORIZED) return tags.length === 0;
+      const key = categoryFilter.toLowerCase();
+      return tags.some((tag) => tag.toLowerCase() === key);
+    });
     if (sortOrder === "title")
       result.sort((a, b) => a.title.localeCompare(b.title, "zh-CN", { numeric: true }));
     if (sortOrder === "pages") result.sort((a, b) => b.pageCount - a.pageCount);
@@ -394,7 +531,7 @@ export function LibraryShelf({
       result.sort((a, b) => rank(b) - rank(a));
     }
     return result;
-  }, [entries, filter, sortOrder, query]);
+  }, [roleScoped, categoryFilter, sortOrder, query]);
 
   function searchAction(key: "Enter" | "ArrowDown") {
     if (!visible || busy || loadError) return;
@@ -417,16 +554,25 @@ export function LibraryShelf({
     pendingKey.current = null;
     setQuery("");
     setFilter("all");
+    setCategoryFilter("");
     setLimit(60);
     catalog.current?.closest(".dr-shelf-page")?.scrollTo({ top: 0 });
     onOpen(id);
   }
 
-  const importFiles = async (list: FileList | File[] | null, directory = false) => {
+  const importFiles = async (
+    list: FileList | File[] | null,
+    directory = false,
+    options?: { role?: LibraryContentRole | "auto"; tags?: readonly string[] },
+  ) => {
     const selected = Array.from(list ?? []);
     if (busy || !selected.length) return;
     setMode("shelf");
-    const plan = planImport(selected, directory);
+    const chosenRole = options?.role ?? importRole;
+    const plan = planImport(selected, directory, {
+      role: chosenRole === "auto" ? undefined : chosenRole,
+      tags: options?.tags,
+    });
     const files = plan.documents;
     if (!files.length) {
       setError("图片需与引用它的 Markdown 文档一起导入。");
@@ -451,6 +597,7 @@ export function LibraryShelf({
       if (files.length > 1 && imported) {
         setQuery("");
         setFilter("all");
+        setCategoryFilter("");
         setLimit(60);
         setRevision((v) => v + 1);
         setDelivered(`已导入 ${imported} / ${files.length} 份资料`);
@@ -470,8 +617,13 @@ export function LibraryShelf({
     try {
       const url = new URL(importUrl);
       if (!["http:", "https:"].includes(url.protocol)) throw new Error("请输入 HTTP 或 HTTPS 网址。");
-      const result = await wagentApi.saveUrl(url.href);
+      const result = await wagentApi.saveUrl(url.href, undefined, {
+        role: urlRole === "auto" ? undefined : urlRole,
+        tags: parseTagDraft(urlTags),
+      });
       setImportUrl(null);
+      setUrlRole("auto");
+      setUrlTags("");
       openImportedEntry(result.entry.id);
     } catch (cause) {
       setModalError(displayError(cause));
@@ -512,9 +664,28 @@ export function LibraryShelf({
       setEditing({
         entry: { ...entry, tags: detail.tags, revision: detail.revision ?? entry.revision },
         title: detail.title,
-        tags: editableBookTags(detail.tags),
+        role: explicitEntryRole(detail.tags) ?? "auto",
+        tags: editableCategoryTags(detail.tags),
         note: detail.note || "",
       });
+    } catch (cause) {
+      setError(displayError(cause));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const quickSetRole = async (entry: LibrarySummary, role: LibraryContentRole) => {
+    if (busy) return;
+    setBusy("正在更新类型…");
+    setError("");
+    try {
+      await wagentApi.updateEntry(entry.id, {
+        role,
+        expectedRevision: entry.revision,
+      });
+      setDelivered(`已将《${shortBookTitle(entry.title)}》设为${CONTENT_ROLE_LABELS[role]}`);
+      setRevision((value) => value + 1);
     } catch (cause) {
       setError(displayError(cause));
     } finally {
@@ -527,10 +698,11 @@ export function LibraryShelf({
     setBusy("正在保存…");
     setModalError("");
     try {
-      const tags = mergeBookTags(editing.entry.tags, editing.tags);
+      const tags = mergeCategoryTags(editing.entry.tags, editing.tags, editing.role);
       await wagentApi.updateEntry(editing.entry.id, {
         title: editing.title.trim(),
         tags,
+        role: editing.role,
         note: editing.note,
         expectedRevision: editing.entry.revision,
       });
@@ -588,7 +760,11 @@ export function LibraryShelf({
     picker.onchange = () => {
       const files = Array.from(picker.files ?? []);
       if (!directoryDocuments(files).length) setError("没有找到 Markdown 文档。");
-      else setFolderFiles(files);
+      else {
+        setFolderRole(importRole === "auto" ? "note" : importRole);
+        setFolderTags("");
+        setFolderFiles(files);
+      }
     };
     picker.click();
   }
@@ -601,7 +777,7 @@ export function LibraryShelf({
         .slice(0, 3),
     [entries],
   );
-  const browsing = filter === "all" && !query;
+  const browsing = filter === "all" && !categoryFilter && !query;
 
   return (
     <section
@@ -640,6 +816,8 @@ export function LibraryShelf({
               disabled={!!busy}
               onClick={() => {
                 setModalError("");
+                setUrlRole(importRole);
+                setUrlTags("");
                 setImportUrl("");
               }}
             >
@@ -650,16 +828,30 @@ export function LibraryShelf({
               type="button"
               disabled={!!busy}
               onClick={chooseMarkdownFolder}
-              title="批量导入文件夹中的 Markdown 文档"
+              title="批量导入文件夹中的 Markdown 文档，可设为书籍、论文或笔记"
             >
               导入目录
             </button>
+            <select
+              className="dr-import-role"
+              aria-label="导入资料类型"
+              title="选择导入文件的默认定义（如把 Markdown 或 PDF 直接导入为书籍或论文）"
+              disabled={!!busy}
+              value={importRole}
+              onChange={(event) => setImportRole(event.target.value as LibraryContentRole | "auto")}
+            >
+              <option value="auto">导入类型：自动</option>
+              <option value="book">导入为书籍</option>
+              <option value="paper">导入为论文</option>
+              <option value="article">导入为资讯</option>
+              <option value="note">导入为笔记</option>
+            </select>
             <button
               className="btn btn-primary"
               type="button"
               disabled={!!busy}
               onClick={openFile}
-              title="导入 PDF、EPUB、Word、PPT、网页文件、Markdown、TXT 或音视频。可同时选择同名字幕。"
+              title="导入 PDF、EPUB、Markdown、Word、PPT、HTML、TXT 或音视频。可在左侧选择直接导入为书籍或论文。"
             >
               <FileUp size={16} /> 导入文件
             </button>
@@ -723,7 +915,9 @@ export function LibraryShelf({
                     onClick={() => setFilter(kind.id)}
                   >
                     {kind.title}
-                    {kind.id === "all" && !loading && <span>{entries.length}</span>}
+                    {!loading && (kind.id === "all" || roleCounts[kind.id] > 0) && (
+                      <span>{roleCounts[kind.id]}</span>
+                    )}
                   </button>
                 ))}
               </nav>
@@ -769,6 +963,51 @@ export function LibraryShelf({
                 </label>
               </div>
             </div>
+            {!loading && (allCategories.length > 0 || categoryFilter) && (
+              <nav aria-label="按分类标签筛选" className="dr-category-bar">
+                <span className="dr-category-label">
+                  <Tag size={13} aria-hidden="true" />
+                  分类
+                </span>
+                <button
+                  type="button"
+                  className="dr-category-pill"
+                  aria-pressed={!categoryFilter}
+                  onClick={() => setCategoryFilter("")}
+                >
+                  全部
+                </button>
+                {shelfCategories.items.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="dr-category-pill"
+                    aria-pressed={categoryFilter.toLowerCase() === item.label.toLowerCase()}
+                    onClick={() =>
+                      setCategoryFilter(
+                        categoryFilter.toLowerCase() === item.label.toLowerCase() ? "" : item.label,
+                      )
+                    }
+                  >
+                    {item.label}
+                    <span>{item.count}</span>
+                  </button>
+                ))}
+                {shelfCategories.uncategorized > 0 && (
+                  <button
+                    type="button"
+                    className="dr-category-pill"
+                    aria-pressed={categoryFilter === UNCATEGORIZED}
+                    onClick={() =>
+                      setCategoryFilter(categoryFilter === UNCATEGORIZED ? "" : UNCATEGORIZED)
+                    }
+                  >
+                    未分类
+                    <span>{shelfCategories.uncategorized}</span>
+                  </button>
+                )}
+              </nav>
+            )}
             {delivered && (
               <div className="dr-feedback" role="status">
                 <Check size={16} /> {delivered}
@@ -804,7 +1043,7 @@ export function LibraryShelf({
               </div>
             ) : !filtered.length ? (
               <div className="dr-empty">
-                {filter !== "all" || query ? (
+                {filter !== "all" || categoryFilter || query ? (
                   <>
                     <Library size={32} strokeWidth={1.4} />
                     <strong>没有找到匹配的文档</strong>
@@ -814,6 +1053,7 @@ export function LibraryShelf({
                       onClick={() => {
                         setQuery("");
                         setFilter("all");
+                        setCategoryFilter("");
                       }}
                     >
                       清除筛选
@@ -866,6 +1106,7 @@ export function LibraryShelf({
                       setDelivered("");
                       setSending(entry);
                     }}
+                    onSetRole={(role) => void quickSetRole(entry, role)}
                     onEdit={() => void editEntry(entry)}
                     onDelete={() => {
                       setModalError("");
@@ -898,20 +1139,72 @@ export function LibraryShelf({
             份独立的书库副本，仅保存文档引用的本地图片。同一批次的 Markdown
             可相互跳转。重复导入会新增副本，更新旧笔记请在编辑时选择“从文件载入”。
           </p>
-          <ul style={{ maxHeight: "35vh", overflow: "auto" }}>
+          <ul style={{ maxHeight: "30vh", overflow: "auto" }}>
             {directoryDocuments(folderFiles).map((f) => (
               <li key={f.webkitRelativePath || f.name}>{f.webkitRelativePath || f.name}</li>
             ))}
           </ul>
-          <button
-            className="btn btn-primary"
-            onClick={() => {
-              setFolderFiles([]);
-              void importFiles(folderFiles, true);
-            }}
-          >
-            确认导入
-          </button>
+          <label>
+            资料类型
+            <select
+              className="input"
+              value={folderRole}
+              onChange={(event) => setFolderRole(event.target.value as LibraryContentRole | "auto")}
+            >
+              <option value="note">笔记（默认）</option>
+              <option value="book">书籍</option>
+              <option value="paper">论文</option>
+              <option value="article">资讯与网页</option>
+            </select>
+          </label>
+          <label>
+            分类标签（可选）
+            <input
+              type="text"
+              className="input"
+              value={folderTags}
+              placeholder="例如：强化学习教材，多个用逗号分隔"
+              onChange={(event) => setFolderTags(event.target.value)}
+            />
+          </label>
+          {allCategories.length > 0 && (
+            <div className="dr-tag-suggestions" aria-label="已有分类">
+              {allCategories.slice(0, 12).map((item) => {
+                const active = parseTagDraft(folderTags).some(
+                  (t) => t.toLowerCase() === item.label.toLowerCase(),
+                );
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="dr-category-pill"
+                    aria-pressed={active}
+                    onClick={() => setFolderTags(toggleTagInDraft(folderTags, item.label))}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <footer>
+            <button type="button" className="btn" onClick={() => setFolderFiles([])}>
+              取消
+            </button>
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => {
+                const files = folderFiles;
+                const role = folderRole === "note" ? undefined : folderRole;
+                const tags = parseTagDraft(folderTags);
+                setFolderFiles([]);
+                void importFiles(files, true, { role, tags });
+              }}
+            >
+              确认导入
+            </button>
+          </footer>
         </ReaderDialog>
       )}
       {importUrl !== null && (
@@ -933,6 +1226,30 @@ export function LibraryShelf({
                 placeholder="https://arxiv.org/abs/…"
                 value={importUrl}
                 onChange={(event) => setImportUrl(event.target.value)}
+              />
+            </label>
+            <label>
+              资料类型
+              <select
+                className="input"
+                value={urlRole}
+                onChange={(event) => setUrlRole(event.target.value as LibraryContentRole | "auto")}
+              >
+                <option value="auto">自动判断</option>
+                <option value="paper">论文</option>
+                <option value="book">书籍</option>
+                <option value="article">资讯与网页</option>
+                <option value="note">笔记</option>
+              </select>
+            </label>
+            <label>
+              分类标签（可选）
+              <input
+                type="text"
+                className="input"
+                value={urlTags}
+                placeholder="多个分类用逗号分隔"
+                onChange={(event) => setUrlTags(event.target.value)}
               />
             </label>
             <p className="help-text">将联网获取原文并存入本机书库。此操作不会发起模型翻译。</p>
@@ -997,14 +1314,55 @@ export function LibraryShelf({
               />
             </label>
             <label>
-              标签
+              资料类型
+              <select
+                className="input"
+                value={editing.role}
+                onChange={(event) =>
+                  setEditing({ ...editing, role: event.target.value as LibraryContentRole | "auto" })
+                }
+              >
+                <option value="auto">
+                  自动判断（默认：{CONTENT_ROLE_LABELS[defaultEntryRole(editing.entry)]}）
+                </option>
+                {LIBRARY_CONTENT_ROLES.map((role) => (
+                  <option key={role} value={role}>
+                    {CONTENT_ROLE_LABELS[role]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              分类标签
               <input
                 className="input"
                 value={editing.tags}
-                placeholder="多个标签用逗号分隔"
+                placeholder="例如：强化学习，教材（多个用逗号分隔）"
                 onChange={(event) => setEditing({ ...editing, tags: event.target.value })}
               />
             </label>
+            {allCategories.length > 0 && (
+              <div className="dr-tag-suggestions" aria-label="已有分类">
+                {allCategories.slice(0, 14).map((item) => {
+                  const active = parseTagDraft(editing.tags).some(
+                    (t) => t.toLowerCase() === item.label.toLowerCase(),
+                  );
+                  return (
+                    <button
+                      key={item.label}
+                      type="button"
+                      className="dr-category-pill"
+                      aria-pressed={active}
+                      onClick={() =>
+                        setEditing({ ...editing, tags: toggleTagInDraft(editing.tags, item.label) })
+                      }
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <label>
               文档笔记
               <textarea

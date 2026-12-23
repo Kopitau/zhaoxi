@@ -1,3 +1,5 @@
+import type { LibraryContentRole } from "../../../packages/research-library/src/entryTags.ts";
+
 export interface ProviderInfo {
   readonly id: string;
   readonly kind: "cli" | "api";
@@ -717,26 +719,59 @@ export const wagentApi = {
     ),
   updateEntry: (
     id: string,
-    patch: { title: string; tags: string[]; note?: string; expectedRevision?: number },
+    patch: {
+      title?: string;
+      tags?: string[];
+      note?: string;
+      role?: LibraryContentRole | "auto";
+      expectedRevision?: number;
+    },
   ) =>
     requestJson<{ entry: LibrarySummary }>(`/api/library/entries/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
-  uploadEpubFile: (file: File) =>
-    requestJson<{ entry: { id: string; title: string } }>(
-      `/api/library/upload-epub?filename=${encodeURIComponent(file.name)}`,
+  uploadEpubFile: (
+    file: File,
+    options?: { role?: LibraryContentRole; tags?: readonly string[] },
+  ) => {
+    const params = new URLSearchParams({ filename: file.name });
+    if (options?.role) params.set("role", options.role);
+    for (const tag of options?.tags ?? []) params.append("tag", tag);
+    return requestJson<{ entry: { id: string; title: string } }>(
+      `/api/library/upload-epub?${params.toString()}`,
       { method: "POST", headers: { "content-type": "application/epub+zip" }, body: file },
-    ),
-  uploadPdfFile: async (file: File): Promise<{ entry: { id: string; title: string } }> => {
-    const res = await fetch(`/api/library/upload-pdf?filename=${encodeURIComponent(file.name)}`, {
-      method: "POST",
-      headers: { "content-type": "application/pdf" },
-      body: file,
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error ?? `Upload failed (${res.status})`);
-    return data;
+    );
+  },
+  uploadPdfFile: async (
+    file: File,
+    options?: { role?: LibraryContentRole; tags?: readonly string[] },
+  ): Promise<{ entry: { id: string; title: string } }> => {
+    const params = new URLSearchParams({ filename: file.name });
+    if (options?.role) params.set("role", options.role);
+    for (const tag of options?.tags ?? []) params.append("tag", tag);
+    let res: Response;
+    try {
+      res = await fetch(`/api/library/upload-pdf?${params.toString()}`, {
+        method: "POST",
+        headers: { "content-type": "application/pdf" },
+        body: file,
+      });
+    } catch (error) {
+      throw new Error(
+        error instanceof TypeError ? "PDF 上传连接中断，请稍后重试。" : String(error),
+        { cause: error },
+      );
+    }
+    const text = await res.text();
+    let data: Record<string, unknown> = {};
+    try {
+      data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      // Fall back to HTTP status when a proxy/server returns non-JSON text.
+    }
+    if (!res.ok) throw new Error(String(data.error ?? data.message ?? `上传失败（HTTP ${res.status}）`));
+    return data as { entry: { id: string; title: string } };
   },
   saveParagraphEdit: (
     entryId: string,
@@ -756,10 +791,19 @@ export const wagentApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  saveUrl: (url: string, title?: string) =>
+  saveUrl: (
+    url: string,
+    title?: string,
+    options?: { role?: LibraryContentRole; tags?: readonly string[] },
+  ) =>
     requestJson<{ entry: { id: string }; deduplicated: boolean }>("/api/library/save-url", {
       method: "POST",
-      body: JSON.stringify({ url, ...(title ? { title } : {}) }),
+      body: JSON.stringify({
+        url,
+        ...(title ? { title } : {}),
+        ...(options?.role ? { role: options.role } : {}),
+        ...(options?.tags?.length ? { tags: options.tags } : {}),
+      }),
     }),
   saveMarkdown: (id: string, body: string, expectedRevision: number) =>
     requestJson<{ entry: { body: string; revision: number } }>(

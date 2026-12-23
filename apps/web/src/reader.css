@@ -323,6 +323,87 @@ html[data-theme="dark"] .dr-root,
   width: auto;
   cursor: pointer;
 }
+.dr-shelf-tools .dr-import-role {
+  min-height: 34px;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.dr-shelf-tools .dr-import-role:hover:not(:disabled) {
+  background: var(--soft);
+  border-color: var(--subtle);
+}
+.dr-category-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+.dr-category-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--subtle);
+  margin-right: 4px;
+}
+.dr-root .dr-category-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  color: var(--subtle);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.dr-root .dr-category-pill:hover {
+  color: var(--ink);
+  border-color: var(--subtle);
+  background: var(--soft);
+}
+.dr-root .dr-category-pill[aria-pressed="true"] {
+  color: var(--brand);
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--brand), transparent 55%);
+  font-weight: 600;
+}
+.dr-root .dr-category-pill span {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  opacity: 0.8;
+}
+.dr-item-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.dr-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.dr-tag-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -6px 0 12px;
+}
 .dr-library-list {
   border-top: 1px solid var(--rule);
 }
@@ -657,7 +738,8 @@ html[data-theme="dark"] .dr-root,
   .dr-shelf-header h1 {
     font-size: 21px;
   }
-  .dr-shelf-tools .btn {
+  .dr-shelf-tools .btn,
+  .dr-shelf-tools .dr-import-role {
     font-size: 12px;
     padding: 6px 8px;
   }
@@ -748,7 +830,7 @@ html[data-theme="dark"] .dr-root,
   font-size: 13px;
   color: var(--subtle);
 }
-.dr-dialog label :is(input, textarea) {
+.dr-dialog label :is(input, textarea, select) {
   margin-top: 5px;
 }
 .dr-dialog p {

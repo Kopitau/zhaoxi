@@ -3,6 +3,7 @@ import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { localTarget, safeRelativeName } from "../../../../../packages/research-library/src/localPath.ts";
+import type { LibraryContentRole } from "../../../../../packages/research-library/src/entryTags.ts";
 import { wagentApi } from "../../api.ts";
 
 const media = /\.(?:wav|flac|mp3|m4a|ogg|opus|aac|mp4|m4v|webm|mov)$/iu;
@@ -45,7 +46,12 @@ export function imageReferences(text: string, from: string) {
   return [...names];
 }
 
-export function planImport(selected: File[], folder = false) {
+export interface ImportOptions {
+  readonly role?: LibraryContentRole | undefined;
+  readonly tags?: readonly string[] | undefined;
+}
+
+export function planImport(selected: File[], folder = false, options: ImportOptions = {}) {
   const files = folder ? directoryDocuments(selected) : selected.filter((f) => !raster.test(f.name));
   const captionsByMedia = new Map<File, File>();
   const consumed = new Set<File>();
@@ -68,12 +74,14 @@ export function planImport(selected: File[], folder = false) {
     if (key && raster.test(key)) images.set(key, file);
   }
   const notes = files.filter((f) => markdown.test(f.name));
+  const extraTags = options.tags?.filter(Boolean);
   return {
     documents: files.filter((f) => !consumed.has(f)),
     async save(file: File) {
-      if (/\.pdf$/iu.test(file.name) || file.type === "application/pdf") return wagentApi.uploadPdfFile(file);
+      if (/\.pdf$/iu.test(file.name) || file.type === "application/pdf")
+        return wagentApi.uploadPdfFile(file, { role: options.role, tags: extraTags });
       if (/\.epub$/iu.test(file.name) || file.type === "application/epub+zip")
-        return wagentApi.uploadEpubFile(file);
+        return wagentApi.uploadEpubFile(file, { role: options.role, tags: extraTags });
       const name = importName(file);
       if (!name) throw Error("无法读取此文件的相对路径。");
       const md = markdown.test(file.name);
@@ -88,6 +96,8 @@ export function planImport(selected: File[], folder = false) {
           folder: md && (folder || notes.length > 1) ? { group, name } : undefined,
           images: attachments,
           transcript: transcript?.name.split(".").at(-1)?.toLowerCase(),
+          ...(options.role ? { role: options.role } : {}),
+          ...(extraTags?.length ? { tags: extraTags } : {}),
         }),
       );
       if (transcript) {

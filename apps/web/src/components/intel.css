@@ -1234,3 +1234,53 @@ html[data-desktop="windows"] .intel-director-content {
   margin: 8px 0 12px;
 }
 .paper-review p + p { margin-top: 0.7em; }
+
+.foundation-entry, .foundation-next, .foundation-guide summary, .foundation-guide a {
+  color: var(--accent);
+  cursor: pointer;
+}
+.foundation-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.foundation-next {
+  display: grid;
+  gap: 5px;
+  padding: 14px 24px;
+  width: 100%;
+  text-align: left;
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev));
+  border-block: 1px solid var(--border);
+}
+.foundation-next span, .foundation-guide small {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.foundation-guide select { max-width: 100%; min-width: 0; }
+.foundation-guide p { line-height: 1.75; margin: 0; }
+.foundation-guide article { display: grid; gap: 10px; overflow-wrap: anywhere; }
+.foundation-guide h3 { font: 650 19px/1.4 var(--font-title); }
+.foundation-guide h4 { margin-top: 6px; color: var(--signal); }
+.foundation-guide summary { padding-block: 4px; }
+.foundation-chapters { display: grid; gap: 4px; }
+.foundation-chapters button {
+  padding: 7px 10px;
+  border-inline-start: 3px solid transparent;
+  text-align: left;
+  line-height: 1.5;
+  font-size: 14px;
+}
+.foundation-chapters button:hover { background: var(--bg-soft); }
+.foundation-chapters button[aria-pressed=true] {
+  border-color: var(--signal);
+  color: var(--accent);
+  font-weight: 650;
+  background: var(--active-paper);
+}
+
+.track-focus { color: var(--text-muted); font-size: 13px; padding-top: 8px; }
+.track-focus[aria-pressed=true], .track-focus:hover { color: var(--accent); font-weight: 650; }

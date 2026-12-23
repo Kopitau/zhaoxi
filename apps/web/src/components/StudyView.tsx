@@ -27,6 +27,10 @@ import { requestJson, type OpenLocation } from "../api.ts";
 import { CourseEditor, loadStudyOverview, MaterialRole, StagePanel } from "./StudyPracticePanel.tsx";
 import type { StudyOverview } from "../../../../packages/research-library/src/studyPractice.ts";
 import { Dialog, Notice, errorText } from "./Dialog.tsx";
+import {
+  CONTENT_ROLE_LABELS,
+  resolveEntryRole,
+} from "../../../../packages/research-library/src/entryTags.ts";
 import { shortBookTitle } from "./reader/bookLabels.ts";
 import { DocumentCover } from "./reader/DocumentCover.tsx";
 import "./study.css";
@@ -48,17 +52,10 @@ interface Props {
 }
 const labels = { subject: "科目", plan: "学习计划或知识库", module: "模块", item: "资料" };
 const statusNames = { todo: "待读", reading: "在读", done: "已读完" } as const;
-const kinds: Record<string, string> = {
-  pdf: "PDF",
-  epub: "书籍",
-  web: "网页",
-  note: "笔记",
-  paper: "论文",
-  file: "文档",
-  wechat: "公众号",
-  video: "视频",
-  audio: "音频",
-};
+function entryKindLabel(entry: Pick<LibraryEntrySummary, "kind" | "tags">) {
+  const role = resolveEntryRole(entry);
+  return role === "article" ? "资讯" : CONTENT_ROLE_LABELS[role];
+}
 const queryTree = () => requestJson<StudyTree>("/api/study");
 const mutate = (payload: Record<string, unknown>) =>
   requestJson<{ result: { id: string } }>("/api/study", { method: "POST", body: JSON.stringify(payload) });
@@ -191,10 +188,10 @@ function FirstCollection({
               />
               <DocumentCover entry={entry} />
               <span title={entry.title}>
-                {entry.kind === "epub" && !search ? shortBookTitle(entry.title) : entry.title}
+                {resolveEntryRole(entry) === "book" && !search ? shortBookTitle(entry.title) : entry.title}
               </span>
               <small>
-                {kinds[entry.kind] ?? entry.kind}
+                {entryKindLabel(entry)}
                 {entry.pageCount > 1 && ` · ${entry.pageCount} ${entry.kind === "epub" ? "节" : "页"}`}
               </small>
             </label>
@@ -362,7 +359,7 @@ export function StudyView({ active, libraryChangedAt, searchQuery, onRead, onLib
               <small>
                 {[
                   item.addedFrom === "intel" && item.status === "todo" ? "资讯新收录" : "",
-                  kinds[active.kind] ?? "文档",
+                  entryKindLabel(active),
                   active.pageCount > 1
                     ? item.status === "reading" && active.lastReadPage
                       ? `第 ${active.lastReadPage} / ${active.pageCount} ${active.kind === "epub" ? "节" : "页"}`

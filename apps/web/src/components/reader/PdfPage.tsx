@@ -52,6 +52,7 @@ export const PdfPage = memo(function PdfPage({
     const surface = canvas.current;
     const textContainer = layer.current;
     let cancelled = false;
+    let loadedPage: pdfjs.PDFPageProxy | undefined;
     let task: pdfjs.RenderTask | undefined;
     let textLayer: pdfjs.TextLayer | undefined;
     setError("");
@@ -59,7 +60,11 @@ export const PdfPage = memo(function PdfPage({
 
     const render = async () => {
       const page = await pdf.getPage(number);
-      if (cancelled) return;
+      loadedPage = page;
+      if (cancelled) {
+        page.cleanup();
+        return;
+      }
       const viewport = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width });
       setRatio(viewport.height / viewport.width);
       const dpr = Math.min(
@@ -128,6 +133,7 @@ export const PdfPage = memo(function PdfPage({
       cancelled = true;
       task?.cancel();
       textLayer?.cancel();
+      loadedPage?.cleanup();
       textContainer.replaceChildren();
       surface.width = 0;
       surface.height = 0;

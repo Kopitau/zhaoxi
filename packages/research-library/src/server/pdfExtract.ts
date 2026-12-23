@@ -31,7 +31,7 @@ interface PdfjsDocumentProxy {
   readonly numPages: number;
   readonly getPage: (pageNumber: number) => Promise<PdfjsPageProxy>;
   readonly getMetadata: () => Promise<{ readonly info?: { readonly Title?: unknown } | undefined }>;
-  readonly cleanup?: () => void;
+  readonly cleanup?: () => Promise<void> | void;
 }
 
 interface PdfjsLoadingTask {
@@ -39,8 +39,19 @@ interface PdfjsLoadingTask {
   readonly destroy: () => Promise<void>;
 }
 
+interface PdfjsDataRangeTransport {
+  onDataRange(begin: number, chunk: Uint8Array): void;
+  requestDataRange(begin: number, end: number): void;
+  abort(): void;
+}
+
 interface PdfjsLegacyModule {
   readonly GlobalWorkerOptions: { workerSrc: string };
+  readonly PDFDataRangeTransport?: new (
+    length: number,
+    initialData: Uint8Array,
+    progressiveDone?: boolean,
+  ) => PdfjsDataRangeTransport;
   readonly getDocument: (params: Record<string, unknown>) => PdfjsLoadingTask;
 }
 
@@ -407,9 +418,12 @@ export function normalizePageText(items: ReadonlyArray<PdfjsTextItem>): string {
   return paragraphs.join("\n\n").trim();
 }
 
+const LARGE_PDF_RANGE_THRESHOLD_BYTES = 16 * 1024 * 1024;
+
 export interface ExtractPdfPagesOptions {
   readonly maxTotalChars?: number | undefined;
   readonly maxBodyChars?: number | undefined;
+  readonly maxDurationMs?: number | undefined;
   readonly assetDirOverride?: string | undefined;
   readonly executablePath?: string | undefined;
 }
@@ -426,15 +440,17 @@ export async function extractPdfPagesFromFile(
 ): Promise<LibraryExtractedPdf> {
   const maxTotalChars = options.maxTotalChars ?? LIBRARY_PDF_MAX_EXTRACT_CHARS;
   const maxBodyChars = options.maxBodyChars ?? LIBRARY_MAX_BODY_CHARS;
+  const maxDurationMs = options.maxDurationMs;
+  const startedAt = performance.now();
 
-  const bytes = await NodeFSP.readFile(pdfFilePath).catch((cause) => {
+  const stat = await NodeFSP.stat(pdfFilePath).catch((cause) => {
     throw new LibraryPdfExtractionError("Unable to read PDF file for text extraction.", {
       retryable: true,
       cause,
     });
   });
 
-  if (bytes.byteLength === 0) {
+  if (stat.size === 0) {
     throw new LibraryPdfExtractionError("PDF file is empty.", { retryable: false });
   }
 
@@ -446,8 +462,75 @@ export async function extractPdfPagesFromFile(
   const pdfjs = (await import(assets.pdfModuleUrl)) as PdfjsLegacyModule;
   pdfjs.GlobalWorkerOptions.workerSrc = assets.workerModuleUrl;
 
+  let fileHandle: NodeFSP.FileHandle | null = null;
+  let rangeClosed = false;
+  let sourceOptions: Record<string, unknown>;
+
+  if (stat.size > LARGE_PDF_RANGE_THRESHOLD_BYTES && pdfjs.PDFDataRangeTransport) {
+    const chunkSize = stat.size > 64 * 1024 * 1024 ? 524_288 : 262_144;
+    fileHandle = await NodeFSP.open(pdfFilePath, "r").catch((cause) => {
+      throw new LibraryPdfExtractionError("Unable to open PDF file for text extraction.", {
+        retryable: true,
+        cause,
+      });
+    });
+    const initialLen = Math.min(chunkSize, stat.size);
+    const initialBuf = Buffer.allocUnsafe(initialLen);
+    const { bytesRead } = await fileHandle.read(initialBuf, 0, initialLen, 0).catch(async (cause) => {
+      await fileHandle?.close().catch(() => undefined);
+      fileHandle = null;
+      throw new LibraryPdfExtractionError("Unable to read PDF file for text extraction.", {
+        retryable: true,
+        cause,
+      });
+    });
+    const initialData = new Uint8Array(initialBuf.buffer, initialBuf.byteOffset, bytesRead);
+    const handle = fileHandle;
+    const totalLength = stat.size;
+    class NodeFileRangeTransport extends pdfjs.PDFDataRangeTransport {
+      override requestDataRange(begin: number, end: number) {
+        if (rangeClosed) return;
+        const size = Math.max(0, Math.min(end, totalLength) - begin);
+        if (size === 0) {
+          this.onDataRange(begin, new Uint8Array(0));
+          return;
+        }
+        const buf = Buffer.allocUnsafe(size);
+        void handle
+          .read(buf, 0, size, begin)
+          .then(({ bytesRead: read }) => {
+            if (!rangeClosed) {
+              this.onDataRange(begin, new Uint8Array(buf.buffer, buf.byteOffset, read));
+            }
+          })
+          .catch(() => {
+            // Destroyed or unreadable file handles are reported by loadingTask.promise / getPage.
+          });
+      }
+      override abort() {
+        rangeClosed = true;
+      }
+    }
+    sourceOptions = {
+      range: new NodeFileRangeTransport(totalLength, initialData, true),
+      rangeChunkSize: chunkSize,
+      disableAutoFetch: true,
+      disableStream: true,
+    };
+  } else {
+    const bytes = await NodeFSP.readFile(pdfFilePath).catch((cause) => {
+      throw new LibraryPdfExtractionError("Unable to read PDF file for text extraction.", {
+        retryable: true,
+        cause,
+      });
+    });
+    sourceOptions = {
+      data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    };
+  }
+
   const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    ...sourceOptions,
     cMapUrl: assets.cMapUrl,
     cMapPacked: true,
     standardFontDataUrl: assets.standardFontDataUrl,
@@ -490,9 +573,18 @@ export async function extractPdfPagesFromFile(
     const bodyParts: string[] = [];
     let bodyChars = 0;
     let totalExtractedChars = 0;
+    let budgetExceeded = false;
 
     for (let physicalPage = 1; physicalPage <= pageCount; physicalPage += 1) {
-      if (totalExtractedChars >= maxTotalChars) {
+      if (
+        !budgetExceeded &&
+        maxDurationMs !== undefined &&
+        physicalPage > 1 &&
+        performance.now() - startedAt >= maxDurationMs
+      ) {
+        budgetExceeded = true;
+      }
+      if (totalExtractedChars >= maxTotalChars || budgetExceeded) {
         pages.push({
           physicalPage,
           text: "",
@@ -501,8 +593,13 @@ export async function extractPdfPagesFromFile(
         continue;
       }
 
-      const page = await doc.getPage(physicalPage);
+      if (physicalPage % 25 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+
+      let page: PdfjsPageProxy | null = null;
       try {
+        page = await doc.getPage(physicalPage);
         const content = await page.getTextContent();
         const rawText = normalizePageText(content.items);
         if (rawText.length === 0) {
@@ -534,8 +631,18 @@ export async function extractPdfPagesFromFile(
             bodyChars += prefix.length + chunk.length;
           }
         }
+      } catch {
+        pages.push({
+          physicalPage,
+          text: "",
+          extractionStatus: "empty_scan",
+        });
       } finally {
-        page.cleanup();
+        page?.cleanup();
+      }
+
+      if (physicalPage % 100 === 0) {
+        await Promise.resolve(doc.cleanup?.()).catch(() => undefined);
       }
     }
 
@@ -546,7 +653,9 @@ export async function extractPdfPagesFromFile(
       pages,
     };
   } finally {
-    doc?.cleanup?.();
+    rangeClosed = true;
+    await Promise.resolve(doc?.cleanup?.()).catch(() => undefined);
     await loadingTask.destroy().catch(() => undefined);
+    await fileHandle?.close().catch(() => undefined);
   }
 }

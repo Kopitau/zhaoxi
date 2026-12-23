@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { fetchPdfRange } from "./pdfRange.ts";
+import { fetchPdfRange, PDF_CHUNK_BYTES, pdfChunkSizeForLength } from "./pdfRange.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -69,4 +69,29 @@ it("cancels before starting, while waiting, or while consuming the response body
     return reply;
   });
   await expect(fetchPdfRange("/local", 0, 4, third.signal)).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("scales chunk size for large PDFs and retries transient Failed to fetch network resets", async () => {
+  expect(pdfChunkSizeForLength(4 * 1024 * 1024)).toBe(PDF_CHUNK_BYTES);
+  expect(pdfChunkSizeForLength(58 * 1024 * 1024)).toBe(262_144);
+  expect(pdfChunkSizeForLength(120 * 1024 * 1024)).toBe(524_288);
+
+  const recovering = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(response("bytes 0-3/8"));
+  vi.stubGlobal("fetch", recovering);
+  const ok = await fetchPdfRange("/local", 0, 4, new AbortController().signal, 8);
+  expect(ok.length).toBe(8);
+  expect(recovering).toHaveBeenCalledTimes(2);
+
+  const failing = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+  vi.stubGlobal("fetch", failing);
+  await expect(fetchPdfRange("/local", 0, 4, new AbortController().signal, 8)).rejects.toThrow("网络连接失败");
+  expect(failing).toHaveBeenCalledTimes(3);
+
+  const http503 = vi.fn().mockResolvedValue(response("", 503, ""));
+  vi.stubGlobal("fetch", http503);
+  await expect(fetchPdfRange("/local", 0, 4, new AbortController().signal, 8)).rejects.toThrow("HTTP 503");
+  expect(http503).toHaveBeenCalledTimes(1);
 });

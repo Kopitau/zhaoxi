@@ -93,6 +93,10 @@
   object-position: center;
 }
 
+.document-cover[data-cloth] .cover-letterpress {
+  --binding: #3e5047;
+  --print: #f8f2dd;
+}
 .document-cover[data-cloth="1"] .cover-letterpress {
   --binding: #6c3931;
 }

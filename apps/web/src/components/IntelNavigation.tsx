@@ -35,7 +35,7 @@ export const categories = [
   { id: "custom", name: "其他" },
 ] as const;
 
-export type IntelDialog = "director" | "topics" | "shared" | "portals" | "brief";
+export type IntelDialog = "foundation" | "director" | "topics" | "shared" | "portals" | "brief";
 
 function TopicLabel({ label }: { label: string }) {
   const name = topicName(label);

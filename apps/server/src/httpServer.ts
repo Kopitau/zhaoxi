@@ -3,7 +3,12 @@ import { downloadPaperPdf } from "./intel/paperReview.ts";
 import { resolveArxivPdfUrl } from "./intel/paperLinks.ts";
 import { containsCredentialLink } from "./sync/publicLinks.ts";
 import { ParagraphChangedError } from "./reading/readingEngine.ts";
-import { retainStructuralTags } from "../../../packages/research-library/src/entryTags.ts";
+import {
+  applyEntryRole,
+  isContentRole,
+  retainStructuralTags,
+  type LibraryContentRole,
+} from "../../../packages/research-library/src/entryTags.ts";
 import { manageBackups } from "./maintenance/backups.ts";
 import { mcpAccess, saveMcpAccess } from "./mcp/access.ts";
 import { knowledgeRoute } from "./knowledge/routes.ts";
@@ -117,7 +122,7 @@ function isLocalRequest(req: IncomingMessage, port: number): boolean {
   const origin = req.headers.origin;
   if (origin && !hosts.some((host) => origin === "http://" + host)) return false;
   if (req.headers["sec-fetch-site"] === "cross-site") return false;
-  if (req.method !== "GET" && req.method !== "OPTIONS" && req.method !== "DELETE") {
+  if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS" && req.method !== "DELETE") {
     const mime = req.headers["content-type"]?.split(";")[0]?.trim();
     if (mime === "multipart/form-data" && req.method === "POST" && req.url === "/api/library/materials")
       return !!origin && hosts.some((host) => origin === "http://" + host);
@@ -150,9 +155,9 @@ function tryServeStaticWeb(webDistDir: string | null, pathname: string, res: Ser
   res.statusCode = 200;
   res.setHeader("content-type", MIME_BY_EXT[ext] ?? "application/octet-stream");
   if (ext === ".html") res.setHeader("cache-control", "no-store");
-  fs.createReadStream(target)
-    .on("error", () => res.destroy())
-    .pipe(res);
+  const stream = fs.createReadStream(target);
+  stream.on("error", () => res.destroy()).pipe(res);
+  res.on("close", () => stream.destroy());
   return true;
 }
 
@@ -222,7 +227,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.6.3",
+          version: "0.6.4",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -763,7 +768,7 @@ export async function startWagentHttpServer(
       }
 
       const entryPdfMatch = /^\/api\/library\/entries\/([^/]+)\/pdf$/u.exec(pathname);
-      if (req.method === "GET" && entryPdfMatch?.[1]) {
+      if ((req.method === "GET" || req.method === "HEAD") && entryPdfMatch?.[1]) {
         const pdfPath = runtime.reading.getPdfFilePath(decodeURIComponent(entryPdfMatch[1]));
         if (!pdfPath) {
           sendJson(res, 404, { error: "PDF blob not found" });
@@ -789,9 +794,13 @@ export async function startWagentHttpServer(
         res.setHeader("content-length", String(end - start + 1));
         res.setHeader("accept-ranges", "bytes");
         res.setHeader("cache-control", "private, max-age=3600");
-        fs.createReadStream(pdfPath, { start, end })
-          .on("error", () => res.destroy())
-          .pipe(res);
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(pdfPath, { start, end });
+        stream.on("error", () => res.destroy()).pipe(res);
+        res.on("close", () => stream.destroy());
         return;
       }
 
@@ -808,7 +817,19 @@ export async function startWagentHttpServer(
           throw new LibraryUploadTooLargeError(limit, Number(req.headers["content-length"]));
         let title = parsedUrl.searchParams.get("title") ?? undefined;
         let filename = parsedUrl.searchParams.get("filename") ?? (epub ? "book.epub" : "paper.pdf");
-        let tags: string[] | undefined;
+        const rawQueryRole = parsedUrl.searchParams.get("role");
+        let role: LibraryContentRole | undefined;
+        if (rawQueryRole && rawQueryRole !== "auto") {
+          if (!isContentRole(rawQueryRole))
+            throw new LibraryValidationError("role", "无效的资料类型定义。");
+          role = rawQueryRole;
+        }
+        const queryTags = parsedUrl.searchParams
+          .getAll("tag")
+          .flatMap((v) => v.split(/[,，]/u))
+          .map((v) => v.trim())
+          .filter(Boolean);
+        let tags: string[] | undefined = queryTags.length ? queryTags : undefined;
         let chunks: AsyncIterable<Uint8Array> = req;
         if (json) {
           const body = (await readJsonBody(req, maxBody)) as Record<string, unknown>;
@@ -816,6 +837,11 @@ export async function startWagentHttpServer(
           if (typeof body.title === "string") title = body.title;
           if (typeof body.filename === "string") filename = body.filename;
           if (Array.isArray(body.tags)) tags = body.tags.map(String);
+          if (body.role !== undefined && body.role !== "auto" && body.role !== null) {
+            if (!isContentRole(body.role))
+              throw new LibraryValidationError("role", "无效的资料类型定义。");
+            role = body.role;
+          }
           chunks = (async function* () {
             yield data;
           })();
@@ -826,6 +852,7 @@ export async function startWagentHttpServer(
           title,
           filename,
           tags,
+          role,
         });
         sendJson(res, 201, { entry });
         return;
@@ -981,7 +1008,7 @@ export async function startWagentHttpServer(
 
       if (req.method === "PATCH" && entryMatch?.[1]) {
         const id = decodeURIComponent(entryMatch[1]);
-        const body = (await readJsonBody(req, 16 * 1024 * 1024)) as Record<string, unknown>;
+        const body = (await readJsonBody(req, 32 * 1024 * 1024)) as Record<string, unknown>;
         const existing = runtime.db.getEntry(id);
         if (!existing) throw new LibraryNotFoundError(id);
         const transcript =
@@ -1120,6 +1147,20 @@ export async function startWagentHttpServer(
             return;
           }
         }
+        let roleOverride: LibraryContentRole | "auto" | undefined;
+        if (body.role !== undefined) {
+          if (body.role === "auto" || body.role === null) roleOverride = "auto";
+          else if (isContentRole(body.role)) roleOverride = body.role;
+          else throw new LibraryValidationError("role", "无效的资料类型定义。");
+        }
+        let nextTags = Array.isArray(body.tags)
+          ? retainStructuralTags(existing.tags, body.tags.map(String))
+          : roleOverride !== undefined
+            ? [...existing.tags]
+            : undefined;
+        if (roleOverride !== undefined && nextTags) {
+          nextTags = applyEntryRole(nextTags, roleOverride);
+        }
         const entry = runtime.db.updateEntry({
           id,
           body: typeof body.body === "string" ? body.body : undefined,
@@ -1127,9 +1168,7 @@ export async function startWagentHttpServer(
           expectedRevision: Number(body.expectedRevision ?? existing.revision),
           title: typeof body.title === "string" ? body.title : undefined,
           note: typeof body.note === "string" ? body.note : undefined,
-          tags: Array.isArray(body.tags)
-            ? retainStructuralTags(existing.tags, body.tags.map(String))
-            : undefined,
+          tags: nextTags,
         });
         sendJson(res, 200, { entry });
         return;
@@ -1162,22 +1201,28 @@ export async function startWagentHttpServer(
       }
 
       if (req.method === "POST" && pathname === "/api/library/import-markdown") {
-        const body = (await readJsonBody(req, 16 * 1024 * 1024)) as Record<string, unknown>;
+        const body = (await readJsonBody(req, 32 * 1024 * 1024)) as Record<string, unknown>;
         const copyOf =
           typeof body.copyOf === "string" ? z.string().min(1).max(160).parse(body.copyOf) : undefined;
         const original = copyOf ? runtime.db.getEntry(copyOf) : null;
         const text = String(body.body ?? "");
+        let role: LibraryContentRole | undefined;
+        if (body.role !== undefined && body.role !== "auto" && body.role !== null) {
+          if (!isContentRole(body.role)) throw new LibraryValidationError("role", "无效的资料类型定义。");
+          role = body.role;
+        }
+        const baseTags = original?.tags.includes("知识笔记")
+          ? ["知识笔记", "markdown"]
+          : Array.isArray(body.tags)
+            ? body.tags.map(String)
+            : ["note"];
         const entry = runtime.db.saveWithResources(
           {
             kind: "note",
             title: String(body.title ?? "Untitled Note"),
             ...(copyOf ? paginatedText(text, true) : { body: text }),
             note: String(body.note ?? ""),
-            tags: original?.tags.includes("知识笔记")
-              ? ["知识笔记", "markdown"]
-              : Array.isArray(body.tags)
-                ? body.tags.map(String)
-                : ["note"],
+            tags: role ? applyEntryRole(baseTags, role) : baseTags,
             url: typeof body.url === "string" ? body.url : null,
           },
           { copyOf, assets: [] },
@@ -1193,12 +1238,18 @@ export async function startWagentHttpServer(
           sendJson(res, 400, { error: "url is required" });
           return;
         }
+        let role: LibraryContentRole | undefined;
+        if (body.role !== undefined && body.role !== "auto" && body.role !== null) {
+          if (!isContentRole(body.role)) throw new LibraryValidationError("role", "无效的资料类型定义。");
+          role = body.role;
+        }
         const result = await runtime.reading.saveUrl({
           url: rawUrl,
           autoPretranslate: false,
           title: typeof body.title === "string" ? body.title : undefined,
           note: typeof body.note === "string" ? body.note : undefined,
           tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+          role,
         });
         sendJson(res, result.deduplicated ? 200 : 201, result);
         return;
@@ -1362,6 +1413,12 @@ export async function startWagentHttpServer(
       }
     }
   });
+
+  // Large local PDF uploads and concurrent byte-range requests need
+  // keep-alive longer than Chromium's pool and no fixed upload deadline.
+  server.requestTimeout = 0;
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

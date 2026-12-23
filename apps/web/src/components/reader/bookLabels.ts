@@ -1,6 +1,10 @@
 import {
-  structuralTags,
+  applyEntryRole,
+  displayCategoryTags,
   retainStructuralTags,
+  structuralTags,
+  systemCatalogTags,
+  type LibraryContentRole,
 } from "../../../../../packages/research-library/src/entryTags.ts";
 /** Keep the catalog title searchable, but omit store advertising on small spines. */
 export function shortBookTitle(title: string) {
@@ -23,11 +27,30 @@ export function editableBookTags(tags: readonly string[]) {
   return tags.filter((tag) => !reserved.has(tag)).join("，");
 }
 
-export function mergeBookTags(tags: readonly string[], draft: string) {
-  if (draft === editableBookTags(tags)) return [...tags];
-  const additions = draft
+export function editableCategoryTags(tags: readonly string[]) {
+  return displayCategoryTags(tags).join("，");
+}
+
+export function parseTagDraft(draft: string) {
+  return draft
     .split(/[,，、\n]/u)
     .map((tag) => tag.trim())
     .filter(Boolean);
+}
+
+export function mergeBookTags(tags: readonly string[], draft: string) {
+  if (draft === editableBookTags(tags)) return [...tags];
+  const additions = parseTagDraft(draft);
   return retainStructuralTags(tags, additions);
+}
+
+export function mergeCategoryTags(
+  tags: readonly string[],
+  draft: string,
+  role?: LibraryContentRole | "auto",
+) {
+  const base = draft === editableCategoryTags(tags)
+    ? [...tags]
+    : [...new Set([...systemCatalogTags(tags), ...parseTagDraft(draft)])];
+  return role === undefined ? base : applyEntryRole(base, role);
 }

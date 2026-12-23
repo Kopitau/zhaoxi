@@ -21,6 +21,7 @@ import {
   type ProviderId,
 } from "@wagent/model-router";
 import {
+  applyEntryRole,
   LibraryDuplicateUrlError,
   LibraryEditConflictError,
   LibraryNotFoundError,
@@ -28,6 +29,7 @@ import {
   normalizeLibraryUrl,
   LIBRARY_MAX_TITLE_CHARS,
   LIBRARY_UNTRUSTED_DATA_NOTICE,
+  type LibraryContentRole,
 } from "@wagent/research-library";
 import type { IntelItemRecord, LibraryEntry, LibraryReadingParagraph } from "@wagent/research-library";
 import {
@@ -1109,6 +1111,7 @@ interface ImportOptions {
   readonly url?: string | null;
   readonly note?: string;
   readonly tags?: readonly string[];
+  readonly role?: LibraryContentRole;
   readonly autoPretranslate?: boolean;
   readonly signal?: AbortSignal;
 }
@@ -1613,7 +1616,7 @@ export class ReadingEngine {
       const extracted =
         kind === "epub"
           ? await extractEpubFromFile(staged.tmpPath)
-          : await extractPdfPagesFromFile(staged.tmpPath);
+          : await extractPdfPagesFromFile(staged.tmpPath, { maxDurationMs: 40_000 });
       signal.throwIfAborted();
       input.authorizeWrite?.();
       const published = await publish({ blobsDir: this.blobsDir, staged });
@@ -1623,13 +1626,19 @@ export class ReadingEngine {
         ? path.basename(input.filename, path.extname(input.filename)).replace(/[_-]+/gu, " ").trim()
         : "";
       const title = input.title?.trim() || extracted.title?.trim() || filename || "未命名文档";
+      const baseTags = input.tags?.length
+        ? input.tags
+        : input.role
+          ? [kind]
+          : [kind, kind === "epub" ? "book" : "paper"];
+      const tags = input.role ? applyEntryRole([kind, ...baseTags], input.role) : baseTags;
       const entry = this.db.saveEntry({
         ...extracted,
         kind,
         title: title.slice(0, LIBRARY_MAX_TITLE_CHARS),
         url: input.url ?? null,
         note: input.note ?? "",
-        tags: input.tags?.length ? input.tags : [kind, kind === "epub" ? "book" : "paper"],
+        tags,
         blobSha256: published.sha256,
         blobBytes: published.bytes,
       });
@@ -1782,12 +1791,13 @@ export class ReadingEngine {
         throw new Error("仅能获取论文的摘要，暂未取得全文，请稍后重试或导入 PDF。");
       }
       input.authorizeWrite?.();
+      const baseTags = input.tags?.length ? input.tags : [fetched.kind];
       const entry = this.db.saveEntry({
         kind: fetched.kind,
         title: (input.title?.trim() || fetched.title).slice(0, LIBRARY_MAX_TITLE_CHARS),
         url: pdfUrl ? url : fetched.finalUrl,
         body: fetched.body,
-        tags: input.tags ?? [fetched.kind],
+        tags: input.role ? applyEntryRole(baseTags, input.role) : baseTags,
         note: input.note ?? "",
       });
       if (input.autoPretranslate !== false) this.enqueueEntry(entry);
@@ -1878,6 +1888,7 @@ export class ReadingEngine {
     const saved = this.db.getEntryPages(entryId);
     if (
       saved.some((page) => page.text.includes("\n\n")) ||
+      saved.some((page) => page.extractionStatus === "skipped") ||
       saved.every((p) => p.extractionStatus === "empty_scan")
     ) {
       this.checkedGeometry.set(entryId, digest);
@@ -2318,13 +2329,14 @@ export class ReadingEngine {
         });
       }
     }
+    const focusTags = item.matchedFocus.map((t) => t.trim()).filter(Boolean).slice(0, 5);
     if (!entry && item.url) {
       entry = (
         await this.saveUrl({
           url: item.url,
           title: item.title,
           note: item.whyItMatters ? "关注理由：" + item.whyItMatters.replace(/\r?\n(?:[ \t]*\r?\n)+/gu,"\n") : "",
-          tags: ["intel", item.category],
+          tags: [...new Set(["intel", item.category, ...focusTags])],
           autoPretranslate: false,
           signal,
         })
@@ -2338,7 +2350,7 @@ export class ReadingEngine {
         kind: "note",
         title: item.title.slice(0, LIBRARY_MAX_TITLE_CHARS),
         body,
-        tags: ["intel", item.category, "摘录"],
+        tags: [...new Set(["intel", item.category, "摘录", ...focusTags])],
         idempotencyKey: "intel:" + item.id,
       });
     }
