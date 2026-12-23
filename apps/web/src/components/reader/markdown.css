@@ -45,6 +45,7 @@ html[data-desktop="mac"] .md-bar {
   min-width: 0;
   overflow: auto;
   scroll-padding-top: 32px;
+  padding-right: 18px;
 }
 .md-prose {
   max-width: 820px;

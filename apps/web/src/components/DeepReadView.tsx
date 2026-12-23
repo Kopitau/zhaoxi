@@ -27,6 +27,7 @@ import type { HandoffPayload } from "./HandoffModal.tsx";
 import { LibraryShelf } from "./reader/LibraryShelf.tsx";
 import { MarginCardRail } from "./reader/MarginCardRail.tsx";
 import { ParagraphActions, type ReaderActions } from "./reader/ParagraphActions.tsx";
+import { pdfFormulas } from "./reader/pdfFormulas.ts";
 import { pdfTables } from "./reader/pdfTables.ts";
 import { PdfDocument } from "./reader/PdfDocument.tsx";
 import { PdfSource } from "./reader/PdfSource.tsx";
@@ -445,6 +446,7 @@ function Reader({
   const [legacyPage, setLegacyPage] = useState<number | null>(null);
   const [selection, setSelection] = useState<SelectionPopup | null>(null);
   const [sentenceSplit, setSentenceSplit] = useState(false);
+  const [dragScroll, setDragScroll] = useState(false);
   const [altPeek, setAltPeek] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
@@ -468,6 +470,13 @@ function Reader({
   const tables = useMemo(
     () => pdfTables(doc.pdfUrl && depth === "full" ? paragraphs : []),
     [paragraphs, doc.pdfUrl, depth],
+  );
+  const formulas = useMemo(
+    () =>
+      doc.pdfUrl && depth === "full"
+        ? pdfFormulas(paragraphs, new Set(tables.keys()))
+        : new Map<string, never>(),
+    [paragraphs, doc.pdfUrl, depth, tables],
   );
   const byAnchor = useMemo(
     () => new Map(paragraphs.map((paragraph) => [paragraph.anchor, paragraph])),
@@ -521,9 +530,15 @@ function Reader({
     () =>
       displayed.filter((p) => {
         const table = tables.get(p.anchor);
-        return isReadingBody(p) && !headingTails?.has(p.anchor) && (!table || table.primary === p);
+        const formula = formulas.get(p.anchor);
+        return (
+          isReadingBody(p) &&
+          !headingTails?.has(p.anchor) &&
+          (!table || table.primary === p) &&
+          (!formula || formula.primary === p)
+        );
       }),
-    [displayed, tables, headingTails],
+    [displayed, tables, formulas, headingTails],
   );
   const busyTranslation = translating || doc.pretranslating;
   const busyAnalysis = analyzing || doc.analyzing;
@@ -919,7 +934,7 @@ function Reader({
 
   return (
     <section
-      data-margin={isBook ? settings.margin : undefined}
+      data-margin={mode === "torto_focus" ? settings.margin : undefined}
       className={`dr-reader-full theme-${settings.theme} font-${settings.font} ${settings.dim ? "dim-neighbors" : ""}`}
       style={{ "--dr-zoom": settings.zoom / 100, "--dr-lines": settings.lineSpacing } as CSSProperties}
     >
@@ -939,6 +954,8 @@ function Reader({
         onDepth={filterDepth}
         sentenceSplit={sentenceSplit}
         onSentenceSplit={toggleSentence}
+        dragScroll={dragScroll}
+        onToggleDragScroll={() => setDragScroll((v) => !v)}
         marginOpen={showRail}
         hasCards={!!cards.length}
         onToggleMargin={() => {
@@ -1015,7 +1032,9 @@ function Reader({
             point={point}
             target={target}
             altPeek={altPeek}
+            dragScroll={dragScroll}
             onPoint={choosePoint}
+            onJumpPage={(page) => jump(page)}
             actions={actions}
             onTranslate={translate}
             onScan={setScanPage}
@@ -1024,6 +1043,7 @@ function Reader({
         ) : (
           <TortoFlowStage
             tables={tables}
+            formulas={formulas}
             doc={doc}
             paragraphs={chapterParagraphs}
             headingTails={headingTails}
@@ -1046,8 +1066,11 @@ function Reader({
             altPeek={altPeek}
             toolbarOpen={toolbarOpen}
             activeAnchor={active?.anchor ?? point.anchor}
+            currentPage={point.page}
+            dragScroll={dragScroll}
             target={target}
             onPoint={choosePoint}
+            onJumpPage={(page) => jump(page)}
             onToggleToolbar={toggleToolbar}
             onToggleSentence={toggleSentence}
             actions={actions}

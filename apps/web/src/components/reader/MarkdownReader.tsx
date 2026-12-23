@@ -6,11 +6,13 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import GithubSlugger from "github-slugger";
-import { ArrowLeft, List, Minus, Plus, BookOpen, Pencil, Copy, Check } from "lucide-react";
+import { ArrowLeft, List, Minus, Plus, BookOpen, Pencil, Copy, Check, Hand } from "lucide-react";
 import { requestJson, wagentApi, type DocumentView } from "../../api.ts";
 import { setPaperFrame } from "../../platform.ts";
+import { PageScrubber } from "./PageScrubber.tsx";
 import { useReaderSettings } from "./reading.ts";
 import { displayError } from "./ReaderDialog.tsx";
+import { useDragScroll } from "./useDragScroll.ts";
 import "katex/dist/katex.min.css";
 import "./markdown.css";
 
@@ -251,6 +253,7 @@ export default function MarkdownReader({
     }
   }
   const [toc, setToc] = useState(window.innerWidth > 900);
+  const [dragScroll, setDragScroll] = useState(false);
   useEffect(() => {
     const narrow = window.matchMedia("(max-width: 900px)");
     const collapse = () => {
@@ -275,6 +278,7 @@ export default function MarkdownReader({
   const content = useRef<HTMLElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  useDragScroll(scroll, dragScroll);
   const key = "zhaoxi.markdown.scroll." + entry.id;
   const dirty = draft !== entry.body;
   useLayoutEffect(() => {
@@ -446,6 +450,19 @@ export default function MarkdownReader({
               <Plus size={15} />
             </button>
             <button
+              className="dr-icon dr-drag-toggle"
+              aria-pressed={dragScroll}
+              aria-label="鼠标拖拽滚动"
+              title={
+                dragScroll
+                  ? "已锁定全局拖拽（点击恢复水平划词）"
+                  : "锁定任意方向拖拽（页面默认支持直接上下拖动，水平拖动可划词）"
+              }
+              onClick={() => setDragScroll((v) => !v)}
+            >
+              <Hand size={15} />
+            </button>
+            <button
               className="dr-tool"
               title="仅本次打开时读取所选目录内的相对路径图片"
               onClick={() => folder.current?.click()}
@@ -561,8 +578,11 @@ export default function MarkdownReader({
             </nav>
           )}
           <div
-            className="md-scroll"
+            className="md-scroll has-scrubber"
             ref={scroll}
+            role="region"
+            tabIndex={0}
+            aria-label="Markdown 正文"
             onScroll={(e) => {
               try {
                 localStorage.setItem(key, String(e.currentTarget.scrollTop));
@@ -603,6 +623,7 @@ export default function MarkdownReader({
               />
             </article>
           </div>
+          <PageScrubber mode="scroll" scrollRef={scroll} label="拖动快速滚动 Markdown" />
         </div>
       )}
     </section>

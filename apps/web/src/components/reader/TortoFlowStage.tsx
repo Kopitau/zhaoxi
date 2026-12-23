@@ -7,16 +7,21 @@ import { followsIllustration } from "./epubImages.ts";
 import { AuthorLine } from "./AuthorLine.tsx";
 import { epubProse } from "./epubProse.ts";
 import { ChevronLeft, ChevronRight, Ellipsis, SplitSquareVertical } from "lucide-react";
-import { Fragment, memo, useMemo, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 
 import type { DocumentParagraph, DocumentView } from "../../api.ts";
 import { epubTextLabel } from "./epubImages.ts";
 import { illustratedText, IllustrationDialog, type PreviewImage } from "./EpubIllustration.tsx";
 import { useReadingWindow } from "./useReadingWindow.ts";
+import { usePdfDocument } from "./PdfDocument.tsx";
+import type { PdfFormulaGroup } from "./pdfFormulas.ts";
+import { detectPageVectorTables } from "./pdfPageRegions.ts";
 import type { PdfTable } from "./pdfTables.ts";
-import { SourceText } from "./PdfSource.tsx";
+import { PageScrubber } from "./PageScrubber.tsx";
+import { sourceLabel, SourceText } from "./PdfSource.tsx";
 import { ParagraphActions, type ReaderActions } from "./ParagraphActions.tsx";
 import { getHighlightSpec, RichMathText, TableCitations, splitIntoSentences } from "./RichMathText.tsx";
+import { useDragScroll } from "./useDragScroll.ts";
 import {
   headingTranslation,
   pdfTitleParts,
@@ -25,14 +30,26 @@ import {
   type ReadingPoint,
 } from "./reading.ts";
 
+const LIST_ITEM_RE = /^(?:[-•·◦▪▸➤*]|\d+[.)、]|[（(]\d+[)）]|[①-⑳])\s*\S/u;
+
+function isCompactListItem(p: DocumentParagraph): boolean {
+  const text = p.original.trim();
+  return p.kind === "paragraph" && text.length <= 220 && LIST_ITEM_RE.test(text);
+}
+
 interface FlowUnitProps {
   epubId?: string;
   nextParagraph?: string;
   contents?: readonly ContentsLine[];
   isCaption?: boolean;
+  isListItem?: boolean;
   onImageResize: () => void;
   onPreview: (image: PreviewImage) => void;
   table?: PdfTable;
+  formula?: PdfFormulaGroup;
+  beforeText?: string;
+  afterText?: string;
+  showFigureCrop?: boolean;
   paragraph: DocumentParagraph;
   references: DocumentView["references"];
   figures: DocumentView["figures"];
@@ -52,10 +69,15 @@ const FlowUnit = memo(function FlowUnit({
   nextParagraph,
   contents,
   isCaption,
+  isListItem,
   epubId,
   onPreview,
   onImageResize,
   table,
+  formula,
+  beforeText,
+  afterText,
+  showFigureCrop,
   references,
   figures,
   active,
@@ -156,7 +178,8 @@ const FlowUnit = memo(function FlowUnit({
     );
   }
 
-  const content = table ?? p;
+  const group = table ?? formula;
+  const content = group ?? p;
   const translations = sentenceSplit ? splitIntoSentences(content.translation) : [];
   const originals = sentenceSplit ? splitIntoSentences(content.original) : [];
   const showTranslation = !hasIllustration && !!content.translation && language !== "original";
@@ -171,8 +194,8 @@ const FlowUnit = memo(function FlowUnit({
       ? table.caption
       : table.translatedCaption
     : showTranslation
-      ? p.original
-      : p.translation;
+      ? content.original
+      : content.translation;
   const showAside =
     active && !marginsOnly && (p.note || p.summary || citations.length > 0 || (sideText && !showBoth));
 
@@ -181,7 +204,10 @@ const FlowUnit = memo(function FlowUnit({
       data-anchor={p.anchor}
       data-caption={isCaption || undefined}
       data-contents={!!contents || undefined}
-      data-rows={table?.rows.map((row) => row.anchor).join(" ")}
+      data-list-item={isListItem || undefined}
+      data-formula={!!formula || p.kind === "formula" || undefined}
+      data-table={!!table || undefined}
+      data-rows={group?.rows.map((row) => row.anchor).join(" ")}
       className={`torto-unit ${active ? "is-focused" : ""} ${p.marked ? "is-marked" : ""}`}
       style={
         p.highlighted
@@ -208,7 +234,7 @@ const FlowUnit = memo(function FlowUnit({
           <ParagraphActions
             paragraph={p}
             actions={actions}
-            quote={table?.original ?? (hasIllustration ? epubTextLabel(p.original) : undefined)}
+            quote={group?.original ?? (hasIllustration ? epubTextLabel(p.original) : undefined)}
             labels
           />
           {!marginsOnly && !hasIllustration && (
@@ -228,6 +254,11 @@ const FlowUnit = memo(function FlowUnit({
 
       <SourceText
         table={table}
+        formula={formula}
+        before={beforeText}
+        after={afterText}
+        showFigureCrop={showFigureCrop}
+        onResize={onImageResize}
         renderCaption={rich}
         paragraph={p}
         onOpen={marginsOnly ? undefined : actions.source}
@@ -272,6 +303,13 @@ const FlowUnit = memo(function FlowUnit({
               <BookProse text={primary} render={rich} translated={showTranslation} />
               {showBoth && <BookProse text={content.original} render={rich} secondary />}
             </>
+          ) : formula ? (
+            <div className="torto-formula-fallback">
+              <p className="torto-prose">{rich(formula.original.replace(/\n+/gu, " "))}</p>
+              {showTranslation && formula.translation && (
+                <p className="torto-prose-sub">{rich(formula.translation)}</p>
+              )}
+            </div>
           ) : (
             <>
               <p className="torto-prose" lang={showTranslation ? "zh-CN" : undefined}>
@@ -344,6 +382,7 @@ export function TortoFlowStage({
   headingTails,
   bookChapter,
   tables,
+  formulas,
   doc,
   paragraphs,
   language,
@@ -352,8 +391,11 @@ export function TortoFlowStage({
   altPeek,
   toolbarOpen,
   activeAnchor,
+  currentPage,
+  dragScroll,
   target,
   onPoint,
+  onJumpPage,
   onToggleToolbar,
   onToggleSentence,
   actions,
@@ -368,6 +410,7 @@ export function TortoFlowStage({
     title: string;
   };
   tables: ReadonlyMap<string, PdfTable>;
+  formulas: ReadonlyMap<string, PdfFormulaGroup>;
   doc: DocumentView;
   paragraphs: readonly DocumentParagraph[];
   language: FlowLanguage;
@@ -376,13 +419,17 @@ export function TortoFlowStage({
   altPeek: boolean;
   toolbarOpen: boolean;
   activeAnchor: string | null;
+  currentPage: number;
+  dragScroll: boolean;
   target: ReadingPoint;
   onPoint: (point: ReadingPoint) => void;
+  onJumpPage: (page: number) => void;
   onToggleToolbar: (paragraph: DocumentParagraph) => void;
   onToggleSentence: () => void;
   actions: ReaderActions;
 }) {
   const continuous = !!bookChapter?.continuous;
+  const { pdf } = usePdfDocument();
   const chapterMap = useMemo(
     () => new Map(doc.sections.map((section) => [section.startPage, section])),
     [doc.sections],
@@ -393,6 +440,74 @@ export function TortoFlowStage({
     target,
     onPoint,
   );
+  useDragScroll(scroll, dragScroll);
+
+  // Lazily detect captionless vector tables (e.g. Chrome HTML tables / LaTeX booktabs) on visible PDF pages.
+  const [vectorTables, setVectorTables] = useState<Map<string, PdfTable>>(() => new Map());
+  const inspectedPages = useRef<{ pdf: unknown; pages: Set<number> }>({ pdf: null, pages: new Set() });
+
+  const visiblePdfPages = useMemo(() => {
+    if (!doc.pdfUrl || depth !== "full" || !pdf) return [];
+    const seen = new Set<number>();
+    for (const p of visible) seen.add(p.physicalPage);
+    return [...seen];
+  }, [doc.pdfUrl, depth, pdf, visible]);
+
+  const visiblePdfPagesKey = visiblePdfPages.join(",");
+
+  useEffect(() => {
+    if (!pdf || !doc.pdfUrl || depth !== "full" || !visiblePdfPages.length) return;
+    if (inspectedPages.current.pdf !== pdf) {
+      inspectedPages.current = { pdf, pages: new Set() };
+      setVectorTables(new Map());
+    }
+    const toScan = visiblePdfPages.filter((pageNum) => !inspectedPages.current.pages.has(pageNum));
+    if (!toScan.length) return;
+    for (const pageNum of toScan) inspectedPages.current.pages.add(pageNum);
+
+    let cancelled = false;
+    const claimed = new Set(tables.keys());
+    const scan = async () => {
+      const additions = new Map<string, PdfTable>();
+      for (const pageNum of toScan) {
+        if (cancelled) return;
+        const pageParagraphs = paragraphs.filter((p) => p.physicalPage === pageNum);
+        if (!pageParagraphs.length) continue;
+        try {
+          const page = await pdf.getPage(pageNum);
+          if (cancelled) return;
+          const found = await detectPageVectorTables(page, pageParagraphs, claimed);
+          for (const [anchor, table] of found) additions.set(anchor, table);
+        } catch {
+          /* Ignore single-page vector scan errors */
+        }
+      }
+      if (!cancelled && additions.size > 0) {
+        setVectorTables((prev) => {
+          const next = new Map(prev);
+          for (const [anchor, table] of additions) next.set(anchor, table);
+          return next;
+        });
+      }
+    };
+    void scan();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdf, doc.pdfUrl, depth, visiblePdfPagesKey, tables]);
+
+  const mergedTables = useMemo(() => {
+    if (!vectorTables.size) return tables;
+    const next = new Map(tables);
+    for (const [anchor, table] of vectorTables) {
+      if (!next.has(anchor)) next.set(anchor, table);
+    }
+    return next;
+  }, [tables, vectorTables]);
+
+  const anchorIndex = useMemo(() => new Map(paragraphs.map((p, i) => [p.anchor, i])), [paragraphs]);
+
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   const entryId = doc.entry.kind === "epub" ? doc.entry.id : undefined;
   const title = bookChapter?.title ?? doc.entry.title;
@@ -424,10 +539,12 @@ export function TortoFlowStage({
         : title,
   );
 
+  const pagedScrubber = doc.totalPages > 1 && depth === "full" && (!bookChapter || continuous);
+
   return (
     <div className="torto-stage">
       <div
-        className={bookChapter ? "torto-scroll has-chapters" : "torto-scroll"}
+        className={`${bookChapter ? "torto-scroll has-chapters" : "torto-scroll"} has-scrubber`}
         data-continuous={continuous || undefined}
         ref={scroll}
         aria-label="连续阅读"
@@ -522,11 +639,68 @@ export function TortoFlowStage({
               (paragraph.isAuthor && doc.authors?.length)
             )
               return null;
-            const table = tables.get(paragraph.anchor);
+
+            const table = mergedTables.get(paragraph.anchor);
             if (table && table.primary !== paragraph) return null;
+
+            const rawFormula = !table ? formulas.get(paragraph.anchor) : undefined;
+            const formula =
+              rawFormula && !rawFormula.rows.some((r) => mergedTables.has(r.anchor))
+                ? rawFormula
+                : undefined;
+            if (formula && formula.primary !== paragraph) return null;
+
+            const group = table ?? formula;
             const active =
-              paragraph.anchor === activeAnchor || !!table?.rows.some((row) => row.anchor === activeAnchor);
+              paragraph.anchor === activeAnchor ||
+              !!group?.rows.some((row) => row.anchor === activeAnchor);
             const peek = active && altPeek;
+
+            // Locate nearest surrounding same-page context paragraphs for laser-accurate PDF excerpt crops.
+            let beforeText: string | undefined;
+            let afterText: string | undefined;
+            let showFigureCrop = false;
+            if (doc.pdfUrl && depth === "full") {
+              if (!table && !formula && sourceLabel(paragraph) === "图表") {
+                const isTableCaption = /^(?:Tab|表)/iu.test(paragraph.original.trim());
+                const prevRow = paragraphs[position - 1];
+                const nextRow = paragraphs[position + 1];
+                const adjacentTable =
+                  isTableCaption &&
+                  ((prevRow?.physicalPage === paragraph.physicalPage && mergedTables.has(prevRow.anchor)) ||
+                    (nextRow?.physicalPage === paragraph.physicalPage && mergedTables.has(nextRow.anchor)));
+                showFigureCrop = !adjacentTable;
+              }
+              const firstIdx = group ? (anchorIndex.get(group.rows[0]!.anchor) ?? position) : position;
+              const lastIdx = group ? (anchorIndex.get(group.rows.at(-1)!.anchor) ?? position) : position;
+              for (let k = firstIdx - 1; k >= 0; k--) {
+                const candidate = paragraphs[k]!;
+                if (candidate.physicalPage !== paragraph.physicalPage) break;
+                const trimmed = candidate.original.trim();
+                // For figures, skip short diagram labels inside the figure to locate the prose line above it.
+                if (
+                  showFigureCrop &&
+                  trimmed.length < 28 &&
+                  !/[.。!?！？]$/u.test(trimmed) &&
+                  candidate.kind !== "heading"
+                ) {
+                  continue;
+                }
+                if (trimmed.length >= 6) {
+                  beforeText = candidate.original;
+                  break;
+                }
+              }
+              for (let k = lastIdx + 1; k < paragraphs.length; k++) {
+                const candidate = paragraphs[k]!;
+                if (candidate.physicalPage !== paragraph.physicalPage) break;
+                if (candidate.original.trim().length >= 6) {
+                  afterText = candidate.original;
+                  break;
+                }
+              }
+            }
+
             return (
               <Fragment key={paragraph.anchor}>
                 {displayTitle && (
@@ -539,12 +713,18 @@ export function TortoFlowStage({
                   epubId={entryId}
                   nextParagraph={paragraph.original.includes("epub-asset://") ? nextText : undefined}
                   isCaption={
-                    !!bookChapter &&
-                    followsIllustration(paragraphs[position - 1]?.original ?? "", paragraph.original)
+                    (!!bookChapter &&
+                      followsIllustration(paragraphs[position - 1]?.original ?? "", paragraph.original)) ||
+                    showFigureCrop
                   }
+                  isListItem={!table && !formula && isCompactListItem(paragraph)}
                   onPreview={setPreview}
                   onImageResize={stabilize}
                   table={table}
+                  formula={formula}
+                  beforeText={beforeText}
+                  afterText={afterText}
+                  showFigureCrop={showFigureCrop}
                   paragraph={paragraph}
                   references={doc.references}
                   figures={doc.figures}
@@ -579,6 +759,18 @@ export function TortoFlowStage({
           </nav>
         )}
       </div>
+      {pagedScrubber ? (
+        <PageScrubber
+          mode="pages"
+          current={currentPage}
+          total={doc.totalPages}
+          unitLabel={bookChapter ? "节" : "页"}
+          sections={doc.sections}
+          onJump={onJumpPage}
+        />
+      ) : (
+        <PageScrubber mode="scroll" scrollRef={scroll} label="拖动快速滚动" />
+      )}
       {preview && <IllustrationDialog image={preview} onClose={() => setPreview(null)} />}
     </div>
   );

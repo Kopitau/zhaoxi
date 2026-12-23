@@ -19,9 +19,11 @@ import type { DocumentParagraph, DocumentView } from "../../api.ts";
 import { ParagraphActions, type ReaderActions } from "./ParagraphActions.tsx";
 import { usePdfDocument } from "./PdfDocument.tsx";
 import { PdfPage } from "./PdfPage.tsx";
+import { PageScrubber } from "./PageScrubber.tsx";
 import type { PdfTable } from "./pdfTables.ts";
 import { SourceText } from "./PdfSource.tsx";
 import { getHighlightSpec, RichMathText, TableCitations } from "./RichMathText.tsx";
+import { useDragScroll } from "./useDragScroll.ts";
 import { headingTranslation, isReadingBody, pdfTitleParts, type ReadingPoint } from "./reading.ts";
 
 const noParagraphs: readonly DocumentParagraph[] = [];
@@ -285,7 +287,9 @@ export function PdfSplitStage({
   point,
   target,
   altPeek,
+  dragScroll,
   onPoint,
+  onJumpPage,
   actions,
   onTranslate,
   onScan,
@@ -298,7 +302,9 @@ export function PdfSplitStage({
   point: ReadingPoint;
   target: ReadingPoint;
   altPeek: boolean;
+  dragScroll: boolean;
   onPoint: (point: ReadingPoint) => void;
+  onJumpPage: (page: number) => void;
   actions: ReaderActions;
   onTranslate: () => void;
   onScan?: (page: number) => void;
@@ -313,6 +319,8 @@ export function PdfSplitStage({
   const [previewOpen, setPreviewOpen] = useState(false);
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
+  useDragScroll(left, dragScroll);
+  useDragScroll(right, dragScroll);
   const hoverTimer = useRef<number | undefined>(undefined);
   const leaveTimer = useRef<number | undefined>(undefined);
   const frame = useRef(0);
@@ -665,6 +673,12 @@ export function PdfSplitStage({
       </SourceText>
     );
   };
+  const scrubScroll = useCallback((ratio: number) => {
+    const pane = left.current;
+    if (!pane) return;
+    const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
+    pane.scrollTop = ratio * maxScroll;
+  }, []);
   const currentParagraphs = pages.get(point.page) ?? noParagraphs;
   const previewVisible = !split && (previewOpen || altPeek);
   const currentPeek =
@@ -674,7 +688,7 @@ export function PdfSplitStage({
     <div className={`dr-pdf-stage ${split ? "is-split" : "is-single"}`}>
       <div
         ref={left}
-        className="dr-pdf-scroll"
+        className={`dr-pdf-scroll ${!split && doc.totalPages > 1 ? "has-scrubber" : ""}`}
         role="region"
         tabIndex={0}
         aria-label="原版 PDF"
@@ -717,7 +731,7 @@ export function PdfSplitStage({
 
       {split && (
         <div
-          className="dr-split-trans"
+          className={`dr-split-trans ${doc.totalPages > 1 ? "has-scrubber" : ""}`}
           data-windowed={windowed || undefined}
           ref={right}
           role="region"
@@ -827,6 +841,17 @@ export function PdfSplitStage({
             <ParagraphActions paragraph={currentPeek} actions={actions} />
           </footer>
         </aside>
+      )}
+      {pdf && doc.totalPages > 1 && (
+        <PageScrubber
+          mode="pages"
+          current={point.page}
+          total={doc.totalPages}
+          unitLabel="页"
+          sections={doc.sections}
+          onJump={onJumpPage}
+          onScrubScroll={scrubScroll}
+        />
       )}
     </div>
   );

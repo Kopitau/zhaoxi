@@ -1336,7 +1336,7 @@ html[data-theme="dark"] .dr-root,
   align-items: center;
   gap: 7px;
   bottom: 18px;
-  right: 20px;
+  right: 26px;
   z-index: 2;
   padding: 8px 14px;
   border-radius: 18px;
@@ -1536,23 +1536,24 @@ html[data-theme="dark"] .dr-root,
   border-left: 2px solid var(--brand);
 }
 
-/* Reflow: a quiet 680px text measure, with notes confined to the free margin. */
+/* Reflow: a calm, cohesive reading column, with notes confined to the free margin. */
 .torto-stage {
   flex: 1;
   min-width: 0;
   min-height: 0;
+  position: relative;
   container: reading / inline-size;
 }
 .torto-scroll {
   height: 100%;
   overflow: auto;
   overflow-x: hidden;
-  padding: clamp(50px, 12vh, 116px) 36px 43vh;
+  padding: clamp(28px, 5.5vh, 64px) 36px 36vh;
   overflow-anchor: none;
 }
 .torto-canvas {
   position: relative;
-  max-width: 680px;
+  max-width: 720px;
   margin: 0 auto;
   overflow-wrap: anywhere;
 }
@@ -1563,21 +1564,44 @@ html[data-theme="dark"] .dr-root,
   line-height: 1.4;
   letter-spacing: -0.012em;
   font-weight: 650;
-  margin: 36px 0 15px;
+  margin: 26px 0 10px;
 }
 .torto-doc-title,
 .torto-heading:first-child {
-  margin: 0 0 36px;
-  font-size: calc(29px * var(--dr-zoom));
+  margin: 0 0 24px;
+  font-size: calc(28px * var(--dr-zoom));
   line-height: 1.33;
 }
 .torto-unit {
   position: relative;
-  padding: 4px 12px;
-  margin: 0 -12px 14px;
+  padding: 3px 12px;
+  margin: 0 -12px 9px;
   font: var(--body-size)/var(--dr-lines) var(--prose-font);
   color: var(--ink);
   letter-spacing: 0.008em;
+}
+.torto-unit[data-list-item="true"] {
+  margin-bottom: 3px;
+  padding-block: 2px;
+}
+.torto-unit[data-list-item="true"]:not(:has(+ [data-list-item="true"])) {
+  margin-bottom: 10px;
+}
+.torto-unit[data-formula="true"] {
+  margin-block: 5px 10px;
+  padding-block: 4px;
+}
+.torto-unit[data-table="true"] {
+  margin-block: 10px 14px;
+}
+.torto-formula-fallback {
+  padding: 6px 14px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--soft) 55%, transparent);
+  text-align: center;
+}
+.torto-formula-fallback .torto-prose {
+  text-indent: 0;
 }
 .torto-unit,
 .torto-heading {
@@ -1587,7 +1611,7 @@ html[data-theme="dark"] .dr-root,
 }
 .dim-neighbors .torto-unit:not(.is-focused, :hover, :focus-within),
 .dim-neighbors .torto-heading:not(:first-child, .is-focused, :hover) {
-  color: color-mix(in srgb, var(--ink) 69%, var(--paper));
+  color: color-mix(in srgb, var(--ink) 82%, var(--paper));
 }
 .torto-prose,
 .torto-prose-sub {
@@ -2402,7 +2426,26 @@ html[data-theme="dark"] .dr-root,
   margin: 4px auto;
   cursor: zoom-in;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: 5px;
+  background: #fff;
+}
+.dr-excerpt[data-excerpt-kind="table"] .dr-excerpt-paper,
+.dr-excerpt[data-excerpt-kind="figure"] .dr-excerpt-paper {
+  border: 1px solid color-mix(in srgb, var(--rule) 90%, transparent);
+  box-shadow: 0 1px 4px #1429200c;
+  margin: 6px auto 8px;
+}
+.theme-dark .dr-excerpt-paper {
+  background: #232426;
+}
+:is(.theme-light, .theme-sepia) .dr-excerpt[data-excerpt-kind="formula"] .dr-excerpt-paper {
+  background: transparent;
+  mix-blend-mode: multiply;
+}
+.dr-excerpt[data-excerpt-kind="formula"] .dr-table-caption {
+  font-size: 0.88em;
+  color: var(--subtle);
+  text-align: center;
 }
 
 .dr-source-block {
@@ -2584,4 +2627,119 @@ html[data-desktop="windows"] .dr-root .cover-book-title {
 }
 html[data-desktop="windows"] .dr-reader-full:not(.font-sans) {
   --prose-font: Georgia, "Noto Serif SC Variable", "Microsoft YaHei", serif;
+}
+
+/* Draggable vertical quick-scrubber rail and mouse drag-to-scroll support */
+.has-scrubber::-webkit-scrollbar:vertical {
+  width: 0;
+}
+.dr-scrubber {
+  position: absolute;
+  top: 8px;
+  right: 2px;
+  bottom: 8px;
+  width: 18px;
+  z-index: 4;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.dr-scrubber-rail {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  right: 6px;
+  width: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 11%, transparent);
+  transition:
+    width 0.14s ease,
+    right 0.14s ease,
+    background-color 0.14s ease;
+}
+.dr-scrubber:is(.is-hover, .is-dragging, :focus-within) .dr-scrubber-rail {
+  width: 7px;
+  right: 4px;
+  background: color-mix(in srgb, var(--ink) 17%, transparent);
+}
+.dr-scrubber-thumb {
+  position: absolute;
+  right: 5px;
+  width: 6px;
+  min-height: 34px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand) 60%, transparent);
+  cursor: grab;
+  transition:
+    width 0.14s ease,
+    right 0.14s ease,
+    background-color 0.14s ease;
+}
+.dr-scrubber:is(.is-hover, .is-dragging, :focus-within) .dr-scrubber-thumb {
+  width: 9px;
+  right: 3px;
+  background: var(--brand);
+}
+.dr-scrubber.is-dragging .dr-scrubber-thumb {
+  cursor: grabbing;
+}
+.dr-scrubber-thumb:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.dr-scrubber-pill {
+  position: absolute;
+  right: 24px;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 240px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--sheet);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  box-shadow: var(--shade);
+  font: 12px/1.35 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.dr-scrubber-pill strong {
+  color: var(--brand);
+  font-weight: 600;
+}
+.dr-scrubber-pill span {
+  color: var(--subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dr-drag-mode {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.dr-drag-mode .dr-excerpt-paper {
+  cursor: grab;
+}
+.dr-drag-mode .dr-pdf-text :is(span, br) {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.is-dragging-scroll,
+.is-dragging-scroll * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+@media (max-width: 460px) {
+  .dr-drag-toggle {
+    display: none !important;
+  }
+  .dr-scrubber {
+    width: 14px;
+  }
 }

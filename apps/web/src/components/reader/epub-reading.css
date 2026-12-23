@@ -221,13 +221,13 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.dr-reader-full[data-margin="narrow"] .torto-scroll.has-chapters {
-  padding-inline: clamp(16px, 2.5cqw, 26px);
+.dr-reader-full[data-margin="narrow"] .torto-scroll {
+  padding-inline: clamp(16px, 2.5cqw, 30px);
 }
 .dr-reader-full[data-margin="narrow"] .torto-canvas {
-  max-width: 820px;
+  max-width: 860px;
 }
-.dr-reader-full[data-margin="wide"] .torto-scroll.has-chapters {
+.dr-reader-full[data-margin="wide"] .torto-scroll {
   padding-inline: clamp(32px, 10cqw, 112px);
 }
 .dr-reader-full[data-margin="wide"] .torto-canvas {

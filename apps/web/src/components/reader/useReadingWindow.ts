@@ -13,9 +13,9 @@ function findAnchor(canvas: HTMLElement, anchor: string) {
   );
 }
 
-/** Render a bounded slice of large chapters, using a shared paragraph's actual
+/** Render a bounded slice of large chapters or multi-page PDFs, using a shared paragraph's actual
  * on-screen position to bridge successive windows. Explicit jumps are independent
- * of scrolling so a saved bookmark can land directly in a distant chapter. */
+ * of scrolling so a saved bookmark can land directly in a distant chapter or page. */
 export function useReadingWindow(
   paragraphs: readonly DocumentParagraph[],
   chapter: number | undefined,
@@ -29,10 +29,14 @@ export function useReadingWindow(
   const saved = useRef<{ element: HTMLElement; top: number } | null>(null);
   const pending = useRef<{ target: ReadingPoint; anchor: string; top: number } | null>(null);
   const byAnchor = useMemo(() => new Map(paragraphs.map((p, i) => [p.anchor, i])), [paragraphs]);
-  const virtual = chapter !== undefined && paragraphs.length > WINDOW;
+  const virtual = paragraphs.length > WINDOW && (chapter !== undefined || paragraphs.length > 360);
   const limit = virtual ? paragraphs.length - WINDOW : 0;
   const centerAt = (index: number) => Math.min(limit, Math.max(0, index - WINDOW / 2));
-  const [range, setRange] = useState<{ target: ReadingPoint; chapter: number; start: number } | null>(null);
+  const [range, setRange] = useState<{
+    target: ReadingPoint;
+    chapter: number | undefined;
+    start: number;
+  } | null>(null);
   const start =
     range?.target === target && range.chapter === chapter
       ? Math.min(limit, range.start)
@@ -80,7 +84,7 @@ export function useReadingWindow(
     }
     const element = target.anchor && findAnchor(canvas, target.anchor);
     if (!element) {
-      if (chapter !== undefined) move(viewport, 0);
+      if (chapter !== undefined || !target.anchor) move(viewport, 0);
       remember(null);
       return;
     }
@@ -99,7 +103,7 @@ export function useReadingWindow(
     remember(marker);
   }, [target, chapter, start, move, remember]);
 
-  // Image components notify before paint. ResizeObserver also covers font and viewport changes.
+  // Image and PDF excerpt components notify before paint. ResizeObserver also covers font and viewport changes.
   const stabilize = useCallback(() => {
     const marker = saved.current;
     const viewport = scroll.current;
@@ -112,7 +116,7 @@ export function useReadingWindow(
   }, [move]);
   useLayoutEffect(() => {
     const canvas = article.current;
-    if (chapter === undefined || !canvas) return;
+    if (!canvas) return;
     const observer = new ResizeObserver(stabilize);
     for (const item of canvas.children) observer.observe(item);
     return () => observer.disconnect();
@@ -148,7 +152,7 @@ export function useReadingWindow(
         index = Math.min(paragraphs.length - 1, Math.max(0, Number(spacer) + offset));
       } else if (virtual && element === canvas.firstElementChild && start > 0) index = 0;
       if (index === undefined) return;
-      if (chapter === 0 && viewport.scrollHeight > viewport.clientHeight) {
+      if ((chapter === 0 || chapter === undefined) && viewport.scrollHeight > viewport.clientHeight) {
         if (viewport.scrollTop < 1 && !start) index = 0;
         else if (
           viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1 &&
@@ -159,7 +163,7 @@ export function useReadingWindow(
       const paragraph = paragraphs[index];
       if (!paragraph) return;
       remember(element);
-      if (virtual && chapter !== undefined && (index < start + EDGE || index >= end - EDGE)) {
+      if (virtual && (index < start + EDGE || index >= end - EDGE)) {
         const next = centerAt(index);
         if (next !== start) {
           pending.current = {

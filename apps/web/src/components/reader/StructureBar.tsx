@@ -14,6 +14,7 @@ import {
   FileText,
   Focus,
   GraduationCap,
+  Hand,
   HelpCircle,
   Languages,
   List,
@@ -171,6 +172,8 @@ export function StructureBar({
   onDepth,
   sentenceSplit,
   onSentenceSplit,
+  dragScroll,
+  onToggleDragScroll,
   returnLabel = "书库",
   marginOpen,
   hasCards,
@@ -210,6 +213,8 @@ export function StructureBar({
   onDepth: (depth: ReadingDepth) => void;
   sentenceSplit: boolean;
   onSentenceSplit: () => void;
+  dragScroll: boolean;
+  onToggleDragScroll: () => void;
   marginOpen: boolean;
   hasCards: boolean;
   onToggleMargin: () => void;
@@ -448,6 +453,20 @@ export function StructureBar({
         >
           {analyzing ? <LoaderCircle size={14} className="dr-spin" /> : <Sparkles size={14} />}
           <span>{analyzing ? "精读中" : "AI 精读"}</span>
+        </button>
+        <button
+          type="button"
+          className="dr-icon dr-drag-toggle"
+          aria-pressed={dragScroll}
+          aria-label="鼠标拖拽滚动"
+          title={
+            dragScroll
+              ? "已锁定全局拖拽（点击恢复水平划词）"
+              : "锁定任意方向拖拽（页面默认支持直接上下拖动，水平拖动可划词）"
+          }
+          onClick={onToggleDragScroll}
+        >
+          <Hand size={15} />
         </button>
         <button
           type="button"
@@ -833,6 +852,18 @@ export function StructureBar({
               ]}
             />
           )}
+          {mode === "torto_focus" && (
+            <Choice<ReaderSettings["margin"]>
+              label="页边距"
+              value={settings.margin}
+              onSelect={(margin) => onSettings({ margin })}
+              options={[
+                { id: "narrow", title: "窄" },
+                { id: "regular", title: "适中" },
+                { id: "wide", title: "宽" },
+              ]}
+            />
+          )}
           {book && mode === "torto_focus" && (
             <>
               <Choice<ReaderSettings["bookFlow"]>
@@ -842,16 +873,6 @@ export function StructureBar({
                 options={[
                   { id: "chapter", title: "按章" },
                   { id: "continuous", title: "连续" },
-                ]}
-              />
-              <Choice<ReaderSettings["margin"]>
-                label="页边距"
-                value={settings.margin}
-                onSelect={(margin) => onSettings({ margin })}
-                options={[
-                  { id: "narrow", title: "窄" },
-                  { id: "regular", title: "适中" },
-                  { id: "wide", title: "宽" },
                 ]}
               />
               <button
@@ -907,6 +928,18 @@ export function StructureBar({
               </button>
             </>
           )}
+          <button
+            type="button"
+            className="dr-command"
+            aria-pressed={dragScroll}
+            onClick={() => {
+              onToggleDragScroll();
+              setPopup(null);
+            }}
+          >
+            <Hand size={15} />
+            鼠标拖拽滚动 {dragScroll && <Check size={15} />}
+          </button>
           {hasCards && mode !== "pdf_split" && (
             <button
               type="button"

@@ -4,20 +4,24 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import type { DocumentParagraph, DocumentView } from "../../api.ts";
 import { usePdfDocument } from "./PdfDocument.tsx";
+import type { PdfFormulaGroup } from "./pdfFormulas.ts";
 import { PdfPage } from "./PdfPage.tsx";
+import type { PdfRect } from "./pdfPageRegions.ts";
 import { pdfExcerptRect } from "./pdfText.ts";
 import type { PdfTable } from "./pdfTables.ts";
 import { ReaderDialog } from "./ReaderDialog.tsx";
 
-function sourceLabel(p: DocumentParagraph) {
+export function sourceLabel(p: DocumentParagraph) {
   const text = p.original;
-  if (/^(?:Fig(?:ure)?\.?|Tab(?:le)?\.?|图|表)\s*[A-Z]?\d+\b/iu.test(text)) return "图表";
+  if (/^(?:Fig(?:ure)?\.?|Tab(?:le)?\.?|图|表)\s*[A-Z]?\d+(?:\.\d+)*\b/iu.test(text)) return "图表";
   if (/(?:\$\$|\\\[)/u.test(text)) return null;
   if (p.kind === "formula") return "公式";
   if (
     text.length < 190 &&
-    /[=∫∏∑≔≈≥≤]/u.test(text) &&
-    /[ϕα-ωΑ-Ωˆ∗′∣⊤]|[(]\d{1,3}[)]$|\b(?:arg max|arg min|exp|sin|log)\b/u.test(text)
+    /[=∫∏∑≔≈≥≤∂∇∝≡]/u.test(text) &&
+    /[ϕφθλμσπα-ωΑ-Ωˆ∗′∣⊤]|[(]\d{1,3}(?:\.\d+)?[)]$|\b(?:arg\s*max|arg\s*min|exp|sin|cos|log|ln|lim|sqrt)\b/iu.test(
+      text,
+    )
   ) {
     return "公式";
   }
@@ -156,30 +160,95 @@ export function SourceText({
   children,
   displayOriginal,
   table,
+  formula,
+  before,
+  after,
+  showFigureCrop,
+  onResize,
   renderCaption,
 }: {
   table?: PdfTable;
+  formula?: PdfFormulaGroup;
+  before?: string;
+  after?: string;
+  showFigureCrop?: boolean;
+  onResize?: () => void;
   renderCaption: (text: string) => ReactNode;
   paragraph: DocumentParagraph;
   onOpen?: (paragraph: DocumentParagraph) => void;
   children: ReactNode;
   displayOriginal: boolean;
 }) {
-  const label = table ? "表格" : onOpen ? sourceLabel(paragraph) : null;
+  const detected = onOpen ? sourceLabel(paragraph) : null;
+  const label = table ? "表格" : formula ? "公式" : detected;
   if (!onOpen || !label) return children;
-  if (label === "表格" || (displayOriginal && paragraph.kind === "formula")) {
+
+  if (label === "表格") {
     return (
       <PdfExcerpt
+        kind="table"
         paragraph={paragraph}
         onOpen={onOpen}
         label={label}
         original={table?.original ?? paragraph.original}
+        rows={table?.rows.map((r) => r.original)}
+        explicitRect={table?.rect}
+        before={before}
+        after={after}
+        onResize={onResize}
         caption={table?.translatedCaption && !displayOriginal ? renderCaption(table.translatedCaption) : null}
       >
         {children}
       </PdfExcerpt>
     );
   }
+
+  if (label === "公式" && !/(?:\$\$|\\\[)/u.test(formula?.original ?? paragraph.original)) {
+    const formulaText = formula?.original ?? paragraph.original;
+    const translatedNote =
+      !displayOriginal &&
+      (formula?.translation || paragraph.translation) &&
+      /\p{Script=Han}/u.test(formula?.translation || paragraph.translation) &&
+      (formula?.translation || paragraph.translation).trim() !== formulaText.trim()
+        ? renderCaption(formula?.translation || paragraph.translation)
+        : null;
+    return (
+      <PdfExcerpt
+        kind="formula"
+        paragraph={paragraph}
+        onOpen={onOpen}
+        label={label}
+        original={formulaText}
+        rows={formula ? formula.rows.map((r) => r.original) : [paragraph.original]}
+        before={before}
+        after={after}
+        onResize={onResize}
+        caption={translatedNote}
+      >
+        {children}
+      </PdfExcerpt>
+    );
+  }
+
+  if (label === "图表" && showFigureCrop) {
+    return (
+      <PdfExcerpt
+        kind="figure"
+        paragraph={paragraph}
+        onOpen={onOpen}
+        label={label}
+        original={paragraph.original}
+        before={before}
+        after={after}
+        onResize={onResize}
+        keepChildrenWithImage
+        caption={null}
+      >
+        {children}
+      </PdfExcerpt>
+    );
+  }
+
   return (
     <div className="dr-source-block">
       <SourceControls paragraph={paragraph} label={label} onOpen={onOpen} />
@@ -189,14 +258,28 @@ export function SourceText({
 }
 
 function PdfExcerpt({
+  kind,
   paragraph,
   onOpen,
   children,
   label,
   caption,
   original,
+  rows,
+  explicitRect,
+  before,
+  after,
+  keepChildrenWithImage,
+  onResize,
 }: {
+  kind: "table" | "formula" | "figure";
   original: string;
+  rows?: readonly string[];
+  explicitRect?: PdfRect;
+  before?: string;
+  after?: string;
+  keepChildrenWithImage?: boolean;
+  onResize?: () => void;
   paragraph: DocumentParagraph;
   label: string;
   caption: ReactNode;
@@ -209,10 +292,17 @@ function PdfExcerpt({
   const [visible, setVisible] = useState(false);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [text, setText] = useState(false);
+  const onResizeRef = useRef(onResize);
+  onResizeRef.current = onResize;
+
+  const rowsKey = rows?.join("\0") ?? original;
+  const rectKey = explicitRect
+    ? `${explicitRect.x},${explicitRect.y},${explicitRect.width},${explicitRect.height}`
+    : "";
 
   useEffect(() => {
     const observer = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting), {
-      rootMargin: "320px 0px",
+      rootMargin: "600px 0px",
     });
     observer.observe(container.current!);
     return () => observer.disconnect();
@@ -226,13 +316,23 @@ function PdfExcerpt({
     const render = async () => {
       const page = await pdf.getPage(paragraph.physicalPage);
       if (cancelled) return;
-      const bounds = await pdfExcerptRect(page, { original });
+      const bounds = await pdfExcerptRect(
+        page,
+        { original },
+        {
+          kind,
+          rows,
+          explicitRect,
+          before,
+          after,
+        },
+      );
       if (cancelled) return;
-      if (!bounds) {
+      if (!bounds || bounds.width < 4 || bounds.height < 4) {
         setSize(null);
         return;
       }
-      const scale = Math.min(3.5, 1700 / bounds.width, 1500 / bounds.height);
+      const scale = Math.min(3.5, 1800 / bounds.width, 1600 / bounds.height);
       surface.width = Math.ceil(bounds.width * scale);
       surface.height = Math.ceil(bounds.height * scale);
       task = page.render({
@@ -241,7 +341,10 @@ function PdfExcerpt({
         transform: [scale, 0, 0, scale, -bounds.x * scale, -bounds.y * scale],
       });
       await task.promise;
-      if (!cancelled) setSize({ width: bounds.width, height: bounds.height });
+      if (!cancelled) {
+        setSize({ width: bounds.width, height: bounds.height });
+        onResizeRef.current?.();
+      }
     };
     void render().catch(() => {
       if (!cancelled) setSize(null);
@@ -252,16 +355,18 @@ function PdfExcerpt({
       surface.width = 0;
       surface.height = 0;
     };
-  }, [pdf, visible, paragraph.anchor, paragraph.physicalPage, original]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdf, visible, kind, paragraph.anchor, paragraph.physicalPage, original, rowsKey, rectKey, before, after]);
 
+  const widthFactor = kind === "formula" ? 1.72 : 1.85;
   return (
-    <div className="dr-excerpt dr-source-block" ref={container}>
+    <div className="dr-excerpt dr-source-block" data-excerpt-kind={kind} ref={container}>
       <SourceControls
         paragraph={paragraph}
         label={label}
         onOpen={onOpen}
         expanded={text}
-        onToggle={size ? () => setText((value) => !value) : undefined}
+        onToggle={size && !keepChildrenWithImage ? () => setText((value) => !value) : undefined}
       />
       <button
         type="button"
@@ -277,7 +382,7 @@ function PdfExcerpt({
           size
             ? {
                 aspectRatio: `${size.width} / ${size.height}`,
-                width: `min(100%, calc(${size.width * 1.85}px * var(--dr-zoom)))`,
+                width: `min(100%, calc(${size.width * widthFactor}px * var(--dr-zoom)))`,
               }
             : undefined
         }
@@ -285,7 +390,7 @@ function PdfExcerpt({
         <canvas ref={canvas} width={0} height={0} className="dr-pdf-canvas" aria-label={original} />
       </button>
       {size && caption && !text && <p className="dr-table-caption">{caption}</p>}
-      {(!size || text) && children}
+      {(keepChildrenWithImage || !size || text) && children}
     </div>
   );
 }
