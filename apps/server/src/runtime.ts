@@ -78,7 +78,7 @@ export function createWagentRuntime(options: WagentRuntimeOptions = {}): WagentR
   const configPath = path.join(configRoot, "config.json");
   fs.mkdirSync(libraryDir, { recursive: true, mode: 0o700 });
   const dbPath = path.join(libraryDir, "library.sqlite");
-  const db = openLibraryDatabase({ dbPath });
+  const db = openLibraryDatabase({ dbPath, isWindows: process.platform === "win32" });
   const modelRouter =
     options.modelRouter ??
     new ModelRouter({

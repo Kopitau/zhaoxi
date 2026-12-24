@@ -14,6 +14,7 @@ import {
   type LibraryEntryKind,
 } from "../types.ts";
 import { normalizeLibraryUrl } from "../validation.ts";
+import { replaceMathMlInHtml } from "./mathmlToLatex.ts";
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 const DEFAULT_MAX_REDIRECTS = 5;
@@ -762,16 +763,15 @@ function extractMetaContent(html: string, attrValue: string): string | null {
 }
 
 function htmlFragmentToCleanText(fragment: string): string {
-  const stripped = fragment
-    .replace(/<!--[\s\S]*?-->/gu, " ")
-    // Convert LaTeXML / MathML formulas with embedded TeX annotations into `$...$` so DeepRead renders clean math.
-    .replace(
-      /<math\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<annotation\b[^>]*encoding\s*=\s*["']application\/x-tex["'][^>]*>([\s\S]*?)<\/annotation>[\s\S]*?<\/math>/giu,
-      (_, tex: string) => {
-        const cleanedTex = decodeHtmlEntities(tex).replace(/\s+/gu, " ").trim();
-        return cleanedTex ? ` $${cleanedTex}$ ` : " ";
-      },
-    )
+  const withoutComments = fragment.replace(/<!--[\s\S]*?-->/gu, " ");
+  // Convert LaTeXML / MathML formulas (both TeX annotations and pure Presentation MathML) into LaTeX so DeepRead renders clean math.
+  const withMath = replaceMathMlInHtml(withoutComments, ({ latex, display }) => {
+    const cleaned = latex.replace(/\s+/gu, " ").trim();
+    if (!cleaned) return " ";
+    const escaped = cleaned.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
+    return display ? `\n\n$$${escaped}$$\n\n` : ` $${escaped}$ `;
+  });
+  const stripped = withMath
     .replace(
       /<(script|style|noscript|svg|iframe|template|nav|header|footer|aside|form)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/\1>/giu,
       " ",

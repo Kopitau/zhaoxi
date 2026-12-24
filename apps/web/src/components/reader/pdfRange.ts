@@ -25,8 +25,14 @@ function waitForRetry(ms: number, signal: AbortSignal) {
   });
 }
 
-async function fetchWithNetworkRetry(url: string, begin: number, end: number, signal: AbortSignal) {
-  const retryDelays = [120, 320];
+async function fetchWithNetworkRetry(
+  url: string,
+  begin: number,
+  end: number,
+  signal: AbortSignal,
+  lowPriority?: boolean,
+) {
+  const retryDelays = lowPriority ? [120] : [120, 320];
   let attempt = 0;
   for (;;) {
     signal.throwIfAborted();
@@ -34,6 +40,7 @@ async function fetchWithNetworkRetry(url: string, begin: number, end: number, si
       return await fetch(url, {
         headers: { Range: `bytes=${begin}-${end - 1}` },
         signal,
+        ...(lowPriority ? ({ priority: "low" } as RequestInit) : {}),
       });
     } catch (error) {
       if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
@@ -56,6 +63,7 @@ export async function fetchPdfRange(
   end: number,
   signal: AbortSignal,
   total?: number,
+  options?: { lowPriority?: boolean },
 ) {
   signal.throwIfAborted();
   if (
@@ -66,7 +74,7 @@ export async function fetchPdfRange(
     (total !== undefined && end > total)
   )
     throw Error("PDF 读取范围无效。");
-  const response = await fetchWithNetworkRetry(url, begin, end, signal);
+  const response = await fetchWithNetworkRetry(url, begin, end, signal, options?.lowPriority);
   if (!response.ok) throw Error(`PDF 读取失败（HTTP ${response.status}）。`);
   // Some local preview handlers only implement a full response. Accept it
   // at startup only; later ranges may never be spliced into a different file.

@@ -17,9 +17,11 @@ interface CoverJob {
   running: boolean;
 }
 
-const MAX_CONCURRENT = 2;
-const MAX_CACHED = 36;
+const MAX_CONCURRENT = 1;
+const MAX_CACHED = 48;
+const COVER_TIMEOUT_MS = 8_000;
 const previews = new Map<string, string>();
+const failedKeys = new Set<string>();
 const jobs = new Map<string, CoverJob>();
 let running = 0;
 
@@ -57,6 +59,9 @@ async function renderCover({ id, controller, epub }: CoverJob) {
     render?.cancel();
     closing ??= task.destroy();
   };
+  const timeout = window.setTimeout(() => {
+    if (!signal.aborted) controller.abort(new Error("Cover render timeout"));
+  }, COVER_TIMEOUT_MS);
   signal.addEventListener("abort", release, { once: true });
   try {
     const pdf = await task.promise;
@@ -73,10 +78,12 @@ async function renderCover({ id, controller, epub }: CoverJob) {
     signal.throwIfAborted();
     return canvas.toDataURL("image/jpeg", 0.92);
   } finally {
+    window.clearTimeout(timeout);
     signal.removeEventListener("abort", release);
     canvas.width = canvas.height = 0;
     release();
-    await closing;
+    // Never let a stalled PDF.js worker cleanup wedge the cover queue forever.
+    await Promise.race([closing, new Promise<void>((resolve) => window.setTimeout(resolve, 1200))]);
   }
 }
 
@@ -94,7 +101,12 @@ function schedule() {
         for (const listener of job.listeners) listener(image);
       })
       .catch(() => {
-        // Password-protected or damaged documents keep their typeset covers.
+        // Password-protected, non-linearized bloated, or damaged documents keep their typeset covers
+        // without repeatedly hammering the local HTTP connection pool on every shelf redraw.
+        if (job.listeners.size > 0) {
+          failedKeys.add(job.key);
+          if (failedKeys.size > 128) failedKeys.delete(failedKeys.values().next().value!);
+        }
       })
       .finally(() => {
         running--;
@@ -112,6 +124,7 @@ function subscribe(id: string, key: string, epub: boolean, listener: Listener) {
     listener(cached);
     return;
   }
+  if (failedKeys.has(key)) return;
 
   // The same volume can appear in the continue-reading row and in the collection.
   const job = jobs.get(key) ?? {
@@ -159,7 +172,9 @@ function imprint(entry: LibrarySummary) {
 export function DocumentCover({ entry }: { entry: LibrarySummary }) {
   const host = useRef<HTMLSpanElement>(null);
   const [cover, setCover] = useState<{ key: string; image: string } | null>(null);
-  const key = `${entry.id}:${entry.revision ?? entry.updatedAt}`;
+  // Metadata edits (role/title/tags/note) bump entry.revision without changing the underlying
+  // PDF/EPUB binary. Key the cover cache by binary identity so role toggles never re-download the file.
+  const key = `${entry.id}:${entry.kind}:${entry.pageCount}:${entry.hasLocalPdf ? 1 : 0}`;
   const { id, hasLocalPdf } = entry;
   const epub = entry.kind === "epub" && entry.pageCount > 0;
   const isBook = resolveEntryRole(entry) === "book";

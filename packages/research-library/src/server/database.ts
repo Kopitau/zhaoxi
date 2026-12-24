@@ -796,6 +796,8 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
     const resources = createResourceStore(db);
     const jobs = createJobStore(db, (fn) => runInImmediateTransaction(db, fn));
     db.exec("CREATE INDEX IF NOT EXISTS idx_intel_items_library ON intel_items(saved_entry_id) WHERE saved_entry_id IS NOT NULL");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_library_idempotency_entry ON library_idempotency(entry_id)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_library_feed_seen_entry ON library_feed_seen(entry_id) WHERE entry_id IS NOT NULL");
     db.exec(`CREATE INDEX IF NOT EXISTS idx_reading_personal ON reading_paragraphs(entry_id)
       WHERE ${PERSONAL_ANNOTATION}`);
     const ftsEnabled = options.forceDisableFts ? false : setupFts(db);
@@ -855,6 +857,14 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
       UPDATE entries
       SET title = ?, url = ?, body = ?, note = ?, tags_json = ?,
           updated_at = ?, revision = revision + 1
+      WHERE id = ? AND revision = ?
+    `);
+
+    // Tags-only updates (such as toggling book/paper role or categories) skip
+    // title/url/body/note in SET so SQLite's FTS5 trigram trigger never re-indexes the book body.
+    const updateEntryTagsOnlyStmt = db.prepare(`
+      UPDATE entries
+      SET tags_json = ?, updated_at = ?, revision = revision + 1
       WHERE id = ? AND revision = ?
     `);
 
@@ -1457,16 +1467,23 @@ export function openLibraryDatabase(options: OpenLibraryDatabaseOptions): Librar
               "DELETE FROM reading_insights WHERE entry_id=? AND kind IN ('skim5','quiz5','figure_guides')",
             ).run(id);
           }
-          const result = updateEntryStmt.run(
-            finalTitle,
-            finalUrl,
-            finalBody,
-            finalNote,
-            finalTagsJson,
-            timestamp,
-            id,
-            expectedRevision,
-          );
+          const ftsColumnsChanged =
+            finalTitle !== current.title ||
+            finalUrl !== current.url ||
+            finalBody !== current.body ||
+            finalNote !== current.note;
+          const result = ftsColumnsChanged
+            ? updateEntryStmt.run(
+                finalTitle,
+                finalUrl,
+                finalBody,
+                finalNote,
+                finalTagsJson,
+                timestamp,
+                id,
+                expectedRevision,
+              )
+            : updateEntryTagsOnlyStmt.run(finalTagsJson, timestamp, id, expectedRevision);
           if (result.changes === 0) {
             const latest = selectEntryByIdStmt.get(id) as EntryRow | undefined;
             if (!latest) throw new LibraryNotFoundError(id);

@@ -31,6 +31,12 @@ export {
 export { fetchFeedItems, parseFeedXml } from "./feeds.ts";
 export { searchImaKnowledgeBase, type ImaSearchOptions } from "./imaClient.ts";
 export {
+  decodeMathEntities,
+  mathMlToLatex,
+  replaceMathMlInHtml,
+  type ExtractedMathMl,
+} from "./mathmlToLatex.ts";
+export {
   extractPdfPagesFromFile,
   resolvePdfjsAssetLocations,
   type ExtractPdfPagesOptions,

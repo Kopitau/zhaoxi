@@ -660,7 +660,7 @@ export function LibraryShelf({
     setError("");
     setModalError("");
     try {
-      const { entry: detail } = await wagentApi.getDocumentView(entry.id);
+      const { entry: detail } = await wagentApi.getEntryMeta(entry.id);
       setEditing({
         entry: { ...entry, tags: detail.tags, revision: detail.revision ?? entry.revision },
         title: detail.title,
@@ -680,12 +680,23 @@ export function LibraryShelf({
     setBusy("正在更新类型…");
     setError("");
     try {
-      await wagentApi.updateEntry(entry.id, {
+      const { entry: updated } = await wagentApi.updateEntry(entry.id, {
         role,
         expectedRevision: entry.revision,
       });
+      setEntries((current) =>
+        current.map((item) =>
+          item.id === entry.id
+            ? {
+                ...item,
+                tags: updated.tags,
+                revision: updated.revision ?? (item.revision ? item.revision + 1 : undefined),
+                updatedAt: updated.updatedAt ?? item.updatedAt,
+              }
+            : item,
+        ),
+      );
       setDelivered(`已将《${shortBookTitle(entry.title)}》设为${CONTENT_ROLE_LABELS[role]}`);
-      setRevision((value) => value + 1);
     } catch (cause) {
       setError(displayError(cause));
     } finally {
@@ -699,15 +710,29 @@ export function LibraryShelf({
     setModalError("");
     try {
       const tags = mergeCategoryTags(editing.entry.tags, editing.tags, editing.role);
-      await wagentApi.updateEntry(editing.entry.id, {
+      const { entry: updated } = await wagentApi.updateEntry(editing.entry.id, {
         title: editing.title.trim(),
         tags,
         role: editing.role,
         note: editing.note,
         expectedRevision: editing.entry.revision,
       });
+      const notePreview = editing.note.trim().slice(0, 240);
+      setEntries((current) =>
+        current.map((item) =>
+          item.id === editing.entry.id
+            ? {
+                ...item,
+                title: updated.title ?? editing.title.trim(),
+                tags: updated.tags ?? tags,
+                notePreview,
+                revision: updated.revision ?? (item.revision ? item.revision + 1 : undefined),
+                updatedAt: updated.updatedAt ?? item.updatedAt,
+              }
+            : item,
+        ),
+      );
       setEditing(null);
-      setRevision((value) => value + 1);
     } catch (cause) {
       setModalError(displayError(cause));
     } finally {
@@ -731,7 +756,6 @@ export function LibraryShelf({
       await wagentApi.deleteEntry(entry.id, entry.revision);
       setEntries((current) => current.filter((item) => item.id !== entry.id));
       setRemoving(null);
-      setRevision((value) => value + 1);
     } catch (cause) {
       setModalError(displayError(cause));
     } finally {

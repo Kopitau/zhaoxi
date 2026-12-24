@@ -6,7 +6,9 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url,
 ).toString();
 
-const MAX_CONCURRENT_RANGES = 4;
+const MAX_CONCURRENT_RANGES = 3;
+const MAX_COVER_CONCURRENT_RANGES = 1;
+const MAX_COVER_RANGE_REQUESTS = 16;
 
 // PDF.js's URL reader can abort an outstanding native stream without observing
 // its cancellation promise. Own the local GETs through its public range API so
@@ -20,6 +22,7 @@ export function localPdf(
 ) {
   const controller = new AbortController();
   const { signal } = controller;
+  const maxConcurrent = options.cover ? MAX_COVER_CONCURRENT_RANGES : MAX_CONCURRENT_RANGES;
   let task: ReturnType<typeof pdfjs.getDocument> | undefined;
   let closing: Promise<void> | undefined;
   let ready = false;
@@ -37,12 +40,13 @@ export function localPdf(
     private readonly queue: Array<{ begin: number; end: number; key: string }> = [];
     private readonly tracked = new Set<string>();
     private active = 0;
+    private issued = 0;
 
     private pump() {
-      while (!signal.aborted && this.active < MAX_CONCURRENT_RANGES && this.queue.length > 0) {
+      while (!signal.aborted && this.active < maxConcurrent && this.queue.length > 0) {
         const next = this.queue.shift()!;
         this.active++;
-        void fetchPdfRange(url, next.begin, next.end, signal, this.length)
+        void fetchPdfRange(url, next.begin, next.end, signal, this.length, { lowPriority: options.cover })
           .then(({ bytes }) => {
             if (!signal.aborted) this.onDataRange(next.begin, bytes);
           })
@@ -67,6 +71,15 @@ export function localPdf(
       if (signal.aborted) return;
       const key = `${begin}:${end}`;
       if (this.tracked.has(key)) return;
+      if (options.cover && this.issued >= MAX_COVER_RANGE_REQUESTS) {
+        // Non-linearized / huge PDFs that trigger full-file scanning should keep
+        // their letterpress shelf cover instead of saturating the local HTTP pool.
+        this.queue.length = 0;
+        this.tracked.clear();
+        void destroy(new Error("Cover range budget exceeded"));
+        return;
+      }
+      this.issued++;
       this.tracked.add(key);
       this.queue.push({ begin, end, key });
       this.pump();
@@ -80,7 +93,9 @@ export function localPdf(
   }
 
   const start = async () => {
-    const { bytes, length } = await fetchPdfRange(url, 0, PDF_CHUNK_BYTES, signal);
+    const { bytes, length } = await fetchPdfRange(url, 0, PDF_CHUNK_BYTES, signal, undefined, {
+      lowPriority: options.cover,
+    });
     signal.throwIfAborted();
     const rangeChunkSize = pdfChunkSizeForLength(length);
     task = pdfjs.getDocument({

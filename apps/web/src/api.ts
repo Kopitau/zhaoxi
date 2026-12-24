@@ -502,13 +502,21 @@ export interface JobStatus {
 const API_BASE = "";
 
 export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { "content-type": "application/json" }),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        ...(init?.body instanceof FormData ? {} : { "content-type": "application/json" }),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      throw new Error("请求响应超时，本地服务可能正忙，请稍后重试。", { cause: error });
+    }
+    throw error;
+  }
   const text = await res.text();
   const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   if (!res.ok) {
@@ -675,7 +683,25 @@ export const wagentApi = {
       query?.trim()
         ? `/api/library/entries?query=${encodeURIComponent(query.trim())}&limit=60&offset=${offset}`
         : `/api/library/entries?limit=60&offset=${offset}`,
+      { signal: AbortSignal.timeout(25_000) },
     ),
+  getEntryMeta: (id: string) =>
+    requestJson<{
+      entry: {
+        id: string;
+        kind: LibrarySummary["kind"];
+        title: string;
+        url: string | null;
+        note: string;
+        tags: string[];
+        pageCount: number;
+        createdAt: string;
+        updatedAt: string;
+        revision: number;
+      };
+    }>(`/api/library/entries/${encodeURIComponent(id)}?meta=1`, {
+      signal: AbortSignal.timeout(20_000),
+    }),
   sendPositionToPhone: (id: string, confirmation: string) =>
     requestJson<{ ok: boolean }>(`/api/library/entries/${encodeURIComponent(id)}/send-position`, {
       method: "POST",
@@ -715,7 +741,7 @@ export const wagentApi = {
   deleteEntry: (id: string, expectedRevision?: number) =>
     requestJson(
       `/api/library/entries/${encodeURIComponent(id)}${expectedRevision ? "?revision=" + expectedRevision : ""}`,
-      { method: "DELETE" },
+      { method: "DELETE", signal: AbortSignal.timeout(25_000) },
     ),
   updateEntry: (
     id: string,
@@ -727,10 +753,14 @@ export const wagentApi = {
       expectedRevision?: number;
     },
   ) =>
-    requestJson<{ entry: LibrarySummary }>(`/api/library/entries/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    }),
+    requestJson<{ entry: LibrarySummary & { note?: string } }>(
+      `/api/library/entries/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+        signal: AbortSignal.timeout(25_000),
+      },
+    ),
   uploadEpubFile: (
     file: File,
     options?: { role?: LibraryContentRole; tags?: readonly string[] },

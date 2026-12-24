@@ -74,6 +74,32 @@ export async function stage(root: string, chunks: AsyncIterable<Uint8Array>, max
 }
 export type Staged = Awaited<ReturnType<typeof stage>>;
 
+function renameWithWindowsRetry(from: string, to: string) {
+  const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const lockError = code === "EBUSY" || code === "EPERM" || code === "EACCES";
+      if (!lockError || attempt >= 4) {
+        if (lockError) {
+          fs.copyFileSync(from, to);
+          try {
+            fs.rmSync(from, { force: true });
+          } catch {
+            /* Best-effort cleanup if AV still holds the temp file briefly. */
+          }
+          return;
+        }
+        throw error;
+      }
+      sleep(Math.min(60 * 2 ** attempt, 400));
+    }
+  }
+}
+
 export function publish(
   root: string,
   staged: Staged,
@@ -84,11 +110,15 @@ export function publish(
   const dest = resourcePath(root, staged.digest);
   if (!safeRelativeName(name)) throw new LibraryValidationError("name", "附件文件名无效。");
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-  if (!fs.existsSync(dest)) fs.renameSync(staged.file, dest);
+  if (!fs.existsSync(dest)) renameWithWindowsRetry(staged.file, dest);
   else {
     const stat = fs.lstatSync(dest);
     if (!stat.isFile() || stat.size !== staged.size) throw Error("已有同名附件内容不一致，请检查备份。");
-    fs.rmSync(staged.file, { force: true });
+    try {
+      fs.rmSync(staged.file, { force: true });
+    } catch {
+      /* Temp file will be cleaned up later if still transiently locked on Windows. */
+    }
   }
   return { role, name: name.normalize("NFC"), digest: staged.digest, size: staged.size, mime };
 }

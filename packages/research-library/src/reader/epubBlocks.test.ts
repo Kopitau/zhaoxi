@@ -89,3 +89,24 @@ it("keeps visible captions, credits, other figure content and historical alt lab
     "After the figure",
   ]);
 });
+
+it("converts pure Presentation MathML in EPUB chapters and table cells into KaTeX-ready LaTeX", () => {
+  const html = [
+    "<p>Given <math><mi>a</mi><mo>&lt;</mo><mi>b</mi></math> and <m:math><m:msup><m:mi>&alpha;</m:mi><m:mn>2</m:mn></m:msup></m:math>:</p>",
+    '<math display="block"><mi>x</mi><mo>=</mo><mfrac><mrow><mo>&#x2212;</mo><mi>b</mi><mo>&#x00B1;</mo><msqrt><msup><mi>b</mi><mn>2</mn></msup><mo>&#x2212;</mo><mn>4</mn><mi>a</mi><mi>c</mi></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></math>',
+    '<table><tr><th>Metric</th><th>Formula</th></tr><tr><td>Norm</td><td><math display="block"><mo>&#x2016;</mo><mi>x</mi><mo>&#x2016;</mo><mo>=</mo><msqrt><munderover><mo>&sum;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><msubsup><mi>x</mi><mi>i</mi><mn>2</mn></msubsup></msqrt></math></td></tr></table>',
+  ].join("");
+  const book = extractEpubFromBuffer(
+    buildMinimalEpubBuffer({ title: "Math Book", chapters: [{ title: "Algebra", html }] }),
+  );
+  const chunks = epubPageChunks(book.pages[0]!.text, split, image);
+  expect(chunks).toContain("Given $a<b$ and $\\alpha^{2}$:");
+  expect(chunks).toContain("$$x=\\frac{-b\\pm\\sqrt{b^{2}-4ac}}{2a}$$");
+  expect(chunks.map(parseBookBlock).filter(Boolean)).toEqual([
+    {
+      kind: "table",
+      headers: ["Metric", "Formula"],
+      rows: [["Norm", "$\\|x\\|=\\sqrt{\\sum_{i=1}^{n}x_{i}^{2}}$"]],
+    },
+  ]);
+});

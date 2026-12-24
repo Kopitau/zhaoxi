@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import * as NodeZlib from "node:zlib";
 
 import { LibraryPdfExtractionError, LibraryValidationError } from "../errors.ts";
+import { replaceMathMlInHtml } from "./mathmlToLatex.ts";
 import {
   LIBRARY_MAX_BODY_CHARS,
   type LibraryBookChapter,
@@ -277,8 +278,27 @@ function parseNavXhtmlLabels(navXml: string, navDir: string): Map<string, string
   return labels;
 }
 
-function cleanInlineCellText(rawHtml: string, chapterDir: string): string {
-  const withInlineImages = rawHtml.replace(/<img\b([^>]*?)\/?>/giu, (_, attrs: string) => {
+function cleanInlineCellText(
+  rawHtml: string,
+  chapterDir: string,
+  preservedBlocks?: readonly string[],
+): string {
+  const withUnwrappedMath = preservedBlocks
+    ? rawHtml.replace(/\u0000EPUBMD_BLOCK_(\d+)@@/gu, (_, rawIdx: string) => {
+        const block = preservedBlocks[Number(rawIdx)] ?? "";
+        if (block.startsWith("$$") && block.endsWith("$$")) {
+          const inlineFormula = block.slice(2, -2).replace(/\s+/gu, " ").trim();
+          if (!inlineFormula) return "";
+          return (
+            "$" +
+            inlineFormula.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;") +
+            "$"
+          );
+        }
+        return "";
+      })
+    : rawHtml;
+  const withInlineImages = withUnwrappedMath.replace(/<img\b([^>]*?)\/?>/giu, (_, attrs: string) => {
     const srcAttr = extractXmlAttr(attrs, "src");
     const mdSrc = srcAttr ? resolveImgMarkdownSrc(chapterDir, srcAttr) : null;
     if (!mdSrc) return "";
@@ -289,7 +309,11 @@ function cleanInlineCellText(rawHtml: string, chapterDir: string): string {
   return decodeXmlEntities(withoutTags).replace(/\s+/gu, " ").trim().replace(/\|/gu, "\\|");
 }
 
-function htmlTableToMarkdownBlock(tableInnerHtml: string, chapterDir: string): string {
+function htmlTableToMarkdownBlock(
+  tableInnerHtml: string,
+  chapterDir: string,
+  preservedBlocks?: readonly string[],
+): string {
   const rows: string[][] = [];
   const trRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/giu;
   let trMatch: RegExpExecArray | null;
@@ -299,7 +323,7 @@ function htmlTableToMarkdownBlock(tableInnerHtml: string, chapterDir: string): s
     const cellRegex = /<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/giu;
     let cellMatch: RegExpExecArray | null;
     while ((cellMatch = cellRegex.exec(rowHtml)) !== null) {
-      cells.push(cleanInlineCellText(cellMatch[1] ?? "", chapterDir));
+      cells.push(cleanInlineCellText(cellMatch[1] ?? "", chapterDir, preservedBlocks));
     }
     if (cells.some((c) => c.length > 0)) {
       rows.push(cells);
@@ -381,8 +405,9 @@ function extractChapterTitleAndText(
     return `\n\n\u0000EPUBMD_BLOCK_${idx}@@\n\n`;
   };
 
-  const withFiguresAndTables = stripped
-    .replace(/<pre\b([^>]*)>([\s\S]*?)<\/pre>/giu, (all, attrs: string, inner: string) => {
+  const withPreservedPre = stripped.replace(
+    /<pre\b([^>]*)>([\s\S]*?)<\/pre>/giu,
+    (all, attrs: string, inner: string) => {
       if (/<(?:img|svg|table)\b/iu.test(inner)) return all;
       const source = decodeXmlEntities(inner.replace(/<br\s*\/?>/giu, "\n").replace(/<[^>]+>/gu, ""))
         .replace(/\r\n?/gu, "\n")
@@ -398,22 +423,15 @@ function extractChapterTitleAndText(
       if (width > 64) return stashBlock(source);
       const fence = "`".repeat(width);
       return stashBlock(fence + language + "\n" + source + "\n" + fence);
-    })
-    .replace(
-      /<(?:\w+:)?math\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?math>/giu,
-      (full, attrs: string, inner: string) => {
-        const tex =
-          /<(?:\w+:)?annotation\b[^>]*\bencoding=["'](?:application\/x-tex|text\/latex)["'][^>]*>([^<>]{1,4096})<\/(?:\w+:)?annotation>/iu.exec(
-            inner,
-          )?.[1];
-        const expression = (tex ? decodeXmlEntities(tex) : extractXmlAttr(attrs, "alttext"))?.trim();
-        if (!expression || expression.length > 4096) return full;
-        const display = extractXmlAttr(attrs, "display") === "block";
-        const formula = expression.replace(/^\$\$?([\s\S]*?)\$\$?$/u, "$1").trim();
-        if (display || formula.includes("\n")) return stashBlock("$$" + formula + "$$");
-        return "$" + formula.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;") + "$";
-      },
-    )
+    },
+  );
+
+  const withMath = replaceMathMlInHtml(withPreservedPre, ({ latex, display }) => {
+    if (display || latex.includes("\n")) return stashBlock("$$" + latex + "$$");
+    return "$" + latex.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;") + "$";
+  });
+
+  const withFiguresAndTables = withMath
     // Scanned books commonly wrap an entire page in an SVG image. Preserve the
     // archive reference without materializing any raster data or SVG markup.
     .replace(/<(?:svg:)?svg\b[^>]*>([\s\S]*?)<\/(?:svg:)?svg>/giu, (_, inner: string) => {
@@ -438,7 +456,7 @@ function extractChapterTitleAndText(
         captions.push("\n\n" + inner + "\n\n");
         return "";
       });
-      const mdTable = htmlTableToMarkdownBlock(body, chapterDir).trim();
+      const mdTable = htmlTableToMarkdownBlock(body, chapterDir, preservedBlocks).trim();
       return captions.join("") + (mdTable ? stashBlock(mdTable) : "");
     })
     .replace(/<figure\b[^>]*>([\s\S]*?)<\/figure>/giu, (_full, inner: string) => {

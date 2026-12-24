@@ -227,7 +227,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.6.4",
+          version: "0.6.6",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -999,6 +999,23 @@ export async function startWagentHttpServer(
         const entry = runtime.db.getEntry(id);
         if (!entry) {
           sendJson(res, 404, { error: "Entry not found" });
+          return;
+        }
+        if (parsedUrl.searchParams.get("meta") === "1") {
+          sendJson(res, 200, {
+            entry: {
+              id: entry.id,
+              kind: entry.kind,
+              title: entry.title,
+              url: entry.url,
+              note: entry.note,
+              tags: entry.tags,
+              pageCount: entry.pageCount,
+              createdAt: entry.createdAt,
+              updatedAt: entry.updatedAt,
+              revision: entry.revision,
+            },
+          });
           return;
         }
         const reading = runtime.db.getReadingState(id, { includePages: true });

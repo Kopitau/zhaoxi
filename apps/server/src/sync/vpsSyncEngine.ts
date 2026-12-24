@@ -2136,7 +2136,7 @@ class SyncRun {
         }
         const extracted =
           kind === "pdf"
-            ? await extractPdfPagesFromFile(staged.tmpPath)
+            ? await extractPdfPagesFromFile(staged.tmpPath, { maxDurationMs: 15_000 })
             : await extractEpubFromFile(staged.tmpPath);
         this.client.signal.throwIfAborted();
         const blob = await publish({ blobsDir, staged, isWindows: process.platform === "win32" });

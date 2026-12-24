@@ -464,7 +464,24 @@ export async function extractPdfPagesFromFile(
 
   let fileHandle: NodeFSP.FileHandle | null = null;
   let rangeClosed = false;
+  let rangeFailure: ((err: unknown) => void) | null = null;
+  const rangeErrorPromise = new Promise<never>((_, reject) => {
+    rangeFailure = reject;
+  });
+  // Avoid unhandledRejection if extraction finishes normally before any range error.
+  rangeErrorPromise.catch(() => undefined);
   let sourceOptions: Record<string, unknown>;
+
+  async function readExactRange(handle: NodeFSP.FileHandle, begin: number, size: number): Promise<Uint8Array> {
+    const buf = Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size && !rangeClosed) {
+      const { bytesRead } = await handle.read(buf, offset, size - offset, begin + offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    return new Uint8Array(buf.buffer, buf.byteOffset, offset);
+  }
 
   if (stat.size > LARGE_PDF_RANGE_THRESHOLD_BYTES && pdfjs.PDFDataRangeTransport) {
     const chunkSize = stat.size > 64 * 1024 * 1024 ? 524_288 : 262_144;
@@ -475,8 +492,7 @@ export async function extractPdfPagesFromFile(
       });
     });
     const initialLen = Math.min(chunkSize, stat.size);
-    const initialBuf = Buffer.allocUnsafe(initialLen);
-    const { bytesRead } = await fileHandle.read(initialBuf, 0, initialLen, 0).catch(async (cause) => {
+    const initialData = await readExactRange(fileHandle, 0, initialLen).catch(async (cause) => {
       await fileHandle?.close().catch(() => undefined);
       fileHandle = null;
       throw new LibraryPdfExtractionError("Unable to read PDF file for text extraction.", {
@@ -484,7 +500,6 @@ export async function extractPdfPagesFromFile(
         cause,
       });
     });
-    const initialData = new Uint8Array(initialBuf.buffer, initialBuf.byteOffset, bytesRead);
     const handle = fileHandle;
     const totalLength = stat.size;
     class NodeFileRangeTransport extends pdfjs.PDFDataRangeTransport {
@@ -495,16 +510,21 @@ export async function extractPdfPagesFromFile(
           this.onDataRange(begin, new Uint8Array(0));
           return;
         }
-        const buf = Buffer.allocUnsafe(size);
-        void handle
-          .read(buf, 0, size, begin)
-          .then(({ bytesRead: read }) => {
+        void readExactRange(handle, begin, size)
+          .then((data) => {
             if (!rangeClosed) {
-              this.onDataRange(begin, new Uint8Array(buf.buffer, buf.byteOffset, read));
+              this.onDataRange(begin, data);
             }
           })
-          .catch(() => {
-            // Destroyed or unreadable file handles are reported by loadingTask.promise / getPage.
+          .catch((cause) => {
+            if (rangeClosed) return;
+            rangeClosed = true;
+            rangeFailure?.(
+              new LibraryPdfExtractionError("Unable to read PDF file range for text extraction.", {
+                retryable: true,
+                cause,
+              }),
+            );
           });
       }
       override abort() {
@@ -542,13 +562,37 @@ export async function extractPdfPagesFromFile(
   });
 
   let doc: PdfjsDocumentProxy | null = null;
+  let openTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    doc = await loadingTask.promise.catch((cause) => {
+    const openPromise = loadingTask.promise.catch((cause) => {
       throw new LibraryPdfExtractionError("Unable to parse PDF document.", {
         retryable: false,
         cause,
       });
     });
+    const racers: Array<Promise<PdfjsDocumentProxy>> = [openPromise, rangeErrorPromise];
+    if (maxDurationMs !== undefined) {
+      const openBudget = Math.max(5_000, maxDurationMs);
+      racers.push(
+        new Promise<never>((_, reject) => {
+          openTimer = setTimeout(() => {
+            rangeClosed = true;
+            void loadingTask.destroy().catch(() => undefined);
+            reject(
+              new LibraryPdfExtractionError("PDF document parsing timed out.", {
+                retryable: true,
+              }),
+            );
+          }, openBudget);
+          openTimer.unref?.();
+        }),
+      );
+    }
+    doc = await Promise.race(racers);
+    if (openTimer) {
+      clearTimeout(openTimer);
+      openTimer = undefined;
+    }
 
     const pageCount = Math.max(0, Math.trunc(doc.numPages));
     let title: string | null = null;
@@ -574,13 +618,15 @@ export async function extractPdfPagesFromFile(
     let bodyChars = 0;
     let totalExtractedChars = 0;
     let budgetExceeded = false;
+    let lastYieldAt = performance.now();
 
     for (let physicalPage = 1; physicalPage <= pageCount; physicalPage += 1) {
+      const nowMs = performance.now();
       if (
         !budgetExceeded &&
         maxDurationMs !== undefined &&
         physicalPage > 1 &&
-        performance.now() - startedAt >= maxDurationMs
+        nowMs - startedAt >= maxDurationMs
       ) {
         budgetExceeded = true;
       }
@@ -593,15 +639,40 @@ export async function extractPdfPagesFromFile(
         continue;
       }
 
-      if (physicalPage % 25 === 0) {
+      // Yield frequently so local HTTP API requests (delete, role update, shelf list) stay responsive.
+      if (physicalPage % 2 === 0 || nowMs - lastYieldAt >= 12) {
         await new Promise<void>((resolve) => setImmediate(resolve));
+        lastYieldAt = performance.now();
       }
 
       let page: PdfjsPageProxy | null = null;
+      let pageTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        page = await doc.getPage(physicalPage);
-        const content = await page.getTextContent();
-        const rawText = normalizePageText(content.items);
+        const remainingBudget =
+          maxDurationMs !== undefined
+            ? Math.max(250, maxDurationMs - (performance.now() - startedAt))
+            : undefined;
+        const extractOnePage = async (): Promise<string> => {
+          const loaded = await doc!.getPage(physicalPage);
+          page = loaded;
+          const content = await loaded.getTextContent();
+          return normalizePageText(content.items);
+        };
+        const rawText =
+          remainingBudget !== undefined
+            ? await Promise.race([
+                extractOnePage(),
+                rangeErrorPromise,
+                new Promise<string>((_, reject) => {
+                  pageTimer = setTimeout(() => reject(new Error("page_budget_exceeded")), remainingBudget);
+                  pageTimer.unref?.();
+                }),
+              ])
+            : await Promise.race([extractOnePage(), rangeErrorPromise]);
+        if (pageTimer) {
+          clearTimeout(pageTimer);
+          pageTimer = undefined;
+        }
         if (rawText.length === 0) {
           pages.push({
             physicalPage,
@@ -631,17 +702,31 @@ export async function extractPdfPagesFromFile(
             bodyChars += prefix.length + chunk.length;
           }
         }
-      } catch {
-        pages.push({
-          physicalPage,
-          text: "",
-          extractionStatus: "empty_scan",
-        });
+      } catch (err) {
+        if (pageTimer) {
+          clearTimeout(pageTimer);
+          pageTimer = undefined;
+        }
+        if (err instanceof Error && err.message === "page_budget_exceeded") {
+          budgetExceeded = true;
+          pages.push({
+            physicalPage,
+            text: "",
+            extractionStatus: "skipped",
+          });
+        } else {
+          pages.push({
+            physicalPage,
+            text: "",
+            extractionStatus: "empty_scan",
+          });
+        }
       } finally {
-        page?.cleanup();
+        if (pageTimer) clearTimeout(pageTimer);
+        (page as PdfjsPageProxy | null)?.cleanup();
       }
 
-      if (physicalPage % 100 === 0) {
+      if (physicalPage % 60 === 0) {
         await Promise.resolve(doc.cleanup?.()).catch(() => undefined);
       }
     }
@@ -653,6 +738,7 @@ export async function extractPdfPagesFromFile(
       pages,
     };
   } finally {
+    if (openTimer) clearTimeout(openTimer);
     rangeClosed = true;
     await Promise.resolve(doc?.cleanup?.()).catch(() => undefined);
     await loadingTask.destroy().catch(() => undefined);

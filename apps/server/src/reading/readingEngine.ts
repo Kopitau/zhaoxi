@@ -1605,10 +1605,12 @@ export class ReadingEngine {
       : this.shutdown.signal;
     const stage = kind === "epub" ? stageEpubBlobFromStream : stagePdfBlobFromStream;
     const publish = kind === "epub" ? publishStagedEpubBlob : publishStagedPdfBlob;
+    const isWindows = process.platform === "win32";
     const staged = await stage({
       blobsDir: this.blobsDir,
       chunks: input.chunks,
       maxBytes: kind === "epub" ? MAX_EPUB_BYTES : MAX_PDF_BYTES,
+      isWindows,
       signal,
     });
     try {
@@ -1616,10 +1618,12 @@ export class ReadingEngine {
       const extracted =
         kind === "epub"
           ? await extractEpubFromFile(staged.tmpPath)
-          : await extractPdfPagesFromFile(staged.tmpPath, { maxDurationMs: 40_000 });
+          : await extractPdfPagesFromFile(staged.tmpPath, {
+              maxDurationMs: staged.bytes > 32 * 1024 * 1024 ? 12_000 : 25_000,
+            });
       signal.throwIfAborted();
       input.authorizeWrite?.();
-      const published = await publish({ blobsDir: this.blobsDir, staged });
+      const published = await publish({ blobsDir: this.blobsDir, staged, isWindows });
       signal.throwIfAborted();
       input.authorizeWrite?.();
       const filename = input.filename
@@ -1897,7 +1901,7 @@ export class ReadingEngine {
     const pdfPath = this.getPdfFilePath(entryId);
     if (!pdfPath) return;
     try {
-      const extracted = await extractPdfPagesFromFile(pdfPath);
+      const extracted = await extractPdfPagesFromFile(pdfPath, { maxDurationMs: 12_000 });
       if (this.shutdown.signal.aborted || this.db.getDocumentBlob(entryId, "pdf")?.blobSha256 !== digest)
         return;
       this.checkedGeometry.set(entryId, digest);

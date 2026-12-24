@@ -241,6 +241,8 @@ export async function importMaterial(db: LibraryDatabase, root: string, req: Inc
     throw error;
   } finally {
     await Promise.allSettled(tasks);
-    for (const file of staged.values()) await fs.promises.rm(file.file, { force: true });
+    for (const file of staged.values()) {
+      await fs.promises.rm(file.file, { force: true }).catch(() => undefined);
+    }
   }
 }
