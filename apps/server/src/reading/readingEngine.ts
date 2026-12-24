@@ -537,6 +537,13 @@ function pdfFrontMatter(title: string, pageText: string, blocks: readonly Parsed
   return { title: fullTitle, roles, authors: byline.names };
 }
 
+// PDF charts often concatenate many decimal labels and end with a unit or a
+// caption. Check the alphabet and dot placement in two linear passes. Repeating
+// a digit group with optional separators stalls the server on those suffixes.
+function isPdfNumericRow(text: string): boolean {
+  return /^\d[\d.\s]*$/u.test(text) && !/[.\s]\./u.test(text);
+}
+
 function cleanPdfChunks(chunks: string[], physicalPage: number, annotated: Set<string>): string[] {
   const skip = new Set<number>();
   if (physicalPage === 1) {
@@ -579,7 +586,7 @@ function cleanPdfChunks(chunks: string[], physicalPage: number, annotated: Set<s
     if (chunk.startsWith("$$") || chunk.includes("\\begin{")) return true;
     return (
       !/^\d+(?:\.\d+)?(?:\s+\d+(?:\.\d+)?){2,}/u.test(chunk) &&
-      !/^(\d+\.?\s*)+$/u.test(chunk) &&
+      !isPdfNumericRow(chunk) &&
       !/^\d{2,}\s+[A-Z][a-z]+$/u.test(chunk) &&
       !(/[\p{Co}⋯⋮]/u.test(chunk) && chunk.length < 80)
     );

@@ -503,6 +503,7 @@ const API_BASE = "";
 
 export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
+  let text: string;
   try {
     res = await fetch(`${API_BASE}${path}`, {
       ...init,
@@ -511,13 +512,14 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
         ...(init?.headers ?? {}),
       },
     });
+    text = await res.text();
   } catch (error) {
-    if (error instanceof DOMException && error.name === "TimeoutError") {
+    if ((error instanceof DOMException && error.name === "TimeoutError") ||
+        (init?.signal?.aborted && init.signal.reason?.name === "TimeoutError")) {
       throw new Error("请求响应超时，本地服务可能正忙，请稍后重试。", { cause: error });
     }
     throw error;
   }
-  const text = await res.text();
   const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   if (!res.ok) {
     throw new Error(String(data.error ?? data.message ?? `HTTP ${res.status}`));
@@ -556,9 +558,12 @@ export const wagentApi = {
     ),
 
   async getIntelBootstrap(category = "all"): Promise<IntelBootstrap> {
+    // Bound the whole refresh even when the local service stalls between pages.
+    const signal = AbortSignal.timeout(25_000);
     const get = (offset: number) =>
       requestJson<IntelBootstrap>(
         `/api/intel/bootstrap?category=${encodeURIComponent(category)}&offset=${offset}`,
+        { signal },
       );
     const first = await get(0);
     const items = new Map(first.items.map((item) => [item.id, item]));
@@ -716,6 +721,7 @@ export const wagentApi = {
   getDocumentView: (id: string, fromSync = false) =>
     requestJson<DocumentView>(
       `/api/library/entries/${encodeURIComponent(id)}/view${fromSync ? "?resume=sync" : ""}`,
+      { signal: AbortSignal.timeout(30_000) },
     ),
   pretranslateEntry: (id: string, provider?: string) =>
     requestJson<{ translatedCount: number; totalParagraphs: number }>(

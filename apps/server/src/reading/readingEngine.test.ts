@@ -37,6 +37,28 @@ const translate: CliSpawner = async (input) => {
 };
 
 describe("shared reader and relay paragraph matching", () => {
+  it("keeps PDF chart labels with trailing text and skips only unannotated numeric rows", () => {
+    const db = openLibraryDatabase({ dbPath: ":memory:" });
+    try {
+      const entry = db.saveEntry({ kind: "pdf", title: "Measurements", pageCount: 1 });
+      const axis = "0.125".repeat(20) + " tokens per second";
+      const label = "0.1234567890123456 0.123456789012345 seconds";
+      const saved = "10.20.30.";
+      const kept = [axis, label, "12..34", "12 .34", "2. Methods"];
+      const text = ["123", "12.34.56.", "101.\t20.5", "123\n456", saved, ...kept].join("\n\n");
+      const pages = [{ physicalPage: 1, text }];
+      expect(resolveReadingBlocks(entry, pages, []).blocks.map((b) => b.text)).toEqual(kept);
+      const note = db.upsertReadingParagraph({
+        entryId: entry.id, physicalPage: 1, anchor: "saved-numeric-row", quote: saved, note: "刻度",
+      });
+      const { blocks } = resolveReadingBlocks(entry, pages, [note]);
+      expect(blocks.map((b) => b.text)).toEqual([saved, ...kept]);
+      expect(blocks[0]?.stored?.note).toBe("刻度");
+    } finally {
+      db.close();
+    }
+  });
+
   it("reserves an exact match before consuming a repeated chapter quote, and never reuses one record", () => {
     const db = openLibraryDatabase({ dbPath: ":memory:" });
     try {

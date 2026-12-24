@@ -352,7 +352,10 @@ export function TimelyIntelView({
   const [refreshing, setRefreshing] = useState(false);
   const [opening, setOpening] = useState<{ id: string; original: boolean } | null>(null);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const [loadError, setLoadError] = useState("");
   const generation = useRef(0);
+  const loading = useRef(false);
+  const refreshPending = useRef(false);
   const list = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLElement>(null);
   const focusAfterIssue = useRef(false);
@@ -364,24 +367,42 @@ export function TimelyIntelView({
   const fail = (err: unknown) => setMessage({ text: errorText(err), error: true });
   async function load() {
     const id = ++generation.current;
+    loading.current = true;
+    refreshPending.current = false;
+    setLoadError("");
     try {
       const next = await wagentApi.getIntelBootstrap();
       if (id === generation.current) setData(next);
     } catch (err) {
-      if (id === generation.current) fail(err);
+      if (id === generation.current) {
+        refreshPending.current = false;
+        setLoadError(errorText(err));
+      }
+    } finally {
+      if (id === generation.current) {
+        loading.current = false;
+        if (refreshPending.current) void load();
+      }
     }
+  }
+  // A slow first load must get a chance to finish even during frequent job updates.
+  function refreshAfterChange() {
+    if (loading.current) refreshPending.current = true;
+    else void load();
   }
   useEffect(() => {
     void load();
     const onFocus = () => {
       if (Date.now() - lastRefresh.current > 20000) {
         lastRefresh.current = Date.now();
-        void load();
+        if (!loading.current) void load();
       }
     };
     window.addEventListener("focus", onFocus);
     return () => {
       generation.current++;
+      loading.current = false;
+      refreshPending.current = false;
       window.removeEventListener("focus", onFocus);
     };
   }, []);
@@ -391,12 +412,14 @@ export function TimelyIntelView({
     if (!inactive && (returned || jobTick !== previousTick.current || lastSync.current !== syncStamp)) {
       lastSync.current = syncStamp;
       previousTick.current = jobTick;
-      void load();
+      refreshAfterChange();
     }
   }, [jobTick, inactive, syncStamp]);
   useEffect(() => {
     if (!data?.syncing && !refreshing) return;
-    const timer = setInterval(() => void load(), 4500);
+    const timer = setInterval(() => {
+      if (!loading.current) void load();
+    }, 4500);
     return () => clearInterval(timer);
   }, [data?.syncing, refreshing]);
   useEffect(() => {
@@ -1014,7 +1037,15 @@ export function TimelyIntelView({
                   </span>
                 </button>
               )}
-              {!data && !message && <div className="subtle-state">正在载入资讯…</div>}
+              {!data && !loadError && <div className="subtle-state">正在载入资讯…</div>}
+              {loadError && (
+                <div className="subtle-state" role="alert">
+                  <span>{loadError}</span>
+                  <button className="btn" onClick={() => void load()}>
+                    重新载入
+                  </button>
+                </div>
+              )}
               {visible.map((item) => {
                 const status = states.get(item.id)!;
                 return (
@@ -1083,11 +1114,6 @@ export function TimelyIntelView({
                     )}
                   </div>
                 </div>
-              )}
-              {!data && message && (
-                <button className="btn" onClick={() => void load()}>
-                  重新载入
-                </button>
               )}
             </div>
           </section>
