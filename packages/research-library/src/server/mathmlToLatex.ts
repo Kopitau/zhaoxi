@@ -1104,11 +1104,26 @@ export interface ExtractedMathMl {
   readonly display: boolean;
 }
 
+// EPUB generators sometimes include math delimiters inside annotations. The
+// desktop exporter adds its own pair when sending a formula to the mobile reader.
+function bareTex(value: string | undefined): string | undefined {
+  if (!value || value.length > MAX_LATEX_CHARS + 4) return undefined;
+  let text = value.trim();
+  for (const [open, close] of [["$$", "$$"], ["$", "$"], ["\\(", "\\)"], ["\\[", "\\]"]] as const) {
+    if (text.startsWith(open) && text.endsWith(close)) {
+      text = text.slice(open.length, -close.length);
+      break;
+    }
+  }
+  text = text.replace(/\r?\n\s*\r?\n+/gu, "\n").trim();
+  return text && text.length <= MAX_LATEX_CHARS ? text : undefined;
+}
+
 /**
  * Extract `(latex, display)` from a single `<math>...</math>` XML snippet.
  * 1. Explicit TeX `<annotation encoding="application/x-tex|...">`
- * 2. Explicit `data-latex` or `alttext` attribute
- * 3. Full Presentation MathML -> LaTeX AST conversion
+ * 2. Explicit TeX attributes or mathematical alt text
+ * 3. Presentation MathML, with descriptive alt text as a last resort
  */
 export function mathMlToLatex(mathXml: string): ExtractedMathMl | null {
   const root = parseMathXml(mathXml);
@@ -1119,43 +1134,28 @@ export function mathMlToLatex(mathXml: string): ExtractedMathMl | null {
 
   const texAnnotation = findFirstDescendant(root, (n) => {
     if (n.tag !== "annotation") return false;
-    const enc = (n.attrs.encoding ?? "").toLowerCase();
+    const enc = n.attrs.encoding?.split(";", 1)[0]?.trim().toLowerCase();
     return (
       enc === "application/x-tex" ||
       enc === "application/x-latex" ||
+      enc === "text/tex" ||
+      enc === "text/x-tex" ||
       enc === "text/latex" ||
       enc === "text/x-latex" ||
       enc === "tex" ||
       enc === "latex"
     );
   });
-  if (texAnnotation) {
-    const raw = collectPlainText(texAnnotation).trim();
-    const cleaned = raw
-      .replace(/^\$\$?([\s\S]*?)\$\$?$/u, "$1")
-      .replace(/\r?\n\s*\r?\n+/gu, "\n")
-      .trim();
-    if (cleaned && cleaned.length <= MAX_LATEX_CHARS) {
-      return { latex: cleaned, display: display || cleaned.includes("\n") };
-    }
-  }
-
-  for (const attr of ["data-latex", "alttext"]) {
-    const val = root.attrs[attr]?.trim();
-    if (val && val.length <= MAX_LATEX_CHARS) {
-      const cleaned = val
-        .replace(/^\$\$?([\s\S]*?)\$\$?$/u, "$1")
-        .replace(/\r?\n\s*\r?\n+/gu, "\n")
-        .trim();
-      if (cleaned) {
-        return { latex: cleaned, display: display || cleaned.includes("\n") };
-      }
-    }
-  }
+  const annotation = texAnnotation ? bareTex(collectPlainText(texAnnotation)) : undefined;
+  const alt = bareTex(root.attrs.alttext);
+  // Preserve explicit TeX alternatives, but "one half" must not replace <mfrac>.
+  const mathAlt = alt && /[\\^_+*/=<>≤≥−]|\s-\s|\d-\d/u.test(alt) ? alt : undefined;
+  const explicit = annotation ?? bareTex(root.attrs["data-latex"]) ?? mathAlt;
+  if (explicit) return { latex: explicit, display: display || explicit.includes("\n") };
 
   const converted = renderNode(root).replace(/\s+/gu, " ").trim();
-  if (!converted || converted.length > MAX_LATEX_CHARS) return null;
-  return { latex: converted, display };
+  if (converted && converted.length <= MAX_LATEX_CHARS) return { latex: converted, display };
+  return alt ? { latex: alt, display } : null;
 }
 
 /**

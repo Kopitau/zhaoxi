@@ -143,6 +143,17 @@ describe("mathMlToLatex", () => {
     });
   });
 
+  it("exports presentation fractions and wrapped TeX without losing structure on mobile", () => {
+    for (const alt of ["one half", "one-half", "二分之一"]) {
+      const xml = '<math alttext="' + alt + '"><mfrac><mn>1</mn><mn>2</mn></mfrac></math>';
+      expect(mathMlToLatex(xml)).toEqual({ latex: "\\frac{1}{2}", display: false });
+    }
+    expect(mathMlToLatex('<math><semantics><mi>E</mi><annotation encoding="text/x-tex; charset=utf-8">\\(E=mc^2\\)</annotation></semantics></math>'))
+      .toEqual({ latex: "E=mc^2", display: false });
+    expect(mathMlToLatex('<math display="block" data-latex="\\[x_i\\]"><mi>x</mi></math>'))
+      .toEqual({ latex: "x_i", display: true });
+  });
+
   it("replaces multiple balanced MathML blocks in HTML and in web article extraction", () => {
     const html = `<article><h1>Math Note</h1>
       <p>When <math><mi>a</mi><mo>&lt;</mo><mi>b</mi></math> and <math><mi>&epsilon;</mi><mo>&gt;</mo><mn>0</mn></math>, we have:</p>
