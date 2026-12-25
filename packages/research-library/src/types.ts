@@ -421,6 +421,7 @@ export interface UpsertLibraryFeedInput {
 }
 
 export interface ParsedFeedItem {
+  readonly keywords?: readonly string[];
   readonly externalId: string;
   readonly title: string;
   readonly url: string | null;

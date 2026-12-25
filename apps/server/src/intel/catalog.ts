@@ -21,6 +21,17 @@ function clean(s: string) {
     .replace(/\s+/g, " ")
     .trim();
 }
+// Preserve explicit bibliographic keywords through the existing excerpt wire format.
+export function sourceKeywords(value: unknown) {
+  const terms = (Array.isArray(value) ? value : [value])
+    .filter((v): v is string => typeof v === "string")
+    .flatMap(s => s.split(/[,，;；、]/u))
+    .map(clean)
+    .filter(s => s.length >= 2 && s.length <= 72);
+  const line = Array.from(new Set(terms)).join(", ").slice(0, 440);
+  return line ? "Keywords: " + line : "";
+}
+
 export function parseCatalog(target: string, body: string, edition?: Edition): Link[] {
   const out = new Map<string, Link>();
   const site = new URL(target);
@@ -105,6 +116,7 @@ export function parseCatalog(target: string, body: string, edition?: Edition): L
             "ICLR " + year,
             r.decision,
             typeof r.award === "string" && r.award.trim() ? "Award: " + r.award.trim().slice(0, 120) : "",
+            sourceKeywords(r.keywords ?? r.author_keywords),
             r.topic ? "Topic: " + r.topic : "",
             typeof r.abstract === "string" && r.abstract ? "Abstract: " + r.abstract : "",
           ]

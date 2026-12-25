@@ -1,3 +1,4 @@
+import { publishDaily, importDaily } from "../intel/dailyEdition.ts";
 import { paperSource, reviewRevision, visualReviewStatus } from "../../../../packages/research-library/src/paperDigest.ts";
 import { confirmResult, unconfirmed, type Hold } from "./coordination/holds.ts";
 import {
@@ -11,6 +12,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { focusReason, visibleBrief, sources } from "../../../../packages/research-library/src/intake.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { gzip } from "node:zlib";
+import { promisify } from "node:util";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -645,10 +648,13 @@ function diagnostic(error: unknown): string {
   return "请求失败，请检查网络及服务状态";
 }
 
+const compressSnapshot = promisify(gzip);
+
 class RelayClient {
   versioned = false;
   chunkBytes = 0;
   pageTranslations = false;
+  bundleRows = 300;
   revision = "";
   transfer?: SyncTransfer;
   showBytes(action: "upload" | "download", progress: number, bytes: number) {
@@ -763,9 +769,12 @@ class RelayClient {
     const items: Row[] = [];
     const seen = new Set<string>();
     let total: number | undefined;
+    let revision: string | undefined;
     for (let n = 0; n < 512; n++) {
       const page = asRow(await this.readBilingual(undefined, items.length));
       const more = page.has_more ?? page.hasMore;
+      if (n === 0) revision = text(page.revision);
+      else if (revision !== text(page.revision)) throw new RelayError("双语包目录在读取时已变化，请稍后重试");
       if (
         !Array.isArray(page.items) ||
         (more !== undefined && typeof more !== "boolean") ||
@@ -836,6 +845,8 @@ class RelayClient {
     this.signal.throwIfAborted();
     this.versioned = me.role === "desktop" && response.headers.get("x-wagent-sync") === "1";
     this.pageTranslations = this.versioned && response.headers.get("x-wagent-page-translations") === "1";
+    const rows = Number(response.headers.get("x-wagent-bundle-rows"));
+    this.bundleRows = this.versioned && Number.isSafeInteger(rows) && rows > 300 ? Math.min(rows, 6000) : 300;
     const revision = response.headers.get("x-wagent-revision") ?? "";
     this.revision = this.versioned && /^[0-9a-f]{32}$/u.test(revision) ? revision : "";
     const bytes = Number(response.headers.get("x-wagent-part-bytes"));
@@ -848,8 +859,25 @@ class RelayClient {
     return me.role;
   }
 
+  // Large libraries return the complete merged snapshot as the receipt. Allow
+  // time for both directions over a slow relay. Never retry a write blindly.
+  async sendIntel(remote: Row, payload: Row): Promise<Row> {
+    if (remote.gzip_intel === true && this.versioned) {
+      const raw = JSON.stringify(payload);
+      const size = Buffer.byteLength(raw);
+      if (size >= 64 * 1024 && size <= 96 * 1024 * 1024) {
+        if (containsCredentialLink(raw)) throw new RelayError("检测到含凭据的链接，本批内容未上传");
+        const data = await compressSnapshot(raw);
+        if (data.length <= 32 * 1024 * 1024) {
+          return asRow(await this.json("hub/mac/sync-intel-gzip", data, 420_000));
+        }
+      }
+    }
+    return asRow(await this.json("hub/mac/sync-intel", payload, 420_000));
+  }
+
   async intel(): Promise<Row & { items: Row[] }> {
-    const response = await this.request("hub/intel", undefined, 65_000);
+    const response = await this.request("hub/intel", undefined, 240_000);
     let snap: Row;
     if (response.status === 404) {
       snap = asRow(asRow(await this.json("hub/overview")).intel);
@@ -1002,6 +1030,7 @@ interface ResumeChoice {
 class SyncRun {
   readonly counts = emptyCounts();
   readonly confirmedBundles = new Set<string>();
+  private readonly oversize = new Set<string>();
   readonly choices = new Map<string, ResumeChoice>();
   readonly books = new Map<string, SharedBook | null>();
   readonly warnings: string[] = [];
@@ -1069,6 +1098,9 @@ class SyncRun {
     }
     this.onPhase("bilingual");
     await this.attempt("同步双语全文", () => this.syncBundles());
+    if (this.oversize.size) {
+      this.warnings.unshift(`${this.oversize.size} 份双语文献超出服务器容量，原文和译文已保留在本机。当前上限为每份 ${this.client.bundleRows} 行，每行 12,000 字。`);
+    }
   }
 
   // This action has a narrower scope than "sync now". Never publish unrelated
@@ -1106,6 +1138,7 @@ class SyncRun {
     const chosen = choice === "merge" ? mergeFocus(current, cloud) : current;
     if (!chosen) throw new RelayError("合并后超过主题或排除词上限，请先精简规则");
     const payload = {
+      ...(remote.read_marks === true ? { expected_updated_at: text(remote.updated_at) } : {}),
       profile_revision: Math.max(revision + 1, profile.revision),
       profile: withSharedFocus(remote.profile, chosen),
       portals: remote.portals ?? [],
@@ -1118,7 +1151,7 @@ class SyncRun {
       this.db.getIntelProfile().revision !== profile.revision
     )
       throw new RelayError("关注规则或资讯已变化，请重新核对");
-    const ack = asRow(await this.client.json("hub/mac/sync-intel", payload, 75_000));
+    const ack = await this.client.sendIntel(remote, payload);
     verifyIntelSnapshot(ack);
     if (
       ack.profile_revision !== payload.profile_revision ||
@@ -1368,6 +1401,11 @@ class SyncRun {
         !focusReason(item, profile) &&
         (!item.portalId.startsWith("vps-") || incoming.has(intelKey(item))),
     );
+    const priorDaily = asRow(remote.profile).dailyEdition;
+    if (this.allowPull && !publishing) importDaily(this.db, priorDaily, publishable, localIds);
+    const daily = publishing ? publishDaily(this.db, publishable, remoteIds) : undefined;
+    const outboundDaily = daily && (daily.picks.length || daily.radar.length || daily.themes.length) ? daily : null;
+    const updateDaily = publishing && fingerprint(priorDaily ?? null) !== fingerprint(outboundDaily);
     const allowedIds = new Set(publishable.map((item) => item.id));
     const brief = visibleBrief(this.db, allowedIds, profile);
     const privateIssue =
@@ -1485,6 +1523,7 @@ class SyncRun {
     if (
       !this.allowPush ||
       (!shareSources &&
+        !updateDaily &&
         !shareEdit &&
         !stateChanged &&
         (previous.sentHash === changeHash || !(newerBrief || hasLocalChange)))
@@ -1502,10 +1541,15 @@ class SyncRun {
     const sendingFocus = current && (shareEdit || bootstrap);
     const outbound = sendingFocus && current ? withSharedFocus(remote.profile, current) : remote.profile;
     const payload = {
+      ...(remote.read_marks === true ? { expected_updated_at: text(remote.updated_at) } : {}),
       profile_revision: shareEdit || shareSources ? Math.max(revision + 1, profile.revision) : revision,
       // Share only the fields accepted in the editorial preview. Preserve
       // server-only data, never send model IDs, local prompts or feed URLs.
-      profile: shareSources ? { ...asRow(outbound), sourceSelection: selection } : outbound,
+      profile: shareSources || updateDaily ? {
+        ...asRow(outbound),
+        ...(shareSources ? {sourceSelection: selection} : {}),
+        ...(updateDaily ? {dailyEdition: outboundDaily} : {}),
+      } : outbound,
       portals: !bootstrap
         ? remote.portals
         : presetState(this.db).flatMap(({ item, source, protectedSource }) =>
@@ -1550,10 +1594,11 @@ class SyncRun {
         issueHash(visibleBrief(this.db, allowedIds)) !== issueHash(brief))
     )
       throw new RelayError("本机关注规则或简报已修改，稍后重新合并");
-    const ack = asRow(await this.client.json("hub/mac/sync-intel", payload, 75_000));
+    const ack = await this.client.sendIntel(remote, payload);
     verifyIntelSnapshot(ack);
     if (
       ack.profile_revision !== payload.profile_revision ||
+      (updateDaily && fingerprint(asRow(ack.profile).dailyEdition ?? null) !== fingerprint(outboundDaily)) ||
       (shareSources && selectionHash(asRow(ack.profile).sourceSelection) !== selectionHash(selection)) ||
       (shareEdit && fingerprint(readSharedFocus(ack.profile)) !== fingerprint(current)) ||
       ack.items.length !== merged.size ||
@@ -1722,7 +1767,7 @@ class SyncRun {
 
     let catalog: Row[] | undefined;
     if (this.client.versioned) {
-      const list = await this.client.json("hub/mac/sync-index");
+      const list = await this.client.json("hub/mac/sync-index", undefined, 150_000);
       if (!Array.isArray(list)) throw new RelayError("书库目录格式不正确");
       catalog = list.map(asRow);
       // Build a digest index only for editions that exist on the relay.
@@ -3223,7 +3268,11 @@ class SyncRun {
         const payload = await this.buildBundle(entry, key, intel);
         if (!payload || containsCredentialLink(JSON.stringify(payload))) return;
         const digest = fingerprint(payload);
-        if (previous.digest === digest) {
+        // Old relays kept only 400 bundles. A prior receipt is not proof the
+        // current server still has the document. Only repair absent records
+        // with a complete index and a conditional create on the upgraded Hub.
+        const restore = this.client.bundleRows > 300 && index.complete && !remoteKeys.has(key);
+        if (!restore && previous.digest === digest) {
           if (remoteKeys.has(key)) this.confirmedBundles.add(entry.id);
           return;
         }
@@ -3702,9 +3751,12 @@ class SyncRun {
       });
     }
     if (!paragraphs.length || (!intel && !paragraphs.some((p) => p.translation))) return null;
-    const packed = packParagraphs(paragraphs);
+    // Keep the old wire layout where it fits, so upgrading the server does
+    // not republish every unchanged book or invalidate existing positions.
+    const packed = packParagraphs(paragraphs, 300) ??
+      (this.client.bundleRows > 300 ? packParagraphs(paragraphs, this.client.bundleRows) : null);
     if (!packed) {
-      this.warnings.push("文献超出服务器双语包容量，完整内容已在本地保留");
+      this.oversize.add(entry.id);
       return null;
     }
     const sections = packed.flatMap((p, index) =>
@@ -3859,10 +3911,9 @@ function noteData(p: SyncNote) {
   };
 }
 
-// The relay caps each bundle at 300 × 12,000 characters. Group adjacent short
+// Group adjacent short
 // paragraphs with a Unicode paragraph separator so other desktops can unpack them.
-function packParagraphs(paragraphs: BundleParagraph[]): BundleParagraph[] | null {
-  const limit = 300;
+function packParagraphs(paragraphs: BundleParagraph[], limit: number): BundleParagraph[] | null {
   if (paragraphs.some((item) => item.original.length > 12_000 || item.translation.length > 12_000))
     return null;
   if (paragraphs.length <= limit) return paragraphs;
@@ -4693,7 +4744,7 @@ export class VpsSyncEngine {
     ) {
       this.lastLibraryChangeAt = this.lastSyncAt;
     }
-    this.lastError = warnings.length ? warnings.join("；").slice(0, 500) : null;
+    this.lastError = warnings.length ? [...new Set(warnings)].join("；").slice(0, 500) : null;
     this.counts = counts;
     return { ok: warnings.length === 0, ...counts, warnings, status: this.getStatus() };
   }

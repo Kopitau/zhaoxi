@@ -173,11 +173,11 @@ const concepts: [RegExp, RegExp][] = [
   ],
   [
     /具身|机器人|触觉|robot/i,
-    /具身|机器人|触觉|embodied|robotic|\brobots?\b|tactile|haptic|vision.language.action/i,
+    /具身|机器人|触觉|embodied|robotic|\brobots?\b|tactile|haptic|\bVLAs?\b|vision.language.action/i,
   ],
   [
     /模型架构|RSI|架构与训练/i,
-    /递归自我改进|模型架构|预训练|自我进化|self.improv|self.evol|language model training|model architecture|pre.training|mixture.of.experts|\b(MoE|RSI)\b|technical report|技术报告/i,
+    /递归自我改进|模型架构|预训练|自我进化|世界模型|联合嵌入预测架构|world[ -]models?\b|\bJEPA\b|joint[ -]embedding predictive architecture|self.improv|self.evol|language model training|model architecture|pre.training|mixture.of.experts|\b(MoE|RSI)\b|technical report|技术报告/i,
   ],
   [
     /AI4S|材料|生物/i,

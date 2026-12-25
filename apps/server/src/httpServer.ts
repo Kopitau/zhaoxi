@@ -1,3 +1,4 @@
+import { dailyAction, dailyControls, localDaily, recordDaily } from "./intel/dailyEdition.ts";
 import { isPaperItem } from "../../../packages/research-library/src/paperDigest.ts";
 import { downloadPaperPdf } from "./intel/paperReview.ts";
 import { resolveArxivPdfUrl } from "./intel/paperLinks.ts";
@@ -227,7 +228,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.6.6",
+          version: "0.7.0",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -396,6 +397,17 @@ export async function startWagentHttpServer(
       }
 
       // ---- Timely Intel APIs ----
+      if (pathname === "/api/intel/daily" && req.method === "GET") {
+        const edition = localDaily(runtime.db, () => runtime.intel.listDistinctItems({ limit: Infinity, offset: 0 }));
+        sendJson(res, 200, {edition, controls: dailyControls(runtime.db)});
+        return;
+      }
+      if (pathname === "/api/intel/daily/feedback" && req.method === "POST") {
+        const input = dailyAction.parse(await readJsonBody(req, 2048));
+        sendJson(res, 200, recordDaily(runtime.db, input));
+        return;
+      }
+
       if (req.method === "GET" && pathname === "/api/intel/bootstrap") {
         const rawCat = parsedUrl.searchParams.get("category");
         const category =

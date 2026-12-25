@@ -161,6 +161,12 @@ function buildDeterministicExternalId(
 /**
  * Parses RSS 2.0 (`<item>`) and Atom / arXiv API (`<entry>`) XML feeds into normalized items.
  */
+// Keep source keywords apart from venue categories, ingestion tags and AI suggestions.
+function keywordFields(block: string) {
+  const words = ["keywords", "keyword", "prism:keyword"].flatMap(tag => readAllTagText(block, tag));
+  return words.length ? { keywords: words } : {};
+}
+
 export function parseFeedXml(
   xml: string,
   fallbackKind: LibraryFeedKind,
@@ -195,6 +201,7 @@ export function parseFeedXml(
       const publishedAt = readTagText(block, ["published", "updated"]);
 
       items.push({
+        ...keywordFields(block),
         externalId,
         title,
         url,
@@ -235,6 +242,7 @@ export function parseFeedXml(
     const publishedAt = readTagText(block, ["pubDate", "dc:date"]);
 
     items.push({
+      ...keywordFields(block),
       externalId,
       title,
       url,

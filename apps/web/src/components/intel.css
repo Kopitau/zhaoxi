@@ -1284,3 +1284,39 @@ html[data-desktop="windows"] .intel-director-content {
 
 .track-focus { color: var(--text-muted); font-size: 13px; padding-top: 8px; }
 .track-focus[aria-pressed=true], .track-focus:hover { color: var(--accent); font-weight: 650; }
+
+.daily-tabs { display:flex; gap:18px; margin-top:12px; border-bottom:1px solid var(--border); }
+.daily-tabs button { padding:6px 0; border-bottom:2px solid transparent; color:var(--text-muted); font-size:14px; }
+.daily-tabs button[aria-pressed="true"] { color:var(--accent); border-color:var(--signal); font-weight:650; }
+.daily-date { font-size:13px; margin-top:9px; color:var(--text-muted); }
+.daily-notes { padding:12px 22px 22px; width:100%; text-align:left; }
+.daily-tag,.daily-notes b,.daily-intro b { color:var(--accent); font-size:13px; font-weight:650; }
+.daily-notes details { padding:13px 0; border-bottom:1px solid var(--border); font-size:14px; }
+.daily-notes summary,.daily-intro summary { cursor:pointer; font-weight:550; line-height:1.65; }
+.daily-notes button,.daily-intro button { color:var(--accent); font-weight:550; padding:6px 0; }
+.daily-radar,.daily-lesson { text-align:left; display:grid; gap:5px; width:100%; line-height:1.55; }
+.daily-radar span,.daily-lesson strong { color:var(--text); }
+.daily-notes p,.daily-lesson span,.daily-intro span { font-size:13px; line-height:1.7; color:var(--text-muted); }
+.daily-intro { padding:12px 16px; margin-bottom:22px; border-left:3px solid var(--signal); background:var(--bg-soft); font-size:14px; line-height:1.7; }
+.daily-intro p { margin:6px 0; }
+.daily-notes button:hover,.daily-intro button:hover { text-decoration:underline; }
+
+.daily-trends { padding:12px 22px; border-bottom:1px solid var(--border); line-height:1.65; font-size:14px; overflow-wrap:anywhere; }
+.daily-trends summary { cursor:pointer; color:var(--accent); font-weight:600; }
+.daily-trends p,.daily-trends small { display:block; font-size:13px; color:var(--text-muted); }
+.daily-trends section,.daily-trends p { margin-top:10px; }
+.daily-trends button { display:block; text-align:left; padding:6px 0; font-weight:500; width:100%; }
+.daily-trends button:hover { color:var(--accent); text-decoration:underline; }
+
+.narrow-bar { display:flex; min-width:0; gap:10px; align-items:center; overflow-x:auto; margin-top:7px; }
+.narrow-bar button { display:inline-flex; gap:5px; align-items:center; flex:none; font-size:13px; padding:4px 0; color:var(--accent); line-height:1.5; white-space:nowrap; }
+.narrow-bar .narrow-selected { background:var(--bg-soft); padding:4px 8px; border-radius:5px; max-width:65%; }
+.narrow-selected span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.narrow-bar button:hover { text-decoration:underline; }
+.dialog-body.narrow-picker { display:flex; gap:13px; padding:18px 22px 24px; min-height:0; overflow-y:auto; }
+.narrow-picker p { font-size:14px; color:var(--text-muted); line-height:1.6; }
+.narrow-picker input { width:100%; min-width:0; }
+.narrow-options { display:flex; flex-wrap:wrap; gap:7px; margin-top:6px; }
+.narrow-options strong { width:100%; font-weight:600; font-size:14px; }
+.narrow-options button { padding:5px 10px; border:1px solid var(--border); border-radius:6px; color:var(--accent); font-size:14px; overflow-wrap:anywhere; }
+.narrow-options button:hover,.narrow-options button[aria-pressed=true] { background:var(--bg-soft); border-color:var(--accent); }

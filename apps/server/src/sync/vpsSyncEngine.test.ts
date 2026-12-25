@@ -1,5 +1,6 @@
 import { sources } from "../../../../packages/research-library/src/intake.ts";
 import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -3271,4 +3272,125 @@ it("syncs a regenerated review of equal depth at the same collection timestamp w
   expect((await engine.syncNow()).intelPulled).toBe(1);
   expect(db.getIntelItem(local!.id)?.digestBullets).toEqual(digestBullets);
   expect(db.getIntelItem(local!.id)?.openedAt).toBeTruthy();
+});
+
+describe("large bilingual libraries", () => {
+  const headers = { "x-wagent-sync": "1", "x-wagent-bundle-rows": "6000" };
+  const desktop = () => Response.json({ role: "desktop", status: "active" }, { headers });
+
+  it("sends every alternating translation past 300 only to a capable server", async () => {
+    let upgraded = false;
+    const f = fixture(ep => ep === "hub/mac/sync-index" ? Response.json([]) : ep === "devices/me" && upgraded ? desktop() : undefined, {
+      syncMode: "push_only", syncIntel: false, syncOriginals: false,
+    });
+    const parts = Array.from({ length: 654 }, (_, i) => "Segment " + i + ". " + quote);
+    for (const n of [1, 2]) {
+      const entry = f.db.saveEntry({ kind: "web", title: "Long " + n, url: url + n, body: parts.join("\n\n") });
+      for (const [i, b] of splitEntryIntoParagraphBlocks(entry, []).entries()) {
+        if (i % 2) f.db.upsertReadingParagraph({
+          entryId: entry.id, physicalPage: 1, anchor: b.anchor, quote: b.text,
+          analysisJson: JSON.stringify({ translation: "第" + i + "段", edited: i === 653 }),
+        });
+      }
+    }
+    const old = await f.engine.syncNow();
+    expect(old.bilingualPushed).toBe(0);
+    expect(old.warnings).toHaveLength(1);
+    expect(old.status).toMatchObject({ connected: true, lastSuccessAt: null });
+    expect(old.warnings[0]).toContain("2 份双语文献");
+    upgraded = true;
+    const next = await f.engine.syncNow();
+    expect(next.warnings).toEqual([]);
+    expect(next.bilingualPushed).toBe(2);
+    const records = f.writes.filter(w => w.endpoint === "hub/mac/sync-bilingual").flatMap(w => w.body.bundles as Json[]);
+    for (const b of records) {
+      const rows = b.paragraphs as Json[];
+      expect(rows.map(r => r.original)).toEqual(parts);
+      expect(rows[653]).toMatchObject({ translation: "第653段", edited: true });
+    }
+  });
+
+  it("conditionally restores evicted documents without trusting an old receipt", async () => {
+    const f = fixture(ep => ep === "hub/mac/sync-index" ? Response.json([]) : ep === "devices/me" ? desktop() : undefined, {
+      syncMode: "push_only", syncIntel: false, syncOriginals: false,
+    });
+    translated(f.db);
+    expect((await f.engine.syncNow()).bilingualPushed).toBe(1);
+    expect((await f.engine.syncNow()).bilingualPushed).toBe(1);
+    const records = f.writes.filter(w => w.endpoint === "hub/mac/sync-bilingual");
+    expect((records[1]!.body.bundles as Json[])[0]!.expected_updated_at).toBe("");
+  });
+
+  it("aborts if a later page belongs to a changed index of the same size", async () => {
+    const f = fixture(ep => ep === "hub/mac/sync-index" ? Response.json([]) : ep === "devices/me" ? desktop() : ep.startsWith("hub/bilingual/index")
+      ? Response.json({ items: [{ bundle_key: ep }], total: 2, has_more: !ep.includes("offset"), revision: ep }) : undefined,
+      { syncMode: "push_only", syncIntel: false });
+    translated(f.db);
+    expect((await f.engine.syncNow()).warnings.join()).toContain("双语包目录在读取时已变化");
+    expect(f.writes.some(w => w.endpoint === "hub/mac/sync-bilingual")).toBe(false);
+  });
+});
+
+it("shares one daily edition by reference and protects concurrent phone read receipts", async () => {
+  const { localDaily, recordDaily } = await import("../intel/dailyEdition.ts");
+  let snapshot: Json = { profile_revision: 1, profile: {}, items: [], updated_at: "t1", read_marks: true };
+  const publisher = fixture((endpoint, init) => {
+    if (endpoint === "hub/intel") return Response.json(snapshot);
+    if (endpoint === "hub/mac/sync-intel") {
+      const body = JSON.parse(String(init.body));
+      expect(body.expected_updated_at).toBe(snapshot.updated_at);
+      snapshot = { ...body, updated_at: "t2", read_marks: true };
+      return Response.json(snapshot);
+    }
+  }, { sourceMode: "publish", syncLibrary: false });
+  publisher.db.ensureIntelSeeded();
+  const profile = publisher.db.getIntelProfile();
+  const today = new Date().toISOString();
+  const articles = publisher.db.upsertIntelItems([0, 1, 2].map((index) => ({
+    portalId: publisher.db.listIntelPortals()[0]!.id,
+    portalName: "Source " + index, category: "paper" as const,
+    title: "研究问题 " + index, url: "https://example.org/daily/" + index,
+    author: null, publishedAt: today, fetchedAt: today, rawExcerpt: "论文",
+    matchedFocus: [profile.currentFocus[index]!.label], filteredOut: false, filterReason: null,
+    dedupeKey: "daily-test-" + index, relevanceScore: 89,
+    digestBullets: ["摘要", "研究问题 · 论文正文｜任务", "方法与原理｜" + "比较不同实验条件。".repeat(100),
+      "关键结果｜结果", "独立评价｜评价", "研究启发｜启发"], whyItMatters: "关注",
+  })));
+  recordDaily(publisher.db, { action: "enable" });
+  recordDaily(publisher.db, { action: "less", id: articles[0]!.id });
+  expect((await publisher.engine.syncNow()).warnings).toEqual([]);
+  const shared = (snapshot.profile as Json).dailyEdition as ReturnType<typeof localDaily>;
+  expect(shared.picks).toHaveLength(3);
+  expect(JSON.stringify(shared)).not.toMatch(/feedback|events|比较不同实验条件|less/);
+  const follower = fixture((ep) => ep === "hub/intel" ? Response.json(snapshot) : undefined,
+    { sourceMode: "follow", syncLibrary: false, syncMode: "pull_only" });
+  follower.db.ensureIntelSeeded();
+  expect((await follower.engine.syncNow()).warnings).toEqual([]);
+  const received = localDaily(follower.db, () => { throw Error("missing shared edition"); });
+  expect(received.picks.map(p => follower.db.getIntelItem(p.id)?.title))
+    .toEqual(shared.picks.map(p => publisher.db.getIntelItem(p.id)?.title));
+  expect(follower.writes).toEqual([]);
+});
+
+it("compresses large snapshots only after the versioned relay advertises support", async () => {
+  const shared = { profile_revision: 1, profile: {}, items: [], updated_at: "v1", read_marks: true,
+    gzip_intel: true, director_messages: [{ id: "example", message: "内容".repeat(17000) }] };
+  let bytes = 0;
+  const publisher = fixture((ep, init) => {
+    if (ep === "devices/me") return Response.json({role:"desktop",status:"active"}, {headers:{"x-wagent-sync":"1"}});
+    if (ep === "hub/intel") return Response.json(shared);
+    if (ep === "hub/mac/sync-intel-gzip") {
+      const body = init.body as Uint8Array;
+      bytes = body.byteLength;
+      const decoded = JSON.parse(gunzipSync(body).toString("utf8"));
+      expect(decoded.expected_updated_at).toBe("v1");
+      expect(decoded.director_messages).toEqual(shared.director_messages);
+      return Response.json(decoded);
+    }
+  }, { sourceMode: "publish", syncLibrary: false });
+  publisher.db.ensureIntelSeeded();
+  expect((await publisher.engine.syncNow()).warnings).toEqual([]);
+  expect(bytes).toBeGreaterThan(0);
+  expect(bytes).toBeLessThan(8000);
+  expect(publisher.calls).not.toContain("hub/mac/sync-intel");
 });

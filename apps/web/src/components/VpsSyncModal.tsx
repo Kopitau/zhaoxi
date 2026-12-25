@@ -30,7 +30,7 @@ export function syncLabel(s: VpsSyncStatus | null) {
   const base = s.phase
     ? phases[s.phase]
     : s.lastError
-      ? "最近同步未完成"
+      ? s.connected ? "已连接，部分内容未同步" : "未连接到服务"
       : time
         ? "同步完成"
         : "等待首次同步";
@@ -293,7 +293,7 @@ export function VpsSyncModal({
                           : syncLabel(status)}
                     </span>
                   </div>
-                  {status.lastError && <Notice error text={`上次尝试未完成。 ${status.lastError}`} />}
+                  {status.lastError && <Notice error text={`${status.connected ? "已连接，部分内容未同步。" : "上次连接失败。"} ${status.lastError}`} />}
                   {!changed && status.focusConflict && (
                     <FocusResolution
                       key={status.focusConflict.confirmation}
@@ -353,10 +353,10 @@ export function VpsSyncModal({
                       </select>
                       <small className="help-text">
                         {draft.sourceMode === "follow"
-                          ? "同步时按云端开关添加、启用或暂停推荐来源，可能增加翻译用量。云端暂无设置时保留本机选择。"
+                          ? "同步时按云端开关添加、启用或暂停推荐来源，可能增加翻译用量。同时接收今日精选。云端暂无设置时保留本机选择。"
                           : draft.sourceMode === "publish"
-                            ? "建议只在一台电脑上发布。其他选择跟随的电脑将沿用这里的推荐来源开关。"
-                            : "可以在一台电脑发布推荐来源，其他电脑选择跟随。"}{" "}
+                            ? "建议只在一台电脑上发布。它会同步今日精选和推荐来源开关，推荐偏好保留在本机。"
+                            : "来源开关由本机管理。开启资讯接收时仍可读取云端今日精选。"}{" "}
                         自定义、已归档和需要认证的来源由各台电脑单独管理。
                       </small>
                     </label>

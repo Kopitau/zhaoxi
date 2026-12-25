@@ -1,3 +1,4 @@
+import { suggestedCategories } from "../subtopics.ts";
 import { KnowledgeDesk } from "../knowledge/KnowledgeDesk.tsx";
 import { directoryDocuments, materialAccept, planImport } from "./importFiles.ts";
 import {
@@ -1365,6 +1366,16 @@ export function LibraryShelf({
                 onChange={(event) => setEditing({ ...editing, tags: event.target.value })}
               />
             </label>
+            {suggestedCategories(
+              editing.role === "auto" ? defaultEntryRole(editing.entry) : editing.role,
+              [editing.title,editing.entry.snippet,editing.entry.contentsPreview].join(" "),
+            ).map(label => (
+              <button type="button" className="dr-category-pill" key={label}
+                aria-pressed={parseTagDraft(editing.tags).includes(label)}
+                onClick={() => setEditing({...editing,tags:toggleTagInDraft(editing.tags,label)})}>
+                根据题名、目录或摘录建议 · {label}
+              </button>
+            ))}
             {allCategories.length > 0 && (
               <div className="dr-tag-suggestions" aria-label="已有分类">
                 {allCategories.slice(0, 14).map((item) => {

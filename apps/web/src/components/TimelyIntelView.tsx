@@ -1,3 +1,6 @@
+import { SubtopicSearch } from "./SubtopicSearch.tsx";
+import { subtopicText, termPredicate } from "./subtopics.ts";
+import { useDaily, DailyNotes, DailyIntro, roleNames, RecentTopics } from "./DailyReading.tsx";
 import { FoundationGuide, useFoundationGuide } from "./FoundationGuide.tsx";
 import { foundationOrder, lessons, placement, tracks } from "./foundations.ts";
 import { readingFilters, readingState, type ReadingFilter } from "./intelReadiness.ts";
@@ -232,10 +235,9 @@ function focusLabel(raw: string) {
 function matchesFocus(item: IntelItem, topic: string) {
   if (!topic || item.matchedFocus.some((tag) => tag === topic || focusLabel(tag) === topic)) return true;
   const corpus = [
-    item.title,
-    item.originalTitle,
+    item.originalTitle || item.title,
     item.rawExcerpt,
-    ...item.digestBullets,
+    ...(isPaperItem(item) ? [] : [item.title,...item.digestBullets]),
     ...item.matchedFocus,
   ].join(" ");
   if (topicScore(corpus, { currentFocus: [{ label: topic, weight: 1 }], digestFormat: {} }) > 0) return true;
@@ -324,7 +326,11 @@ export function TimelyIntelView({
 }: Props) {
   const [data, setData] = useState<IntelBootstrap | null>(null);
   const ready = (item: IntelItem) => digestReady(item, data?.profile.digestFormat.language);
-  const [folder, setFolder] = useState(() => preference("folder", "all"));
+  const [folder, setFolder] = useState(() => preference("folder", localStorage.getItem("zhaoxi.startDaily")==="yes"?"daily":"all"));
+  const isDaily=folder==="daily";
+  const dailyFeed=useDaily(!!data, [data?.profile.revision, syncStamp, data?.items.length].join("/"));
+  const edition=dailyFeed.daily?.edition;
+  const studyItem=useRef("");
   const [readiness, setReadiness] = useState<ReadingFilter>(() => {
     const stored = preference("readiness");
     return stored === "summary" || stored === "translated" ? stored : "all";
@@ -335,6 +341,7 @@ export function TimelyIntelView({
   const [study, setStudy] = useState<{ id: string; title: string }>();
   const [preparing, setPreparing] = useState("");
   const [linkingPdf, setLinkingPdf] = useState<IntelItem | null>(null);
+  const [narrow, setNarrow] = useState(() => preference("narrow"));
   const [topic, setTopic] = useState(() => preference("topic"));
   const [source, setSource] = useState(() => preference("source"));
   const [sort, setSort] = useState<Sort>(() => preference("sort", "recommend") as Sort);
@@ -428,10 +435,10 @@ export function TimelyIntelView({
     return () => clearTimeout(timer);
   }, [message]);
   useEffect(() => {
-    for (const [key, value] of Object.entries({ folder, topic, source, selected, sort, readiness })) {
+    for (const [key, value] of Object.entries({ folder, topic, source, selected, sort, readiness, narrow })) {
       sessionStorage.setItem("intel." + key, value);
     }
-  }, [folder, topic, source, selected, sort, readiness]);
+  }, [folder, topic, source, selected, sort, readiness, narrow]);
 
   const { merged: items, groups } = useMemo(() => mergeIntel(data?.items ?? []), [data?.items]);
   function isSaved(item: IntelItem) {
@@ -439,10 +446,26 @@ export function TimelyIntelView({
     return starred.has(key) || groups.get(key)?.some((i) => starred.has(i.id) || starred.has(legacyKey(i)));
   }
   const inbox = useMemo(() => (items ?? []).filter((it) => !it.dismissed && !it.filteredOut), [items]);
+  const dailyLookup = useMemo(()=>{
+    const map=new Map<string, IntelItem>();
+    for(const item of inbox)for(const row of groups.get(canonicalIntelKey(item))??[item]){
+      if(!row.filteredOut&&!row.dismissed)map.set(row.id,item);
+    }
+    return map;
+  },[groups,inbox]);
+  const dailyPicks = useMemo(()=>{
+    const map=new Map<string, NonNullable<typeof edition>["picks"][number]>();
+    for(const pick of edition?.picks??[]){
+      const item=dailyLookup.get(pick.id);
+      if(item && !map.has(item.id)) map.set(item.id,pick);
+    }
+    return map;
+  },[edition,dailyLookup]);
   function matches(it: IntelItem, filter: string) {
     if (filter === "dismissed") return it.dismissed || it.filteredOut;
     if (filter === "starred") return !it.dismissed && !!isSaved(it);
     if (it.dismissed || it.filteredOut) return false;
+    if(filter==="daily")return dailyPicks.has(it.id);
     switch (filter) {
       case "all":
         return true;
@@ -464,7 +487,7 @@ export function TimelyIntelView({
     }
   }
   const lower = searchQuery.trim().toLowerCase();
-  const scoped = useMemo(() => {
+  const baseStories = useMemo(() => {
     const filtered = items.filter(
       (it) =>
         (matches(it, folder) ||
@@ -487,6 +510,10 @@ export function TimelyIntelView({
             ...it.matchedFocus.map(topicName),
           ].some((s) => s && display(s).toLowerCase().includes(lower))),
     );
+    if(isDaily) {
+      const order=[...dailyPicks.keys()];
+      return filtered.sort((a,b)=>order.indexOf(a.id)-order.indexOf(b.id));
+    }
     if (sort === "foundation") return foundationOrder(
       focused ? filtered.filter((it) => placement(it, guide.track).group === guide.track) : filtered, guide.track,
     );
@@ -508,10 +535,22 @@ export function TimelyIntelView({
         score(b.relevanceScore) - score(a.relevanceScore) ||
         byTime(b) - byTime(a),
     );
-  }, [folder, topic, source, lower, sort, focused, guide.track, items, starred, selected, data?.profile]);
+  }, [isDaily,dailyPicks,folder, topic, source, lower, sort, focused, guide.track, items, starred, selected, data?.profile]);
+  const scoped = useMemo(() => {
+    if (!narrow) return baseStories;
+    const matches = termPredicate(narrow);
+    return baseStories.filter(item => matches(subtopicText(item)));
+  }, [baseStories, narrow]);
+  const choices = useMemo(() => readiness==="all" ? baseStories :
+    baseStories.filter(item=>readingState(item)[readiness]), [baseStories,readiness]);
   const states = useMemo(() => new Map(scoped.map((item) => [item.id, readingState(item)])), [scoped]);
   const visible = useMemo(() => scoped.filter((item) => states.get(item.id)![readiness]), [scoped, states, readiness]);
-  const current = visible.find((it) => it.id === selected) ?? visible[0];
+  const current = visible.find((it) => it.id === selected) ?? (isDaily ? visible.find(it=>!it.openedAt) : undefined) ?? visible[0];
+  const dailyPick=isDaily&&current?dailyPicks.get(current.id):undefined;
+  useEffect(() => {
+    // Keep the open article in place across a background read receipt.
+    if (isDaily && current && !selected) setSelected(current.id);
+  }, [current?.id, selected, isDaily]);
   function handoff() {
     if (!current) return;
     onRequestHandoff({
@@ -574,7 +613,7 @@ export function TimelyIntelView({
     const timer = setTimeout(() => void load(), Math.min(2147483647, Math.max(1, expiry - Date.now() + 10)));
     return () => clearTimeout(timer);
   }, [data?.profile]);
-  const title = [...folders, ...categories].find((c) => c.id === folder)?.name ?? "全部资讯";
+  const title = isDaily ? "今日精选" : [...folders, ...categories].find((c) => c.id === folder)?.name ?? "全部资讯";
   useEffect(() => {
     setPendingPause("");
     detail.current?.scrollTo({ top: 0 });
@@ -596,8 +635,11 @@ export function TimelyIntelView({
     }
   }, [dialog, current?.id]);
   function move(next: string) {
+    if(next==="daily" || next==="all") localStorage.setItem("zhaoxi.startDaily",next==="daily"?"yes":"no");
+    if(next==="daily")setReadiness("all");
     setFocused(false);
     setFolder(next);
+    setNarrow("");
     setSource("");
     setTopic("");
     setSelected("");
@@ -617,6 +659,7 @@ export function TimelyIntelView({
     } else next.add(key);
     localStorage.setItem("wagent.saved", JSON.stringify([...next]));
     setStarred(next);
+    void dailyFeed.feedback(isSaved(item)?"unsave":"save",item.id);
   }
   async function change(item: IntelItem, patch: Parameters<typeof wagentApi.updateIntelItem>[1]) {
     try {
@@ -662,6 +705,7 @@ export function TimelyIntelView({
               ),
             },
         );
+      studyItem.current=item.id;
       setStudy(result.entry);
     } catch (error) {
       fail(error);
@@ -938,6 +982,11 @@ export function TimelyIntelView({
                   {collecting ? "收集中" : "收集"}
                 </button>
               </div>
+              {(folder==="all" || isDaily)&&<div className="daily-tabs" role="group" aria-label="阅读范围">
+                <button aria-pressed={isDaily} onClick={()=>move("daily")}>今日精选</button>
+                <button aria-pressed={!isDaily} onClick={()=>move("all")}>全部资讯</button>
+              </div>}
+              {isDaily?<div className="daily-date">{edition?.day} · 先读一篇，其余按需展开</div>:<>
               <div className="filter-row">
                 <label className="compact-select">
                   <span>{sourceOptions.find((s) => s[0] === source)?.[1] ?? "全部来源"}</span>
@@ -993,12 +1042,24 @@ export function TimelyIntelView({
                   </button>
                 ))}
               </div>
+              </>}
               {data?.cloudFocus && sharedFocusDiffers(data) && (
                 <button className="feed-cloud-hint" onClick={() => setDialog("shared")}>
                   本机 {data.profile.currentFocus.length} 个主题 · 云端 {data.cloudFocus.focusTopics.length}{" "}
                   个，核对偏好
                 </button>
               )}
+              {!isDaily && <SubtopicSearch
+                topic={topic}
+                scope={topic ? topicName(topic) : title}
+                value={narrow}
+                items={choices}
+                onChange={value => {
+                  setNarrow(value);
+                  setSelected("");
+                  list.current?.scrollTo({top:0});
+                }}
+              />}
               {topic && (
                 <button className="topic-reset" onClick={() => setTopic("")}>
                   {topicName(topic)}
@@ -1013,13 +1074,21 @@ export function TimelyIntelView({
               )}
             </header>
             <div className="feed-scroll" ref={list}>
-              {sort === "foundation" && !lower && (
+              {(isDaily || folder === "all") && !narrow && !lower && !topic && !source && readiness === "all" && (
+                <RecentTopics items={inbox} day={edition?.day} open={(item) => {
+                  move("all");
+                  onClearSearch();
+                  setReadiness("all");
+                  choose(item);
+                }} />
+              )}
+              {!isDaily && sort === "foundation" && !lower && (
                 <button className="foundation-next" onClick={() => setDialog("foundation")}>
                   <span>{guide.next ? "下一步 · " + guide.next.kind : "路线已完成"}　{guide.done.size}/{lessons.length}</span>
                   <strong>{guide.next?.goal ?? "回顾经典与综述"} ↗</strong>
                 </button>
               )}
-              {sort !== "foundation" && brief && readiness === "all" && !topic && !lower && folder === "all" && !source && (
+              {sort !== "foundation" && !narrow && brief && readiness === "all" && !topic && !lower && folder === "all" && !source && (
                 <button className="brief-link" onClick={() => setDialog("brief")}>
                   <img className="engraving" src="/observatory.png" alt="" />
                   <span className="brief-cover">
@@ -1056,6 +1125,9 @@ export function TimelyIntelView({
                     onClick={() => choose(item)}
                     onDoubleClick={() => void open(item)}
                   >
+                    {isDaily&&dailyPicks.has(item.id)&&<span className="daily-tag">
+                      {roleNames[dailyPicks.get(item.id)!.role]} · {topicName(dailyPicks.get(item.id)!.topic)}
+                    </span>}
                     <strong>
                       {!item.openedAt && <i className="unread" aria-label="未读" />}
                       {display(item.title)}
@@ -1064,7 +1136,7 @@ export function TimelyIntelView({
                       {display(item.digestBullets[0] || item.rawExcerpt || item.whyItMatters)}
                     </span>
                     <span className="feed-status">
-                      {sort === "foundation" && <span>{placement(item, guide.track).label}</span>}
+                      {!isDaily && sort === "foundation" && <span>{placement(item, guide.track).label}</span>}
                       <span data-ready={status.summary}>{status.label}</span>
                       {status.translation && <span data-ready={status.translated}>{status.translation}</span>}
                     </span>
@@ -1077,7 +1149,18 @@ export function TimelyIntelView({
                   </button>
                 );
               })}
-              {data && !visible.length && (
+              {isDaily && <DailyNotes feed={dailyFeed} lookup={dailyLookup} done={guide.done}
+                learn={index=>{guide.pick(index);setDialog("foundation");}}
+                open={item=>{move("all");onClearSearch();setReadiness("all");choose(item);}}/>}
+              {isDaily && !visible.length && <div className="subtle-state">
+                {!edition?(dailyFeed.error?"":"正在整理今日精选…"):lower?"今日精选中暂无匹配资料":"暂无符合条件的新解读"}
+                <button className="btn" onClick={()=>move("all")}>浏览全部资讯</button>
+              </div>}
+              {data && !isDaily && !visible.length && narrow && <div className="subtle-state">
+                <span>当前范围内没有匹配「{narrow}」的资料</span>
+                <button className="btn" onClick={()=>setNarrow("")}>清除细分</button>
+              </div>}
+              {data && !isDaily && !visible.length && !narrow && (
                 <div className="subtle-state empty-collection">
                   <strong role="status">
                     {readiness !== "all" ? "当前范围内暂无" + readingFilters[readiness] + "的资讯" : lower ? "没有匹配的资讯" : folder === "starred" ? "还没有稍后读的资讯" : "这里暂无资讯"}
@@ -1192,6 +1275,15 @@ export function TimelyIntelView({
               </div>
               <article className="story-scroll" ref={detail}>
                 <div className="story">
+                  {dailyPick && (
+                    <DailyIntro
+                      key={current.id}
+                      pick={dailyPick}
+                      done={guide.done}
+                      controls={dailyFeed.daily?.controls}
+                      onFeedback={(kind) => dailyFeed.feedback(kind, current.id)}
+                    />
+                  )}
                   <div className="story-byline">
                     <span className="story-kind">{labels[sourceKind(current)]}</span>
                     <strong>{current.portalName}</strong>
@@ -1466,6 +1558,7 @@ export function TimelyIntelView({
           onClose={() => setStudy(undefined)}
           onSaved={() => {
             setStudy(undefined);
+            void dailyFeed.feedback("study",studyItem.current);
             setMessage({ text: "已加入学习模块，共用书库中的原资料。" });
           }}
         />

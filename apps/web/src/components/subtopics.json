@@ -1,0 +1,16 @@
+[
+  {"name":"强化学习与后训练","match":["强化学习","后训练","post-training","reinforcement learning","rlhf"],"topics":{
+    "GRPO":["group relative policy optimization","组相对策略优化"],"RLVR":["verifiable reward","可验证奖励"],"偏好优化":["DPO","RLHF","preference optimization","preference learning"],"奖励模型":["reward model","process reward","PRM","过程奖励"],"策略优化":["PPO","policy optimization","policy gradient","策略梯度"],"指令微调":["SFT","instruction tuning","supervised fine-tuning","监督微调"]}},
+  {"name":"模型架构与训练","match":["模型","架构","rsi","预训练","world model"],"topics":{
+    "JEPA":["joint embedding predictive architecture","joint-embedding predictive architecture","联合嵌入预测"],"世界模型":["world model","JEPA"],"自我改进":["RSI","self-improvement","self-evolution","自我进化"],"混合专家":["MoE","mixture of experts"],"预训练":["pretraining","pre-training"],"蒸馏":["distillation"]}},
+  {"name":"具身智能与机器人","match":["具身","触觉","机器人","robot","embodied"],"topics":{
+    "VLA":["vision-language-action","视觉语言动作"],"机器人世界模型":["world model","世界模型","JEPA"],"触觉感知":["tactile","haptic","触觉"],"操作与抓取":["manipulation","grasp","抓取"],"模仿学习":["imitation learning","behavior cloning","行为克隆"],"扩散策略":["diffusion policy"]}},
+  {"name":"Agent 评测与工具","match":["agent eval","评测","tool-use","工具调用"],"topics":{
+    "工具调用":["tool use","tool-use","function calling","函数调用"],"MCP":["model context protocol","模型上下文协议"],"智能体基准":["agent benchmark","agent evaluation","智能体评测","智能体评估"],"浏览器操作":["web agent","browser agent","computer use","网页智能体"],"多智能体":["multi-agent","multiagent"]}},
+  {"name":"长上下文与记忆","match":["long-context","memory","上下文","记忆"],"topics":{
+    "KV Cache":["kv-cache","kvcache","KV 缓存","键值缓存"],"上下文压缩":["context compression","prompt compression","提示压缩"],"长期记忆":["long-term memory","agent memory","智能体记忆"],"检索增强":["RAG","retrieval-augmented"],"稀疏注意力":["sparse attention"]}},
+  {"name":"AI 编程与 Agent 框架","match":["coding","编程","harness","代码"],"topics":{
+    "SWE-bench":["swebench","swe bench"],"代码生成":["code generation","code synthesis"],"自动修复":["program repair","bug fixing","错误修复","补丁生成"],"编程助手":["coding agent","claude code","codex","编程智能体"],"执行沙箱":["sandbox","沙箱"]}},
+  {"name":"AI4S · 生物与材料","match":["ai4s","材料","生物","科学"],"topics":{
+    "蛋白质结构":["protein structure","AlphaFold","蛋白质折叠"],"分子设计":["molecular design","molecule generation","分子生成"],"药物发现":["drug discovery","drug design","药物设计"],"晶体与材料":["crystal","materials discovery","材料发现","晶体"],"基因组":["genome","genomic","基因组学"]}}
+]

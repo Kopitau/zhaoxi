@@ -1,3 +1,4 @@
+import { sourceKeywords } from "./catalog.ts";
 import {
   inspectBatches,
   requestTooLarge,
@@ -268,7 +269,9 @@ function parseHuggingFace(portal: PublicPortal, raw: string): RawPortalItem[] {
       publishedAt:
         asText(isPaper ? (paper.publishedAt ?? row.publishedAt) : (repo.lastModified ?? repo.createdAt)) ||
         null,
-      rawExcerpt: isPaper ? asText(paper.summary).slice(0, 8_000) : stats,
+      rawExcerpt: isPaper
+        ? [sourceKeywords(paper.keywords ?? paper.author_keywords), asText(paper.summary)].filter(Boolean).join("\n").slice(0, 8_000)
+        : stats,
     });
   }
   return items;
@@ -469,7 +472,7 @@ async function fetchPortalCandidates(
       url,
       author: item.authors.slice(0, 4).join(", ") || null,
       publishedAt: item.publishedAt ?? null,
-      rawExcerpt: (item.summary ?? "").slice(0, 8_000),
+      rawExcerpt: [sourceKeywords(item.keywords), item.summary].filter(Boolean).join("\n").slice(0, 8_000),
     };
   });
   if (arxiv) return select(rows);
