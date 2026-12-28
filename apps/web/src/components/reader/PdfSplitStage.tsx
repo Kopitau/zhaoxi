@@ -2,7 +2,24 @@ import { referenceMarker } from "./citationTarget.ts";
 import { boundsInPane, counterpartPosition } from "./pdfAlignment.ts";
 import { optionKey } from "../../platform.ts";
 import { AuthorLine } from "./AuthorLine.tsx";
-import { Languages, LoaderCircle, ScanText, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Highlighter,
+  Languages,
+  LoaderCircle,
+  Maximize2,
+  MessageCircle,
+  MessageSquareText,
+  Minus,
+  MoveHorizontal,
+  PencilLine,
+  Plus,
+  ScanText,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   Fragment,
   memo,
@@ -15,9 +32,19 @@ import {
   type MouseEvent,
 } from "react";
 
-import type { DocumentParagraph, DocumentView } from "../../api.ts";
+import { wagentApi, type DocumentParagraph, type DocumentView } from "../../api.ts";
 import { ParagraphActions, type ReaderActions } from "./ParagraphActions.tsx";
 import { usePdfDocument } from "./PdfDocument.tsx";
+import {
+  collectSelectionRects,
+  createPdfHighlightId,
+  PDF_HIGHLIGHT_PALETTE,
+  pdfHighlightColor,
+  sanitizePdfHighlights,
+  type PdfHighlight,
+  type PdfHighlightRect,
+} from "./pdfHighlights.ts";
+import { resolvePdfDestination } from "./pdfOutline.ts";
 import { PdfPage } from "./PdfPage.tsx";
 import { PageScrubber } from "./PageScrubber.tsx";
 import type { PdfTable } from "./pdfTables.ts";
@@ -210,7 +237,10 @@ const TranslationPage = memo(function TranslationPage({
                 </h3>
               ) : (
                 <h3 data-anchor={p.anchor} onClick={select} className="dr-split-h">
-                  {peek ? p.original : p.translation || headingTranslation(p.original)}
+                  <RichMathText
+                    text={peek ? p.original : p.translation || headingTranslation(p.original)}
+                    onPreviewFormula={actions.preview}
+                  />
                 </h3>
               )}
               {p === title && byline}
@@ -279,6 +309,21 @@ interface Peek {
   pinned: boolean;
 }
 
+interface PdfSelectionDraft {
+  readonly page: number;
+  readonly quote: string;
+  readonly rects: readonly PdfHighlightRect[];
+  readonly anchor: string | null;
+  readonly x: number;
+  readonly y: number;
+}
+
+interface ActiveHighlightCard {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+}
+
 export function PdfSplitStage({
   tables,
   doc,
@@ -290,6 +335,8 @@ export function PdfSplitStage({
   dragScroll,
   onPoint,
   onJumpPage,
+  onReturnPoint,
+  onAskQuote,
   actions,
   onTranslate,
   onScan,
@@ -305,18 +352,30 @@ export function PdfSplitStage({
   dragScroll: boolean;
   onPoint: (point: ReadingPoint) => void;
   onJumpPage: (page: number) => void;
+  onReturnPoint?: (() => void) | undefined;
+  onAskQuote?: ((page: number, text: string, anchor?: string | null) => void) | undefined;
   actions: ReaderActions;
   onTranslate: () => void;
   onScan?: (page: number) => void;
   translating: boolean;
 }) {
   const { pdf, error, retry, ratio } = usePdfDocument();
+  const [pdfFit, setPdfFit] = useState<"fit-width" | "fit-page" | "custom">(() =>
+    zoom === 100 ? "fit-width" : "custom",
+  );
+  const [pdfZoom, setPdfZoom] = useState(zoom);
   const [layout, setLayout] = useState({ width: 0, height: 0, left: 0, right: 0 });
   const { width } = layout;
   const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set());
   const [hover, setHover] = useState<string | null>(null);
   const [peek, setPeek] = useState<Peek | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [highlights, setHighlights] = useState<PdfHighlight[]>([]);
+  const [pdfSel, setPdfSel] = useState<PdfSelectionDraft | null>(null);
+  const [hlCard, setHlCard] = useState<ActiveHighlightCard | null>(null);
+  const [hlNoteDraft, setHlNoteDraft] = useState("");
+  const [annotsOpen, setAnnotsOpen] = useState(false);
+  const [copiedHint, setCopiedHint] = useState(false);
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
   useDragScroll(left, dragScroll);
@@ -327,11 +386,92 @@ export function PdfSplitStage({
   const pointRef = useRef(point);
   pointRef.current = point;
   const pendingJump = useRef<ReadingPoint | null>(null);
+  const pendingDestY = useRef<{ page: number; yFraction: number } | null>(null);
   const restoring = useRef<ReadingPoint | null>(null);
   const currentMarkers = useRef<Partial<Record<"left" | "right", HTMLElement>>>({});
   const heldPage = useRef<{ node: HTMLElement; top: number; bottom: boolean } | null>(null);
   const lastTarget = useRef<ReadingPoint | null>(null);
   const programmatic = useRef(new WeakMap<HTMLElement, number>());
+  const hlCacheKey = `wagent.pdf.hl.${doc.entry.id}`;
+
+  useEffect(() => {
+    setPdfZoom(zoom);
+    setPdfFit(zoom === 100 ? "fit-width" : "custom");
+  }, [zoom]);
+
+  useEffect(() => {
+    let activeLoad = true;
+    setPdfSel(null);
+    setHlCard(null);
+    setAnnotsOpen(false);
+    let fallback: PdfHighlight[] = [];
+    try {
+      fallback = sanitizePdfHighlights(JSON.parse(localStorage.getItem(hlCacheKey) ?? "[]"));
+    } catch {
+      fallback = [];
+    }
+    setHighlights(fallback);
+    void wagentApi
+      .getPdfHighlights(doc.entry.id)
+      .then((res) => {
+        if (!activeLoad) return;
+        const clean = sanitizePdfHighlights(res.highlights);
+        if (clean.length > 0 || fallback.length === 0) {
+          setHighlights(clean);
+          try {
+            localStorage.setItem(hlCacheKey, JSON.stringify(clean));
+          } catch {
+            // Storage quota is optional.
+          }
+        }
+      })
+      .catch(() => {
+        // Keep local cache when backend endpoint is unavailable.
+      });
+    return () => {
+      activeLoad = false;
+    };
+  }, [doc.entry.id, hlCacheKey]);
+
+  const persistHighlights = useCallback(
+    (next: PdfHighlight[]) => {
+      setHighlights(next);
+      try {
+        localStorage.setItem(hlCacheKey, JSON.stringify(next));
+      } catch {
+        // Storage quota is optional.
+      }
+      void wagentApi.savePdfHighlights(doc.entry.id, next).catch(() => undefined);
+    },
+    [doc.entry.id, hlCacheKey],
+  );
+
+  const highlightsByPage = useMemo(() => {
+    const map = new Map<number, PdfHighlight[]>();
+    for (const hl of highlights) {
+      const list = map.get(hl.page) ?? [];
+      list.push(hl);
+      map.set(hl.page, list);
+    }
+    return map;
+  }, [highlights]);
+
+  const sortedHighlights = useMemo(
+    () =>
+      [...highlights].sort((a, b) =>
+        a.page !== b.page ? a.page - b.page : (a.rects[0]?.y ?? 0) - (b.rects[0]?.y ?? 0),
+      ),
+    [highlights],
+  );
+
+  const activeHighlight = useMemo(
+    () => (hlCard ? highlights.find((item) => item.id === hlCard.id) ?? null : null),
+    [hlCard, highlights],
+  );
+
+  useEffect(() => {
+    setHlNoteDraft(activeHighlight?.note ?? "");
+  }, [activeHighlight?.id, activeHighlight?.note]);
   const pages = useMemo(() => {
     const groups = new Map<number, DocumentParagraph[]>();
     for (const paragraph of doc.paragraphs) {
@@ -376,8 +516,15 @@ export function PdfSplitStage({
       const style = getComputedStyle(element);
       const available = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       if (available <= 0) return;
+      const computedWidth =
+        pdfFit === "fit-page"
+          ? Math.max(
+              220,
+              Math.floor(Math.min(available, Math.max(240, (element.clientHeight - 40) / Math.max(0.4, ratio)))),
+            )
+          : Math.max(220, Math.floor((available * pdfZoom) / 100));
       const next = {
-        width: Math.floor((available * zoom) / 100),
+        width: computedWidth,
         height: element.clientHeight,
         left: element.clientWidth,
         right: right.current?.clientWidth ?? 0,
@@ -396,7 +543,22 @@ export function PdfSplitStage({
     observer.observe(element);
     if (right.current) observer.observe(right.current);
     return () => observer.disconnect();
-  }, [zoom, split]);
+  }, [pdfZoom, pdfFit, ratio, split]);
+
+  // Zotero-style Ctrl+Wheel / trackpad pinch zoom on the PDF pane.
+  useEffect(() => {
+    const pane = left.current;
+    if (!pane) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const step = event.deltaY < 0 ? 10 : -10;
+      setPdfFit("custom");
+      setPdfZoom((current) => Math.max(50, Math.min(300, Math.round((current + step) / 5) * 5)));
+    };
+    pane.addEventListener("wheel", onWheel, { passive: false });
+    return () => pane.removeEventListener("wheel", onWheel);
+  }, []);
 
   const rememberPage = useCallback((container: HTMLElement) => {
     if (container !== right.current) return;
@@ -430,9 +592,13 @@ export function PdfSplitStage({
       if (marker && location.reference) marker.dataset.currentCitation = String(location.reference);
       currentMarkers.current[side] = marker;
       const element = marker ?? paragraph;
-      const offset = element
+      let offset = element
         ? anchorPosition(container, element) - Math.min(160, container.clientHeight * 0.22)
         : page.offsetTop - 12;
+      if (side === "left" && pendingDestY.current?.page === location.page) {
+        offset = page.offsetTop + pendingDestY.current.yFraction * page.offsetHeight - 48;
+        pendingDestY.current = null;
+      }
       scrollTo(container, offset);
       return !!element;
     },
@@ -568,6 +734,8 @@ export function PdfSplitStage({
     setPeek(null);
     setHover(null);
     setPreviewOpen(false);
+    setPdfSel(null);
+    setHlCard(null);
     window.clearTimeout(hoverTimer.current);
     window.clearTimeout(leaveTimer.current);
   };
@@ -576,17 +744,171 @@ export function PdfSplitStage({
     const close = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
-        (peek || previewOpen) &&
+        (peek || previewOpen || pdfSel || hlCard || annotsOpen) &&
         !document.querySelector("dialog[open], .modal-backdrop")
       ) {
         event.stopPropagation();
         event.preventDefault();
         dismiss();
+        setAnnotsOpen(false);
       }
     };
     window.addEventListener("keydown", close, true);
     return () => window.removeEventListener("keydown", close, true);
-  }, [peek, previewOpen]);
+  }, [peek, previewOpen, pdfSel, hlCard, annotsOpen]);
+
+  useEffect(() => {
+    if (!pdfSel && !hlCard && !annotsOpen) return;
+    const outside = (event: PointerEvent) => {
+      const targetEl = event.target as HTMLElement;
+      if (pdfSel && !targetEl.closest(".dr-pdf-selbar")) setPdfSel(null);
+      if (hlCard && !targetEl.closest(".dr-pdf-hl-card, .dr-pdf-note-pin")) setHlCard(null);
+      if (annotsOpen && !targetEl.closest(".dr-pdf-annots-popover, .dr-pdf-toolbar-float"))
+        setAnnotsOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [pdfSel, hlCard, annotsOpen]);
+
+  const handleLinkDest = useCallback(
+    (dest: string | readonly unknown[]) => {
+      if (!pdf) return;
+      void resolvePdfDestination(pdf, dest).then((resolved) => {
+        if (!resolved) return;
+        if (resolved.yFraction !== undefined) {
+          pendingDestY.current = { page: resolved.page, yFraction: resolved.yFraction };
+        }
+        onJumpPage(resolved.page);
+      });
+    },
+    [pdf, onJumpPage],
+  );
+
+  const openHighlightCard = useCallback((hl: PdfHighlight, clientX: number, clientY: number) => {
+    setPdfSel(null);
+    setPeek(null);
+    setHlCard({
+      id: hl.id,
+      x: Math.max(12, Math.min(window.innerWidth - 312, clientX - 140)),
+      y: clientY > 240 ? clientY - 190 : Math.min(window.innerHeight - 210, clientY + 18),
+    });
+  }, []);
+
+  const handlePdfMouseUp = (event: MouseEvent<HTMLElement>) => {
+    const sel = window.getSelection();
+    const quote = sel?.toString().replace(/\s+/gu, " ").trim() ?? "";
+    if (!sel?.rangeCount || !quote) return;
+    const range = sel.getRangeAt(0);
+    const startNode = range.startContainer;
+    const startEl = startNode instanceof Element ? startNode : startNode.parentElement;
+    if (!startEl?.closest(".dr-pdf-text")) return;
+    const pageEl = startEl.closest<HTMLElement>("[data-pdf-page]");
+    const pageNum = Number(pageEl?.dataset.pdfPage);
+    if (!pageEl || !Number.isInteger(pageNum) || pageNum <= 0) return;
+    const rects = collectSelectionRects(range, pageEl);
+    if (!rects.length) return;
+    // Prevent DeepReadView's whole-paragraph selection popup from firing on PDF text selections.
+    event.stopPropagation();
+    const anchor = startEl.closest<HTMLElement>("[data-anchor]")?.dataset.anchor ?? null;
+    const box = range.getBoundingClientRect();
+    setHlCard(null);
+    setPeek(null);
+    setCopiedHint(false);
+    setPdfSel({
+      page: pageNum,
+      quote: quote.slice(0, 4000),
+      rects,
+      anchor,
+      x: Math.max(12, Math.min(window.innerWidth - 300, box.left + box.width / 2 - 145)),
+      y: box.top > 110 ? box.top - 48 : Math.min(window.innerHeight - 54, box.bottom + 8),
+    });
+  };
+
+  const createHighlightFromSelection = (color: string, openNote = false) => {
+    if (!pdfSel) return;
+    const nextItem: PdfHighlight = {
+      id: createPdfHighlightId(),
+      page: pdfSel.page,
+      color,
+      quote: pdfSel.quote,
+      note: "",
+      rects: pdfSel.rects,
+      createdAt: new Date().toISOString(),
+    };
+    persistHighlights([...highlights, nextItem]);
+    window.getSelection()?.removeAllRanges();
+    const { x, y } = pdfSel;
+    setPdfSel(null);
+    if (openNote) {
+      openHighlightCard(nextItem, x + 140, y + 36);
+    }
+  };
+
+  const updateHighlight = (id: string, patch: Partial<Pick<PdfHighlight, "color" | "note">>) => {
+    persistHighlights(highlights.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  };
+
+  const deleteHighlight = (id: string) => {
+    persistHighlights(highlights.filter((item) => item.id !== id));
+    if (hlCard?.id === id) setHlCard(null);
+  };
+
+  const copyQuoteText = (text: string) => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopiedHint(true);
+      window.setTimeout(() => setCopiedHint(false), 1200);
+    });
+  };
+
+  const handlePdfClick = (event: MouseEvent<HTMLElement>) => {
+    if (window.getSelection()?.isCollapsed === false) return;
+    const pageEl = (event.target as HTMLElement).closest<HTMLElement>("[data-pdf-page]");
+    const pageNum = Number(pageEl?.dataset.pdfPage);
+    if (pageEl && Number.isInteger(pageNum) && pageNum > 0) {
+      const pageHighlights = highlightsByPage.get(pageNum);
+      if (pageHighlights?.length) {
+        const box = pageEl.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0) {
+          const xPct = (event.clientX - box.left) / box.width;
+          const yPct = (event.clientY - box.top) / box.height;
+          const hit = pageHighlights.find((hl) =>
+            hl.rects.some(
+              (r) =>
+                xPct >= r.x - 0.004 &&
+                xPct <= r.x + r.w + 0.004 &&
+                yPct >= r.y - 0.004 &&
+                yPct <= r.y + r.h + 0.004,
+            ),
+          );
+          if (hit) {
+            event.stopPropagation();
+            openHighlightCard(hit, event.clientX, event.clientY);
+            return;
+          }
+        }
+      }
+    }
+    onText(event, true);
+  };
+
+  const stepPdfZoom = (delta: number) => {
+    setPdfFit("custom");
+    setPdfZoom((current) => Math.max(50, Math.min(300, current + delta)));
+  };
+
+  const jumpToHighlight = (hl: PdfHighlight) => {
+    setAnnotsOpen(false);
+    const firstRect = hl.rects[0];
+    if (firstRect) {
+      pendingDestY.current = { page: hl.page, yFraction: Math.max(0, firstRect.y - 0.12) };
+    }
+    onJumpPage(hl.page);
+    setHlCard({
+      id: hl.id,
+      x: Math.max(20, Math.min(window.innerWidth - 320, window.innerWidth / 2 - 150)),
+      y: 120,
+    });
+  };
 
   useEffect(
     () => () => {
@@ -697,7 +1019,8 @@ export function PdfSplitStage({
         onMouseOut={(event) => {
           if ((event.relatedTarget as HTMLElement | null)?.dataset?.anchor !== hover) leave();
         }}
-        onClick={(event) => onText(event, true)}
+        onMouseUp={handlePdfMouseUp}
+        onClick={handlePdfClick}
       >
         {error ? (
           <div className="dr-empty" role="alert">
@@ -721,9 +1044,13 @@ export function PdfSplitStage({
               width={width}
               defaultRatio={ratio}
               paragraphs={pages.get(page) ?? noParagraphs}
+              highlights={highlightsByPage.get(page)}
+              activeHighlightId={hlCard?.id ?? null}
               active={point.page === page ? point.anchor : null}
               hover={hover}
               onReady={onPageReady}
+              onLinkDest={handleLinkDest}
+              onClickHighlightNote={openHighlightCard}
             />
           ))
         )}
@@ -842,6 +1169,280 @@ export function PdfSplitStage({
           </footer>
         </aside>
       )}
+      {pdf && (
+        <div className="dr-pdf-toolbar-float" role="toolbar" aria-label="PDF 视图控制">
+          {onReturnPoint && (
+            <>
+              <button
+                type="button"
+                className="dr-pdf-tb-btn"
+                title={`返回跳转前位置 (${optionKey}+←)`}
+                onClick={onReturnPoint}
+              >
+                <ArrowLeft size={13} />
+                <span>返回</span>
+              </button>
+              <span className="dr-pdf-tb-sep" />
+            </>
+          )}
+          <button
+            type="button"
+            className="dr-pdf-tb-icon"
+            aria-label="缩小 PDF"
+            title="缩小 (Ctrl+滚轮)"
+            disabled={pdfZoom <= 50 && pdfFit === "custom"}
+            onClick={() => stepPdfZoom(-15)}
+          >
+            <Minus size={13} />
+          </button>
+          <button
+            type="button"
+            className="dr-pdf-tb-zoom"
+            title="重置为 100% 适应页宽"
+            onClick={() => {
+              setPdfZoom(100);
+              setPdfFit("fit-width");
+            }}
+          >
+            {pdfFit === "fit-page" ? "整页" : `${pdfZoom}%`}
+          </button>
+          <button
+            type="button"
+            className="dr-pdf-tb-icon"
+            aria-label="放大 PDF"
+            title="放大 (Ctrl+滚轮)"
+            disabled={pdfZoom >= 300}
+            onClick={() => stepPdfZoom(15)}
+          >
+            <Plus size={13} />
+          </button>
+          <span className="dr-pdf-tb-sep" />
+          <button
+            type="button"
+            className="dr-pdf-tb-btn"
+            aria-pressed={pdfFit === "fit-width"}
+            title="适应页宽"
+            onClick={() => {
+              setPdfZoom(100);
+              setPdfFit("fit-width");
+            }}
+          >
+            <MoveHorizontal size={13} />
+            <span>页宽</span>
+          </button>
+          <button
+            type="button"
+            className="dr-pdf-tb-btn"
+            aria-pressed={pdfFit === "fit-page"}
+            title="适应整页"
+            onClick={() => setPdfFit("fit-page")}
+          >
+            <Maximize2 size={12} />
+            <span>整页</span>
+          </button>
+          <span className="dr-pdf-tb-sep" />
+          <button
+            type="button"
+            className="dr-pdf-tb-btn"
+            aria-pressed={annotsOpen}
+            title="查看 PDF 划词高亮与批注"
+            onClick={() => setAnnotsOpen((open) => !open)}
+          >
+            <Highlighter size={13} />
+            <span>批注</span>
+            {highlights.length > 0 && <em className="dr-pdf-tb-count">{highlights.length}</em>}
+          </button>
+        </div>
+      )}
+
+      {annotsOpen && (
+        <aside className="dr-pdf-annots-popover" aria-label="PDF 划词高亮与批注列表">
+          <header>
+            <span>PDF 划词批注 ({highlights.length})</span>
+            <button type="button" className="dr-icon" aria-label="关闭批注列表" onClick={() => setAnnotsOpen(false)}>
+              <X size={14} />
+            </button>
+          </header>
+          {sortedHighlights.length === 0 ? (
+            <p className="dr-pdf-annots-empty">在 PDF 上划选任意文字，即可像 Zotero 一样多色高亮或添加批注。</p>
+          ) : (
+            <div className="dr-pdf-annots-list">
+              {sortedHighlights.map((hl) => {
+                const palette = pdfHighlightColor(hl.color);
+                return (
+                  <button
+                    key={hl.id}
+                    type="button"
+                    className="dr-pdf-annot-row"
+                    onClick={() => jumpToHighlight(hl)}
+                  >
+                    <span className="dr-pdf-annot-bar" style={{ backgroundColor: palette.swatch }} />
+                    <span className="dr-pdf-annot-body">
+                      <small>第 {hl.page} 页</small>
+                      <span className="dr-pdf-annot-quote">{hl.quote}</span>
+                      {hl.note && <span className="dr-pdf-annot-note">{hl.note}</span>}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </aside>
+      )}
+
+      {pdfSel && (
+        <div
+          className="dr-pdf-selbar"
+          role="toolbar"
+          aria-label="PDF 划词工具栏"
+          style={{ left: pdfSel.x, top: pdfSel.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          {PDF_HIGHLIGHT_PALETTE.map((color) => (
+            <button
+              key={color.id}
+              type="button"
+              className="dr-swatch"
+              title={`${color.label}色高亮`}
+              aria-label={`${color.label}色高亮`}
+              onClick={() => createHighlightFromSelection(color.id, false)}
+            >
+              <span style={{ backgroundColor: color.swatch }} />
+            </button>
+          ))}
+          <span className="dr-pdf-tb-sep" />
+          <button
+            type="button"
+            className="dr-pdf-sel-btn"
+            title="高亮并写批注"
+            onClick={() => createHighlightFromSelection("yellow", true)}
+          >
+            <PencilLine size={13} />
+            <span>批注</span>
+          </button>
+          <button
+            type="button"
+            className="dr-pdf-sel-btn"
+            title="复制选中文字"
+            onClick={() => copyQuoteText(pdfSel.quote)}
+          >
+            {copiedHint ? <Check size={13} /> : <Copy size={13} />}
+            <span>{copiedHint ? "已复制" : "复制"}</span>
+          </button>
+          {onAskQuote && (
+            <button
+              type="button"
+              className="dr-pdf-sel-btn"
+              title="引用此句向 AI 提问"
+              onClick={() => {
+                onAskQuote(pdfSel.page, pdfSel.quote, pdfSel.anchor);
+                window.getSelection()?.removeAllRanges();
+                setPdfSel(null);
+              }}
+            >
+              <MessageCircle size={13} />
+              <span>提问</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {hlCard && activeHighlight && (
+        <aside
+          className="dr-pdf-hl-card"
+          aria-label="编辑 PDF 高亮批注"
+          style={{ left: hlCard.x, top: hlCard.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <header>
+            <div className="dr-pdf-hl-swatches">
+              {PDF_HIGHLIGHT_PALETTE.map((color) => (
+                <button
+                  key={color.id}
+                  type="button"
+                  className="dr-swatch"
+                  title={`切换为${color.label}色`}
+                  aria-label={`切换为${color.label}色`}
+                  aria-pressed={activeHighlight.color === color.id}
+                  onClick={() => updateHighlight(activeHighlight.id, { color: color.id })}
+                >
+                  <span style={{ backgroundColor: color.swatch }}>
+                    {activeHighlight.color === color.id && <Check size={10} />}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="dr-icon"
+              aria-label="关闭批注卡片"
+              onClick={() => setHlCard(null)}
+            >
+              <X size={14} />
+            </button>
+          </header>
+          <p className="dr-pdf-hl-quote">{activeHighlight.quote}</p>
+          <textarea
+            className="dr-pdf-hl-note"
+            rows={3}
+            placeholder="写下你的批注或想法（Ctrl+Enter 保存）…"
+            value={hlNoteDraft}
+            onChange={(event) => setHlNoteDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                event.preventDefault();
+                updateHighlight(activeHighlight.id, { note: hlNoteDraft.trim() });
+                setHlCard(null);
+              }
+            }}
+          />
+          <footer>
+            <div className="dr-pdf-hl-actions">
+              <button
+                type="button"
+                className="dr-pdf-sel-btn"
+                onClick={() => copyQuoteText(activeHighlight.quote)}
+              >
+                <Copy size={12} />
+                <span>复制</span>
+              </button>
+              {onAskQuote && (
+                <button
+                  type="button"
+                  className="dr-pdf-sel-btn"
+                  onClick={() => {
+                    onAskQuote(activeHighlight.page, activeHighlight.quote, null);
+                    setHlCard(null);
+                  }}
+                >
+                  <MessageSquareText size={12} />
+                  <span>提问</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="dr-pdf-sel-btn is-danger"
+                title="删除此条高亮"
+                onClick={() => deleteHighlight(activeHighlight.id)}
+              >
+                <Trash2 size={12} />
+                <span>删除</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                updateHighlight(activeHighlight.id, { note: hlNoteDraft.trim() });
+                setHlCard(null);
+              }}
+            >
+              保存
+            </button>
+          </footer>
+        </aside>
+      )}
+
       {pdf && doc.totalPages > 1 && (
         <PageScrubber
           mode="pages"

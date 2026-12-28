@@ -2,6 +2,8 @@ import { shortcut, optionKey } from "../../platform.ts";
 import { bookVolumes, filterBookSections } from "./epubContents.ts";
 import { shortBookTitle } from "./bookLabels.ts";
 import { epubTextLabel } from "./epubImages.ts";
+import { useOptionalPdfDocument } from "./PdfDocument.tsx";
+import { filterPdfOutline, resolvePdfDestination, type PdfOutlineItem } from "./pdfOutline.ts";
 import {
   ArrowDown,
   ArrowLeft,
@@ -245,12 +247,33 @@ export function StructureBar({
   const [popup, setPopup] = useState<Popover>(null);
   const [find, setFind] = useState("");
   const [sectionSearch, setSectionSearch] = useState("");
+  const [outlineTab, setOutlineTab] = useState<"bookmarks" | "sections">("bookmarks");
   const chrome = useRef<HTMLDivElement>(null);
   const outline = useRef<HTMLDivElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
   const [resultIndex, setResultIndex] = useState(0);
   const toggle = (value: Popover) => setPopup(popup === value ? null : value);
   const hasPdf = doc.hasPdf && !!doc.pdfUrl;
+  const pdfDoc = useOptionalPdfDocument();
+  const pdfOutline = !doc.entry.kind.includes("epub") && hasPdf ? (pdfDoc?.outline ?? []) : [];
+  const showingPdfBookmarks = pdfOutline.length > 0 && outlineTab === "bookmarks";
+  const filteredPdfOutline = useMemo(
+    () => (showingPdfBookmarks ? filterPdfOutline(pdfOutline, sectionSearch) : []),
+    [showingPdfBookmarks, pdfOutline, sectionSearch],
+  );
+  const openPdfBookmark = (item: PdfOutlineItem) => {
+    if (item.page !== null) {
+      onJump(item.page);
+      setPopup(null);
+      return;
+    }
+    if (pdfDoc?.pdf && item.dest) {
+      void resolvePdfDestination(pdfDoc.pdf, item.dest).then((resolved) => {
+        if (resolved) onJump(resolved.page);
+      });
+    }
+    setPopup(null);
+  };
   const translatable = doc.translatableCount ?? doc.totalParagraphs;
   const previousTranslation = doc.legacyPageTranslations?.find((item) => item.physicalPage === point.page);
   const openLegacy = () => {
@@ -641,9 +664,36 @@ export function StructureBar({
       {popup === "contents" && (
         <section className="dr-flyout dr-contents" aria-label="内容导航">
           <header>
-            目录 <span>{book ? `共 ${doc.totalPages} 项` : `约 ${doc.estimatedMinutes} 分钟`}</span>
+            目录{" "}
+            <span>
+              {showingPdfBookmarks
+                ? `${pdfOutline.length} 条书签`
+                : book
+                  ? `共 ${doc.totalPages} 项`
+                  : `约 ${doc.estimatedMinutes} 分钟`}
+            </span>
           </header>
-          {sectionList.length >= 10 && (
+          {pdfOutline.length > 0 && sectionList.length > 0 && (
+            <div className="dr-outline-tabs" role="tablist" aria-label="目录来源">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={outlineTab === "bookmarks"}
+                onClick={() => setOutlineTab("bookmarks")}
+              >
+                PDF 书签 ({pdfOutline.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={outlineTab === "sections"}
+                onClick={() => setOutlineTab("sections")}
+              >
+                提取章节 ({sectionList.length})
+              </button>
+            </div>
+          )}
+          {(showingPdfBookmarks ? pdfOutline.length >= 10 : sectionList.length >= 10) && (
             <div className="dr-section-search">
               <label className="dr-find-field">
                 <Search size={14} />
@@ -658,6 +708,14 @@ export function StructureBar({
                   }}
                   onKeyDown={(e) => {
                     if (e.key !== "Enter" || e.nativeEvent.isComposing || !sectionQuery) return;
+                    if (showingPdfBookmarks) {
+                      const first = filteredPdfOutline[0];
+                      if (first) {
+                        e.preventDefault();
+                        openPdfBookmark(first);
+                      }
+                      return;
+                    }
                     const first = book
                       ? filteredSections[0]
                       : (filteredSections.find((s) => String(s.startPage) === sectionQuery) ??
@@ -671,30 +729,51 @@ export function StructureBar({
               </label>
             </div>
           )}
-          {sectionQuery && !filteredSections.length && <p role="status">没有匹配的章节。</p>}
-          {sectionList.length === 0 && <p>这篇文档没有章节标题，可通过页码或文内查找定位。</p>}
-          {filteredSections.map((section) => (
-            <button
-              type="button"
-              key={section.id}
-              aria-current={currentSection?.id === section.id ? "location" : undefined}
-              onClick={() => openSection(section)}
-            >
-              <span>
-                {sectionQuery && volumes.has(section.startPage) && (
-                  <span className="dr-contents-volume">第 {volumes.get(section.startPage)} 卷 · </span>
-                )}
-                {headingTranslation(section.title)}
-                {bookTranslations.has(section.startPage) && (
-                  <small className="dr-book-translation">
-                    已译 {bookTranslations.get(section.startPage)!.translated}/
-                    {bookTranslations.get(section.startPage)!.total} 段
-                  </small>
-                )}
-              </span>
-              <span>{section.startPage}</span>
-            </button>
-          ))}
+          {showingPdfBookmarks ? (
+            <>
+              {sectionQuery && !filteredPdfOutline.length && <p role="status">没有匹配的书签。</p>}
+              {filteredPdfOutline.map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  className="dr-outline-item"
+                  style={{ paddingLeft: `${12 + Math.min(item.level, 5) * 14}px` }}
+                  aria-current={item.page === point.page ? "location" : undefined}
+                  onClick={() => openPdfBookmark(item)}
+                >
+                  <span>{item.title}</span>
+                  <span>{item.page ?? ""}</span>
+                </button>
+              ))}
+            </>
+          ) : (
+            <>
+              {sectionQuery && !filteredSections.length && <p role="status">没有匹配的章节。</p>}
+              {sectionList.length === 0 && <p>这篇文档没有章节标题，可通过页码或文内查找定位。</p>}
+              {filteredSections.map((section) => (
+                <button
+                  type="button"
+                  key={section.id}
+                  aria-current={currentSection?.id === section.id ? "location" : undefined}
+                  onClick={() => openSection(section)}
+                >
+                  <span>
+                    {sectionQuery && volumes.has(section.startPage) && (
+                      <span className="dr-contents-volume">第 {volumes.get(section.startPage)} 卷 · </span>
+                    )}
+                    {headingTranslation(section.title)}
+                    {bookTranslations.has(section.startPage) && (
+                      <small className="dr-book-translation">
+                        已译 {bookTranslations.get(section.startPage)!.translated}/
+                        {bookTranslations.get(section.startPage)!.total} 段
+                      </small>
+                    )}
+                  </span>
+                  <span>{section.startPage}</span>
+                </button>
+              ))}
+            </>
+          )}
           {!sectionQuery && doc.figures.length > 0 && (
             <header>
               图表 <span>{doc.figures.length}</span>

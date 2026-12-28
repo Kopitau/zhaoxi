@@ -29,7 +29,8 @@ function tableRow(line: string) {
 
 export function parseBookBlock(text: string): BookBlock | null {
   if (text.length > 8000) return null;
-  const lines = text.trim().split(/\r?\n/u);
+  const normalized = text.trim().replace(/(^|\n)([-*•])[ \t]*\n+(?=\S)/gu, "$1$2 ");
+  const lines = normalized.split(/\r?\n/u);
   const first = lines[0] ?? "";
   const fence = fenceStart.exec(first);
   if (fence && lines.length >= 3 && lines.at(-1)?.trim() === fence[1])

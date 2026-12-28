@@ -37,12 +37,24 @@ export function BookProse({
         <code>{block.body}</code>
       </pre>
     );
-  if (block.kind === "quote")
+  if (block.kind === "quote") {
+    const lines = block.text.split("\n");
+    const first = lines[0]?.trim() ?? "";
+    const hasTitle =
+      lines.length > 1 &&
+      first.length > 0 &&
+      first.length <= 60 &&
+      !/[。！？.!?；;：:]$/u.test(first);
     return (
       <blockquote className={`dr-book-quote ${cls}`} lang={language}>
-        {render(block.text)}
+        {lines.map((line, i) => (
+          <p key={i} className={i === 0 && hasTitle ? "dr-book-quote-title" : undefined}>
+            {render(line)}
+          </p>
+        ))}
       </blockquote>
     );
+  }
   if (block.kind === "list") {
     const items = block.items.map((value, i) => <li key={i}>{render(value)}</li>);
     return block.start === null ? (

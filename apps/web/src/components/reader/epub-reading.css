@@ -11,7 +11,16 @@
   max-width: 100%;
   padding: 0;
   background: #fff;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--rule) 75%, transparent);
   cursor: zoom-in;
+}
+.theme-dark .dr-book-art {
+  background: #e6e8ec;
+}
+.theme-dark .dr-book-art img {
+  filter: brightness(0.92) contrast(1.02);
 }
 .dr-root .dr-book-art:disabled {
   opacity: 1;
@@ -300,16 +309,35 @@
   tab-size: 4;
 }
 .has-chapters .dr-book-quote {
-  border-left: 3px solid var(--rule);
-  padding: 2px 0 2px 1.15em;
-  color: var(--subtle);
+  font-style: normal;
+  border-left: 3px solid color-mix(in srgb, var(--brand) 62%, var(--rule));
+  background: color-mix(in srgb, var(--soft) 64%, transparent);
+  border-radius: 0 8px 8px 0;
+  padding: 13px 18px;
+  margin: 4px 0;
+  color: color-mix(in srgb, var(--ink) 92%, var(--subtle));
+  line-height: 1.82;
+}
+.dr-book-quote p {
+  margin: 0;
+}
+.dr-book-quote p + p {
+  margin-top: 0.55em;
+}
+.dr-book-quote .dr-book-quote-title {
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 0.6em;
 }
 .has-chapters .dr-book-list {
-  padding-left: 1.6em;
+  padding-left: 1.55em;
   white-space: normal;
 }
 .dr-book-list li + li {
-  margin-top: 0.25em;
+  margin-top: 0.45em;
+}
+.dr-book-list li::marker {
+  color: var(--subtle);
 }
 .dr-root :is(.dr-book-table, .dr-book-code):focus-visible {
   outline: 2px solid var(--brand);

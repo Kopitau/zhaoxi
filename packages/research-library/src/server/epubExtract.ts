@@ -524,7 +524,26 @@ function extractChapterTitleAndText(
     .replace(/<h1\b[^>]*>([\s\S]*?)<\/h1>/giu, "\n\n# $1\n\n")
     .replace(/<h2\b[^>]*>([\s\S]*?)<\/h2>/giu, "\n\n## $1\n\n")
     .replace(/<h3\b[^>]*>([\s\S]*?)<\/h3>/giu, "\n\n### $1\n\n")
-    .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/giu, "\n- $1\n")
+    .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/giu, (_, inner: string) => {
+      const cleaned = inner
+        .replace(/^\s*<p\b[^>]*>/iu, "")
+        .replace(/<\/p>\s*$/iu, "")
+        .trim();
+      return cleaned ? `\n- ${cleaned}\n` : "";
+    })
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/giu, (full, _tag: string, inner: string) => {
+      if (
+        inner.includes("\u0000") ||
+        inner.includes("\n") ||
+        inner.includes("*") ||
+        /<(?:p|div|li|ul|ol|table|blockquote|pre|h[1-6]|br|img|svg|figure)\b/iu.test(inner)
+      ) {
+        return full;
+      }
+      const text = inner.replace(/<[^>]+>/gu, "").trim();
+      if (!text || text.length > 160) return full;
+      return `**${text}**`;
+    })
     .replace(/<br\s*\/?>/giu, "\n")
     .replace(/<\/(p|div|section|article|blockquote|pre|tr|ul|ol)>/giu, "\n\n")
     .replace(/<[^>]+>/gu, "");

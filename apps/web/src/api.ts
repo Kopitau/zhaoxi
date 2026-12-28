@@ -827,6 +827,20 @@ export const wagentApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getPdfHighlights: (entryId: string) =>
+    requestJson<{ highlights: unknown[] }>(
+      `/api/library/entries/${encodeURIComponent(entryId)}/pdf-highlights`,
+      { signal: AbortSignal.timeout(15_000) },
+    ),
+  savePdfHighlights: (entryId: string, highlights: readonly unknown[]) =>
+    requestJson<{ ok: boolean; count: number }>(
+      `/api/library/entries/${encodeURIComponent(entryId)}/pdf-highlights`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ highlights }),
+        signal: AbortSignal.timeout(15_000),
+      },
+    ),
   saveUrl: (
     url: string,
     title?: string,

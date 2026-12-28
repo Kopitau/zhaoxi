@@ -246,12 +246,16 @@ export const TableCitations = memo(function TableCitations({
 const richTokens =
   /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$(?:[^$\\\n]|\\.){1,2000}?\$|\\\((?:[^\\\n]|\\(?!\))){1,2000}?\\\)|`[^`\n]+?`|\*\*[^*\n]+?\*\*|\[\s*\d{1,4}(?:\s*[,，–—-]\s*\d{1,4})*\s*\]|(?:\b(?:Fig(?:ure)?\.?|Table|Tab\.?)|图|表)\s*\d+[a-z]?|[（([]?p\.\s*\d{1,5}[\])）]?|第\s*\d{1,5}\s*[页节])/giu;
 
+const TRAILING_MATH_PUNCT = /^[）)】》」』’”。，、；：！？.,;:!?]+/u;
+const LEADING_MATH_OPEN = /[（(【《「『“‘]+$/u;
+
 export const RichMathText = memo(function RichMathText({
   text,
   references = [],
   figures = [],
   chapterSources,
   tableData,
+  nested = false,
   onJumpToPage,
   onPreviewFormula,
 }: {
@@ -260,26 +264,52 @@ export const RichMathText = memo(function RichMathText({
   readonly chapterSources?: readonly AnswerSource[];
   readonly tableData?: boolean;
   readonly figures?: readonly DocumentFigure[];
+  readonly nested?: boolean;
   readonly onJumpToPage?: (page: number, anchor?: string) => void;
   readonly onPreviewFormula?: (latex: string) => void;
 }) {
-  const parts = useMemo(
-    () =>
-      text
-        .replace(/\s*(?:\(opens in a new window\)|（在新窗口中打开）)/giu, "")
-        .replace(/\[\s+(\d+(?:\s*,\s*\d+)*)\s+\]/gu, "[$1]")
-        .replace(/(?<=[\u4e00-\u9fff\]）])\s*\n\s*(?=[。，、！？])/gu, "")
-        .split(richTokens),
-    [text],
-  );
+  const prepared = useMemo(() => {
+    const raw = text
+      .replace(/\s*(?:\(opens in a new window\)|（在新窗口中打开）)/giu, "")
+      .replace(/\[\s+(\d+(?:\s*,\s*\d+)*)\s+\]/gu, "[$1]")
+      .replace(/(?<=[\u4e00-\u9fff\]）])\s*\n\s*(?=[。，、！？])/gu, "")
+      .split(richTokens);
+    const plain = raw.slice();
+    const leadOpen: string[] = [];
+    const trailClose: string[] = [];
+    for (let i = 1; i < raw.length; i += 2) {
+      const token = raw[i]!;
+      if (!token.startsWith("$") && !token.startsWith("\\")) continue;
+      const block = token.startsWith("$$") || token.startsWith("\\[");
+      if (block) continue;
+      const trim = token.startsWith("\\") ? 2 : 1;
+      const exprLen = token.length - trim * 2;
+      if (exprLen <= 48) {
+        const before = plain[i - 1] ?? "";
+        const openMatch = LEADING_MATH_OPEN.exec(before);
+        if (openMatch) {
+          leadOpen[i] = openMatch[0];
+          plain[i - 1] = before.slice(0, before.length - openMatch[0].length);
+        }
+      }
+      const after = plain[i + 1] ?? "";
+      const closeMatch = TRAILING_MATH_PUNCT.exec(after);
+      if (closeMatch) {
+        trailClose[i] = closeMatch[0];
+        plain[i + 1] = after.slice(closeMatch[0].length);
+      }
+    }
+    return { raw, plain, leadOpen, trailClose };
+  }, [text]);
+
   return (
     <>
-      {parts.map((token, index) => {
-        if (index % 2 === 0) return token;
+      {prepared.raw.map((token, index) => {
+        if (index % 2 === 0) return prepared.plain[index];
         if (token.startsWith("$") || token.startsWith("\\")) {
           const block = token.startsWith("$$") || token.startsWith("\\[");
           const trim = block || token.startsWith("\\") ? 2 : 1;
-          return (
+          const expr = (
             <MathExpression
               key={index}
               expression={token.slice(trim, -trim)}
@@ -287,6 +317,18 @@ export const RichMathText = memo(function RichMathText({
               preview={onPreviewFormula}
             />
           );
+          const lead = prepared.leadOpen[index];
+          const trail = prepared.trailClose[index];
+          if (!block && (lead || trail)) {
+            return (
+              <span key={index} className="dr-math-tight">
+                {lead}
+                {expr}
+                {trail}
+              </span>
+            );
+          }
+          return expr;
         }
         if (token.startsWith("`"))
           return (
@@ -294,7 +336,26 @@ export const RichMathText = memo(function RichMathText({
               {token.slice(1, -1)}
             </code>
           );
-        if (token.startsWith("**")) return <strong key={index}>{token.slice(2, -2)}</strong>;
+        if (token.startsWith("**")) {
+          const inner = token.slice(2, -2);
+          if (!nested && (inner.includes("$") || inner.includes("\\("))) {
+            return (
+              <strong key={index}>
+                <RichMathText
+                  text={inner}
+                  references={references}
+                  figures={figures}
+                  chapterSources={chapterSources}
+                  tableData={tableData}
+                  nested
+                  onJumpToPage={onJumpToPage}
+                  onPreviewFormula={onPreviewFormula}
+                />
+              </strong>
+            );
+          }
+          return <strong key={index}>{inner}</strong>;
+        }
         if (!onJumpToPage) return token;
         if (/p\.|^第/iu.test(token)) {
           const page = Number(token.match(/\d+/u)?.[0]);

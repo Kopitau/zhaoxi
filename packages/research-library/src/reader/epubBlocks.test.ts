@@ -110,3 +110,23 @@ it("converts pure Presentation MathML in EPUB chapters and table cells into KaTe
     },
   ]);
 });
+
+it("normalizes orphan bullet breaks and preserves inline bold in EPUB lists", () => {
+  expect(parseBookBlock("-\n证 (i) 落在 $S$ 且残差垂直于 $S$：")).toEqual({
+    kind: "list",
+    start: null,
+    items: ["证 (i) 落在 $S$ 且残差垂直于 $S$："],
+  });
+  const html = "<ul><li>\n<p><strong>核心步骤</strong>：验证 $\\mathbf{P}^2=\\mathbf{P}$。</p>\n</li></ul>";
+  const book = extractEpubFromBuffer(
+    buildMinimalEpubBuffer({ title: "Proof", chapters: [{ title: "Ch1", html }] }),
+  );
+  const chunks = epubPageChunks(book.pages[0]!.text, split, image);
+  expect(chunks.map(parseBookBlock).filter(Boolean)).toEqual([
+    {
+      kind: "list",
+      start: null,
+      items: ["**核心步骤**：验证 $\\mathbf{P}^2=\\mathbf{P}$。"],
+    },
+  ]);
+});

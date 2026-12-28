@@ -1035,6 +1035,14 @@ function Reader({
             dragScroll={dragScroll}
             onPoint={choosePoint}
             onJumpPage={(page) => jump(page)}
+            onReturnPoint={history.length ? returnPoint : undefined}
+            onAskQuote={(page, text, anchor) => {
+              setSelection(null);
+              const targetAnchor = anchor ?? paragraphs.find((p) => p.physicalPage === page)?.anchor ?? "";
+              setQuote({ text, anchor: targetAnchor, page });
+              choosePoint({ page, anchor: targetAnchor || null });
+              openSidebar("ask");
+            }}
             actions={actions}
             onTranslate={translate}
             onScan={setScanPage}

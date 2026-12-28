@@ -72,6 +72,12 @@ describe("mathMlToLatex", () => {
       latex: "{}_{92}^{235}U",
       display: false,
     });
+
+    const withSelfClosingMspace = `<math display="block"><mrow><msup><mi mathvariant="bold">Q</mi><mi mathvariant="normal">⊤</mi></msup><mi mathvariant="bold">Q</mi><mo>=</mo><msub><mi mathvariant="bold">I</mi><mi>k</mi></msub><mspace width="2em"/><mo>(</mo><mtext>尺寸：</mtext><mo>(</mo><mi>k</mi><mo>,</mo><mi>n</mi><mo>)</mo><mo>)</mo></mrow></math>`;
+    expect(mathMlToLatex(withSelfClosingMspace)).toEqual({
+      latex: "{\\mathbf{Q}}^{\\top}\\mathbf{Q}={\\mathbf{I}}_{k}\\qquad(\\text{尺寸：}(k,n))",
+      display: true,
+    });
   });
 
   it("handles matrices, piecewise cases, styles, text, and standalone tilde safely", () => {

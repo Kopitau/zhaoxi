@@ -247,7 +247,8 @@ function parseMathXml(xml: string): MathNode | null {
   const stack: MathNode[] = [root];
   let nodeCount = 0;
 
-  const tokenRe = /<(\/)?([A-Za-z_][\w:.-]*)((?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?)\s*(\/)?>|([^<]+)/gu;
+  const tokenRe =
+    /<(\/)?([A-Za-z_][\w:.-]*)((?:\s+(?:[^>"'/]|\/(?!>)|"[^"]*"|'[^']*')*)?)\s*(\/)?>|([^<]+)/gu;
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(cleaned)) !== null) {
     if (++nodeCount > MAX_MATHML_NODES) return null;
@@ -388,6 +389,8 @@ const SYMBOL_MAP: Readonly<Record<string, string>> = {
   "℘": "\\wp",
   "ℜ": "\\Re",
   "ℑ": "\\Im",
+  "⊤": "\\top",
+  "⊥": "\\perp",
   // Blackboard bold Unicode
   "ℝ": "\\mathbb{R}",
   "ℕ": "\\mathbb{N}",
@@ -575,6 +578,7 @@ const OPERATOR_MAP: Readonly<Record<string, string>> = {
   "⊗": "\\otimes",
   "⊙": "\\odot",
   "⊥": "\\perp",
+  "⊤": "\\top",
   "∥": "\\parallel",
   "‖": "\\|",
   "∣": "\\mid",

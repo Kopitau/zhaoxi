@@ -228,7 +228,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.7.0",
+          version: "0.7.1",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -814,6 +814,43 @@ export async function startWagentHttpServer(
         stream.on("error", () => res.destroy()).pipe(res);
         res.on("close", () => stream.destroy());
         return;
+      }
+
+      const entryPdfHighlightsMatch = /^\/api\/library\/entries\/([^/]+)\/pdf-highlights$/u.exec(pathname);
+      if (entryPdfHighlightsMatch?.[1]) {
+        const entryId = decodeURIComponent(entryPdfHighlightsMatch[1]);
+        const entry = runtime.db.getEntry(entryId);
+        if (!entry) {
+          sendJson(res, 404, { error: "Library entry not found" });
+          return;
+        }
+        const prefKey = `pdf-highlights:${entryId}`;
+        if (req.method === "GET") {
+          let highlights: unknown[] = [];
+          try {
+            const parsed: unknown = JSON.parse(runtime.db.getReadingPreference(prefKey) ?? "[]");
+            if (Array.isArray(parsed)) highlights = parsed;
+          } catch {
+            highlights = [];
+          }
+          sendJson(res, 200, { highlights });
+          return;
+        }
+        if (req.method === "PUT") {
+          const body = (await readJsonBody(req, 512 * 1024)) as { highlights?: unknown };
+          if (!Array.isArray(body?.highlights)) {
+            sendJson(res, 400, { error: "highlights must be an array" });
+            return;
+          }
+          const serialized = JSON.stringify(body.highlights.slice(0, 1000));
+          if (Buffer.byteLength(serialized) > 512 * 1024) {
+            sendJson(res, 413, { error: "PDF highlights payload too large" });
+            return;
+          }
+          runtime.db.setReadingPreference(prefKey, serialized);
+          sendJson(res, 200, { ok: true, count: body.highlights.length });
+          return;
+        }
       }
 
       if (

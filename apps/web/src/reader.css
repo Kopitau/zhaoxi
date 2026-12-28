@@ -1555,16 +1555,26 @@ html[data-theme="dark"] .dr-root,
   position: relative;
   max-width: 720px;
   margin: 0 auto;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  line-break: strict;
+}
+.theme-dark .torto-canvas {
+  -webkit-font-smoothing: antialiased;
+  font-optical-sizing: auto;
 }
 .torto-doc-title,
 .torto-heading {
   font-family: var(--prose-font);
   font-size: calc(21px * var(--dr-zoom));
-  line-height: 1.4;
-  letter-spacing: -0.012em;
-  font-weight: 650;
-  margin: 26px 0 10px;
+  line-height: 1.44;
+  letter-spacing: -0.008em;
+  font-weight: 620;
+  margin: 30px 0 13px;
+}
+.torto-heading .katex,
+.torto-doc-title .katex {
+  font-size: 0.95em;
+  font-weight: 400;
 }
 .torto-doc-title,
 .torto-heading:first-child {
@@ -2152,12 +2162,17 @@ html[data-theme="dark"] .dr-root,
 .dr-math-block {
   display: block;
   overflow-x: auto;
-  padding: 5px;
-  margin: 6px 0;
+  padding: 10px 14px;
+  margin: 10px 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--soft) 36%, transparent);
   text-indent: 0;
 }
+.dr-math-tight {
+  white-space: nowrap;
+}
 .dr-root .katex {
-  font-size: 1.05em;
+  font-size: 1.03em;
 }
 .dr-math-inline {
   display: inline-block;
@@ -2561,12 +2576,20 @@ html[data-theme="dark"] .dr-root,
 .torto-scroll.has-chapters {
   padding-top: clamp(38px, 7vh, 72px);
 }
+.has-chapters .torto-canvas {
+  max-width: 700px;
+}
+.has-chapters .torto-unit {
+  margin-bottom: 13px;
+  letter-spacing: 0.015em;
+}
 .has-chapters .torto-doc-title {
   margin-bottom: 26px;
   text-wrap: balance;
 }
 .has-chapters .torto-heading {
-  margin-top: 28px;
+  margin-top: 34px;
+  margin-bottom: 14px;
 }
 .dim-neighbors .has-chapters .torto-unit:not(.is-focused, :hover, :focus-within) {
   color: color-mix(in srgb, var(--ink) 82%, var(--paper));
@@ -2627,6 +2650,14 @@ html[data-desktop="windows"] .dr-root .cover-book-title {
 }
 html[data-desktop="windows"] .dr-reader-full:not(.font-sans) {
   --prose-font: Georgia, "Noto Serif SC Variable", "Microsoft YaHei", serif;
+}
+html[data-desktop="windows"] .dr-reader-full.theme-dark:not(.font-sans) .torto-prose {
+  font-weight: 380;
+  font-variation-settings: "wght" 360;
+}
+html[data-desktop="windows"] .dr-reader-full.theme-dark:not(.font-sans) .torto-prose strong {
+  font-weight: 600;
+  font-variation-settings: "wght" 600;
 }
 
 /* Draggable vertical quick-scrubber rail and mouse drag-to-scroll support */
@@ -2720,6 +2751,351 @@ html[data-desktop="windows"] .dr-reader-full:not(.font-sans) {
   cursor: grab;
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* Zotero-style PDF native links, bookmarks, precise highlights & floating toolbar */
+.dr-outline-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rule);
+}
+.dr-outline-tabs button {
+  flex: 1;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font: 500 12px/1.3 var(--font-sans);
+  color: var(--subtle);
+  background: transparent;
+}
+.dr-outline-tabs button[aria-selected="true"] {
+  color: var(--ink);
+  background: var(--soft);
+  font-weight: 600;
+}
+.dr-outline-item > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dr-pdf-highlights {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+.theme-dark .dr-pdf-highlights {
+  mix-blend-mode: screen;
+}
+.dr-pdf-hl-rect {
+  position: absolute;
+  border-radius: 2px;
+  background: var(--hl-light, rgba(253, 224, 71, 0.44));
+  transition: box-shadow 0.14s ease;
+}
+.theme-dark .dr-pdf-hl-rect {
+  background: var(--hl-dark, rgba(250, 204, 21, 0.3));
+}
+.dr-pdf-hl-rect.is-active {
+  box-shadow: 0 0 0 1.5px var(--hl-border, var(--brand));
+}
+
+.dr-pdf-links {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.dr-pdf-link {
+  position: absolute;
+  pointer-events: auto;
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+.dr-pdf-link:hover,
+.dr-pdf-link:focus-visible {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 55%, transparent);
+  outline: none;
+}
+.dr-pdf-note-pin {
+  position: absolute;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  margin-left: 2px;
+  margin-top: -3px;
+  border: 0;
+  border-radius: 999px;
+  color: #1c1917;
+  box-shadow: 0 1px 4px #0004;
+  cursor: pointer;
+}
+.dr-pdf-note-pin:hover {
+  transform: scale(1.12);
+}
+
+.dr-pdf-toolbar-float {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--sheet) 92%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shade);
+  font: 12px/1 var(--font-sans);
+  color: var(--ink);
+}
+.dr-pdf-stage.is-split .dr-pdf-toolbar-float {
+  left: 25%;
+}
+.dr-pdf-tb-btn,
+.dr-pdf-tb-icon,
+.dr-pdf-tb-zoom {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.dr-pdf-tb-icon {
+  width: 26px;
+  padding: 0;
+}
+.dr-pdf-tb-zoom {
+  min-width: 44px;
+  font-variant-numeric: tabular-nums;
+}
+.dr-pdf-tb-btn:hover,
+.dr-pdf-tb-icon:hover,
+.dr-pdf-tb-zoom:hover {
+  background: var(--soft);
+}
+.dr-pdf-tb-btn[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--brand);
+  font-weight: 600;
+}
+.dr-pdf-tb-btn:disabled,
+.dr-pdf-tb-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.dr-pdf-tb-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--rule);
+  margin: 0 3px;
+  flex: none;
+}
+.dr-pdf-tb-count {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand) 18%, transparent);
+  color: var(--brand);
+}
+
+.dr-pdf-selbar {
+  position: fixed;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  box-shadow: var(--shade);
+  font: 12px/1 var(--font-sans);
+}
+.dr-pdf-sel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: 12px/1 var(--font-sans);
+  cursor: pointer;
+}
+.dr-pdf-sel-btn:hover {
+  background: var(--soft);
+}
+.dr-pdf-sel-btn.is-danger:hover {
+  color: var(--negative);
+}
+
+.dr-pdf-hl-card {
+  position: fixed;
+  z-index: 31;
+  width: 300px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  box-shadow: var(--shade);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font: 13px/1.5 var(--font-sans);
+}
+.dr-pdf-hl-card header,
+.dr-pdf-hl-card footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.dr-pdf-hl-swatches,
+.dr-pdf-hl-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dr-pdf-hl-quote {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--soft);
+  color: var(--subtle);
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dr-pdf-hl-note {
+  width: 100%;
+  resize: vertical;
+  min-height: 62px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink);
+  font: 13px/1.55 var(--font-sans);
+}
+.dr-pdf-hl-note:focus {
+  outline: 2px solid color-mix(in srgb, var(--brand) 45%, transparent);
+  border-color: var(--brand);
+}
+
+.dr-pdf-annots-popover {
+  position: absolute;
+  left: 50%;
+  bottom: 58px;
+  transform: translateX(-50%);
+  z-index: 12;
+  width: min(360px, calc(100% - 28px));
+  max-height: min(420px, 55vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  box-shadow: var(--shade);
+  overflow: hidden;
+}
+.dr-pdf-stage.is-split .dr-pdf-annots-popover {
+  left: 25%;
+}
+.dr-pdf-annots-popover header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--rule);
+  font: 600 13px/1.3 var(--font-sans);
+}
+.dr-pdf-annots-empty {
+  margin: 0;
+  padding: 18px 14px;
+  color: var(--subtle);
+  font: 12.5px/1.6 var(--font-sans);
+  text-align: center;
+}
+.dr-pdf-annots-list {
+  overflow: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dr-pdf-annot-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+.dr-pdf-annot-row:hover {
+  background: var(--soft);
+}
+.dr-pdf-annot-bar {
+  width: 3px;
+  border-radius: 99px;
+  flex: none;
+}
+.dr-pdf-annot-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font: 12.5px/1.45 var(--font-sans);
+}
+.dr-pdf-annot-body small {
+  font-size: 11px;
+  color: var(--subtle);
+}
+.dr-pdf-annot-quote {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dr-pdf-annot-note {
+  color: var(--brand);
+  font-size: 12px;
+  white-space: pre-wrap;
 }
 .dr-drag-mode .dr-excerpt-paper {
   cursor: grab;

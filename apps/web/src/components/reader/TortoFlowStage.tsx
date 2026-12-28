@@ -166,14 +166,11 @@ const FlowUnit = memo(function FlowUnit({
     );
   }
   if (p.kind === "heading") {
+    const headingText =
+      language === "original" ? p.original : p.translation || headingTranslation(p.original);
     return (
       <h2 data-anchor={p.anchor} className={`torto-heading ${active ? "is-focused" : ""}`} onClick={select}>
-        {contentsLink ??
-          (hasIllustration
-            ? rich(p.original)
-            : language === "original"
-              ? p.original
-              : p.translation || headingTranslation(p.original))}
+        {contentsLink ?? (hasIllustration ? rich(p.original) : renderText(headingText))}
       </h2>
     );
   }
@@ -607,7 +604,7 @@ export function TortoFlowStage({
                   data-anchor={paragraph.anchor}
                   onClick={() => select(paragraph)}
                 >
-                  {displayTitle}
+                  <RichMathText text={displayTitle} onPreviewFormula={actions.preview} />
                 </h2>
               );
             }
