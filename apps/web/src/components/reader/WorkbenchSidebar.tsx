@@ -88,16 +88,19 @@ function PaperChat({
   const [question, setQuestion] = useState("");
   const [wholeBook, setWholeBook] = useState(false);
   const book = doc.entry.kind === "epub";
+  const scannedPdf = !book && doc.hasPdf && doc.paragraphs.length === 0;
   const chapterPage = quote?.page ?? currentPage;
   const labelFor = (page: number) =>
     doc.sections.find((section) => section.startPage === page)?.title || `目录第 ${page} 节`;
   const prompts = quote
     ? ["用一个例子解释这段话。", "这段结论的证据在哪里？"]
-    : !book
-      ? ["作者试图解决什么问题？", "总结核心方法，并标明页码。"]
-      : wholeBook
-        ? ["全书有哪些反复出现的核心概念？", "建议先读哪些章节？说明它们的联系。"]
-        : ["用直观的例子解释本章的关键概念。", "分步梳理本章的推导，注明出处。"];
+    : scannedPdf
+      ? ["解释这一页里的核心概念。", "总结当前页讲了什么？"]
+      : !book
+        ? ["作者试图解决什么问题？", "总结核心方法，并标明页码。"]
+        : wholeBook
+          ? ["全书有哪些反复出现的核心概念？", "建议先读哪些章节？说明它们的联系。"]
+          : ["用直观的例子解释本章的关键概念。", "分步梳理本章的推导，注明出处。"];
   const evidence = (sources: readonly AnswerSource[] | undefined) =>
     !book
       ? sources
@@ -154,6 +157,7 @@ function PaperChat({
           question: text,
           selectedQuote: quote?.text,
           chapterPage: book && !wholeBook ? chapterPage : undefined,
+          currentPage: !book ? (quote?.page ?? currentPage) : undefined,
           history: messages
             .filter((message) => !message.failed)
             .slice(-6)
@@ -233,11 +237,13 @@ function PaperChat({
             <strong>
               {quote
                 ? "围绕所选内容提问"
-                : book
-                  ? wholeBook
-                    ? "向这本书提问"
-                    : "针对本章提问"
-                  : "向这篇文档提问"}
+                : scannedPdf
+                  ? `结合第 ${currentPage} 页画面提问`
+                  : book
+                    ? wholeBook
+                      ? "向这本书提问"
+                      : "针对本章提问"
+                    : "向这篇文档提问"}
             </strong>
             {prompts.map((text) => (
               <button

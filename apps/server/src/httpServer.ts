@@ -228,7 +228,7 @@ export async function startWagentHttpServer(
         sendJson(res, 200, {
           ok: true,
           service: "wagent-server",
-          version: "0.7.1",
+          version: "0.7.2",
           libraryDir: runtime.libraryDir,
           ftsEnabled: runtime.db.ftsEnabled,
           mcpPath: "/mcp",
@@ -1004,6 +1004,12 @@ export async function startWagentHttpServer(
           sendJson(res, 400, { error: "请选择这本书中的章节。" });
           return;
         }
+        const currentPage =
+          typeof body.currentPage === "number" &&
+          Number.isSafeInteger(body.currentPage) &&
+          body.currentPage >= 1
+            ? body.currentPage
+            : undefined;
         res.statusCode = 200;
         res.setHeader("content-type", "text/event-stream; charset=utf-8");
         res.setHeader("cache-control", "no-cache");
@@ -1021,6 +1027,7 @@ export async function startWagentHttpServer(
             question,
             selectedQuote: typeof body.selectedQuote === "string" ? body.selectedQuote : undefined,
             chapterPage: body.chapterPage,
+            currentPage,
             history: Array.isArray(body.history) ? (body.history as ChatMessage[]) : undefined,
             provider: providerId(body.provider),
             model: typeof body.model === "string" ? body.model : undefined,

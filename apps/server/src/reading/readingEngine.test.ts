@@ -358,6 +358,51 @@ describe("DeepRead document processing", () => {
     }
   });
 
+  it("answers questions on scanned PDFs without extracted text using currentPage context", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wagent-scan-ask-"));
+    const spawner = vi.fn(translate);
+    const { db, router, reading, close } = openReading(dir, spawner);
+    try {
+      const scanPdf = db.saveEntry({
+        kind: "pdf",
+        title: "视觉SLAM十四讲",
+        pageCount: 419,
+        pages: [
+          { physicalPage: 1, text: "", extractionStatus: "empty_scan" },
+          { physicalPage: 41, text: "", extractionStatus: "empty_scan" },
+        ],
+      });
+      const prompts: Array<{ system: string; user: string }> = [];
+      const chat = vi.spyOn(router, "streamChat").mockImplementation(async (input) => {
+        prompts.push({
+          system: input.messages.find((m) => m.role === "system")?.content ?? "",
+          user: input.messages.filter((m) => m.role === "user").map((m) => m.content).join("\n"),
+        });
+        const text = "FPGA 是现场可编程门阵列，常用于双目相机等实时视差计算加速。";
+        input.onDelta?.(text);
+        return { text, provider: "claude", model: "test", durationMs: 5, attempts: [] };
+      });
+      let streamed = "";
+      const answer = await reading.streamPaperQuestion({
+        entryId: scanPdf.id,
+        currentPage: 41,
+        question: "FPGA是什么",
+        onDelta: (delta) => {
+          streamed += delta;
+        },
+      });
+      expect(chat).toHaveBeenCalledTimes(1);
+      expect(streamed).toContain("FPGA");
+      expect(answer.text).toContain("FPGA");
+      expect(prompts[0]?.system).toContain("第 41 页");
+      expect(prompts[0]?.user).toContain("视觉SLAM十四讲");
+      expect(db.getReadingState(scanPdf.id).questions[0]?.physicalPage).toBe(41);
+    } finally {
+      close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("protects concurrent annotations and manual corrections while a translation is in flight", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wagent-edit-"));
     let accept: () => void = () => {};

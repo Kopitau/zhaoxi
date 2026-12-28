@@ -938,6 +938,7 @@ export const wagentApi = {
       question: string;
       selectedQuote?: string;
       chapterPage?: number;
+      currentPage?: number;
       history?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
       provider?: string;
     },

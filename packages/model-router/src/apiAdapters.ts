@@ -181,21 +181,24 @@ export async function runApiProvider(input: {
         .filter((m) => m.role === "system")
         .map((m) => m.content)
         .join("\n\n");
-      const nonSystem = input.messages
-        .filter((m) => m.role !== "system")
-        .map((m) => ({
-          role: m.role,
-          content:
-            m.role === "user" && input.images?.length
-              ? [
-                  ...input.images.map((data) => ({
-                    type: "image",
-                    source: { type: "base64", media_type: "image/jpeg", data },
-                  })),
-                  { type: "text", text: m.content },
-                ]
-              : m.content,
-        }));
+      const nonSystemMessages = input.messages.filter((m) => m.role !== "system");
+      const lastUserIdx = nonSystemMessages.reduce(
+        (last, msg, idx) => (msg.role === "user" ? idx : last),
+        -1,
+      );
+      const nonSystem = nonSystemMessages.map((m, idx) => ({
+        role: m.role,
+        content:
+          m.role === "user" && idx === lastUserIdx && input.images?.length
+            ? [
+                ...input.images.map((data) => ({
+                  type: "image",
+                  source: { type: "base64", media_type: "image/jpeg", data },
+                })),
+                { type: "text", text: m.content },
+              ]
+            : m.content,
+      }));
       const res = await fetchFn(`${cfg.baseUrl}/v1/messages`, {
         method: "POST",
         headers: {
@@ -234,17 +237,20 @@ export async function runApiProvider(input: {
         .filter((m) => m.role === "system")
         .map((m) => m.content)
         .join("\n\n");
-      const contents = input.messages
-        .filter((m) => m.role !== "system")
-        .map((m) => ({
-          role: m.role === "assistant" ? "model" : "user",
-          parts: [
-            { text: m.content },
-            ...(m.role === "user" ? (input.images ?? []) : []).map((data) => ({
-              inlineData: { mimeType: "image/jpeg", data },
-            })),
-          ],
-        }));
+      const nonSystemMessages = input.messages.filter((m) => m.role !== "system");
+      const lastUserIdx = nonSystemMessages.reduce(
+        (last, msg, idx) => (msg.role === "user" ? idx : last),
+        -1,
+      );
+      const contents = nonSystemMessages.map((m, idx) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [
+          { text: m.content },
+          ...(m.role === "user" && idx === lastUserIdx ? (input.images ?? []) : []).map((data) => ({
+            inlineData: { mimeType: "image/jpeg", data },
+          })),
+        ],
+      }));
       const endpoint = `${cfg.baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
       const res = await fetchFn(endpoint, {
         method: "POST",
@@ -275,6 +281,10 @@ export async function runApiProvider(input: {
 
     // OpenAI / DeepSeek / OpenAI-compatible chat completions
     const stream = Boolean(input.onDelta) && !input.expectJson;
+    const lastUserIdx = input.messages.reduce(
+      (last, msg, idx) => (msg.role === "user" ? idx : last),
+      -1,
+    );
     const res = await fetchFn(`${cfg.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -283,10 +293,10 @@ export async function runApiProvider(input: {
       },
       body: JSON.stringify({
         model,
-        messages: input.messages.map((m) => ({
+        messages: input.messages.map((m, idx) => ({
           role: m.role,
           content:
-            m.role === "user" && input.images?.length
+            m.role === "user" && idx === lastUserIdx && input.images?.length
               ? [
                   { type: "text", text: m.content },
                   ...input.images.map((data) => ({

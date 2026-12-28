@@ -327,9 +327,15 @@ export class ModelRouter {
     const api = this.config.api;
     const started = performance.now();
     const timeoutMs = req.timeoutMs ?? 120_000;
-    const candidates = this.buildCandidateChain(req.provider, req.model, req.allowFailover !== false);
+    const candidates = this.buildCandidateChain(req.provider, req.model, req.allowFailover !== false).filter(
+      ({ info }) => !req.images?.length || !["deepseek", "claude", "gemini"].includes(info.id),
+    );
     if (candidates.length === 0) {
-      throw new ModelUnavailableError("没有可用的模型，请在设置中选择已登录的 CLI 或配置 API 密钥。");
+      throw new ModelUnavailableError(
+        req.images?.length
+          ? "当前已配置的模型不支持图像输入。"
+          : "没有可用的模型，请在设置中选择已登录的 CLI 或配置 API 密钥。",
+      );
     }
 
     const systemMsg = req.messages
@@ -369,6 +375,7 @@ export class ModelRouter {
               model,
               prompt: transcript,
               system: systemMsg || undefined,
+              images: req.images,
               timeoutMs,
               signal: req.signal,
               spawner: this.spawner,
@@ -378,6 +385,7 @@ export class ModelRouter {
               provider: info.id as ApiProviderId,
               model,
               messages: req.messages,
+              images: req.images,
               timeoutMs,
               signal: req.signal,
               overrides: api,
@@ -386,6 +394,7 @@ export class ModelRouter {
               onDelta: safeOnDelta,
             });
         req.signal?.throwIfAborted();
+        if (!emittedAny && text) safeOnDelta?.(text);
         return {
           text,
           provider: info.id,

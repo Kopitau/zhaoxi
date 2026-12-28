@@ -42,6 +42,8 @@ export interface StreamChatRequest {
   /** Re-check live permissions before sending content, including on failover. */
   readonly beforeAttempt?: (provider: ProviderId, model: string) => void;
   readonly messages: readonly ChatMessage[];
+  /** JPEG images encoded as base64, attached to the latest user message. */
+  readonly images?: readonly string[];
   readonly provider?: ProviderId;
   readonly model?: string;
   readonly timeoutMs?: number;
