@@ -93,14 +93,14 @@ function PaperChat({
   const labelFor = (page: number) =>
     doc.sections.find((section) => section.startPage === page)?.title || `目录第 ${page} 节`;
   const prompts = quote
-    ? ["用一个例子解释这段话。", "这段结论的证据在哪里？"]
+    ? ["通俗讲解这段话，并举一个具体例子。", "拆解这段的推导逻辑或前置概念。"]
     : scannedPdf
-      ? ["解释这一页里的核心概念。", "总结当前页讲了什么？"]
+      ? ["讲解这一页里的核心概念和直觉。", "总结当前页讲了什么？"]
       : !book
-        ? ["作者试图解决什么问题？", "总结核心方法，并标明页码。"]
+        ? ["通俗讲解这篇文档的核心思想与方法。", "作者试图解决什么问题？并标明页码。"]
         : wholeBook
           ? ["全书有哪些反复出现的核心概念？", "建议先读哪些章节？说明它们的联系。"]
-          : ["用直观的例子解释本章的关键概念。", "分步梳理本章的推导，注明出处。"];
+          : ["通俗讲解本章核心概念，给一个直观例子。", "一步步带我推导本章的关键公式或结论。"];
   const evidence = (sources: readonly AnswerSource[] | undefined) =>
     !book
       ? sources

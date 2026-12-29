@@ -277,6 +277,9 @@ describe("DeepRead document processing", () => {
         /FIRSTPRIVATE|LASTPRIVATE|WHOLEBOOK|未选章节|后续研究|private-|epub-asset|epub-image/u,
       );
       expect(messages[0]!.content).toContain("目录第 N 节");
+      expect(messages[0]!.content).toContain("专业背景知识");
+      expect(messages[0]!.content).not.toContain("仅依据所给文献材料作答");
+      expect(messages[0]!.content).not.toContain("仅用本节 excerpts 作为证据");
       expect(messages.at(-1)).toEqual({ role: "user", content: question });
       expect(messages.at(-2)?.content).toContain("先前的回答");
       expect(messages.at(-3)?.content).toBe("先前的提问");
@@ -397,6 +400,55 @@ describe("DeepRead document processing", () => {
       expect(prompts[0]?.system).toContain("第 41 页");
       expect(prompts[0]?.user).toContain("视觉SLAM十四讲");
       expect(db.getReadingState(scanPdf.id).questions[0]?.physicalPage).toBe(41);
+    } finally {
+      close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("includes standalone EPUB formulas in Q&A excerpts and keeps follow-up topic context", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wagent-epub-formula-ask-"));
+    const spawner = vi.fn(translate);
+    const { db, router, reading, close } = openReading(dir, spawner);
+    try {
+      const book = db.saveEntry({
+        kind: "epub",
+        title: "数学基础",
+        pageCount: 1,
+        chapters: [
+          {
+            chapterIndex: 1,
+            cfi: "cfi1",
+            href: "ch1.html",
+            title: "21.1 向量、夹角与投影",
+            text: "本节讨论 Cauchy-Schwarz 不等式。\n\n$$|\\mathbf{u}\\cdot\\mathbf{v}| \\le \\|\\mathbf{u}\\|\\|\\mathbf{v}\\|$$",
+          },
+        ],
+        pages: [
+          {
+            physicalPage: 1,
+            text: "# 21.1 向量、夹角与投影\n\n本节讨论 Cauchy-Schwarz 不等式。\n\n$$|\\mathbf{u}\\cdot\\mathbf{v}| \\le \\|\\mathbf{u}\\|\\|\\mathbf{v}\\|$$",
+            extractionStatus: "ok",
+          },
+        ],
+      });
+      const chat = vi.spyOn(router, "streamChat").mockResolvedValue({
+        text: "柯西-施瓦茨不等式（Cauchy-Schwarz 不等式）。",
+        provider: "claude",
+        model: "test",
+        durationMs: 5,
+        attempts: [],
+      });
+      await reading.askPaper({
+        entryId: book.id,
+        chapterPage: 1,
+        question: "这个中文术语是什么",
+        history: [{ role: "user", content: "解释一下 Cauchy-Schwarz 不等式" }],
+      });
+      const context = JSON.parse(chat.mock.calls[0]![0].messages[1]!.content.split("\n").at(-1)!);
+      expect(context.excerpts.some((e: { original: string }) => e.original.includes("\\mathbf{u}"))).toBe(
+        true,
+      );
     } finally {
       close();
       fs.rmSync(dir, { recursive: true, force: true });
