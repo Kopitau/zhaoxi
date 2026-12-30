@@ -674,7 +674,7 @@ class RelayClient {
     body?: unknown,
     timeoutMs = 35_000,
     range?: string,
-    writeMethod: "POST" | "PUT" = "POST",
+    writeMethod: "POST" | "PUT" | "PATCH" = "POST",
     ifMatch?: string,
   ): Promise<Response> {
     this.signal.throwIfAborted();
@@ -1851,6 +1851,207 @@ class SyncRun {
         }
         if (this.allowPull || (this.allowPush && this.shareNotes)) await this.syncAnnotations(entry, source);
       });
+    }
+    if (this.client.versioned && (this.allowPush || this.allowPull)) {
+      await this.attempt("同步学习科目", () => this.syncStudy());
+    }
+  }
+
+  private async syncStudy(): Promise<void> {
+    const statusRank = (status: string) => (status === "done" ? 2 : status === "reading" ? 1 : 0);
+    const asStudyStatus = (value: unknown): "todo" | "reading" | "done" =>
+      value === "done" || value === "reading" ? value : "todo";
+    const asStudyMode = (value: unknown): "plan" | "library" => (value === "library" ? "library" : "plan");
+
+    const response = await this.client.request("hub/study", undefined, 30_000);
+    if (response.status === 404 || response.status === 405) return;
+    if (!response.ok) throw new RelayError(`HTTP ${response.status}`);
+    const remoteRaw = asRow(await response.json());
+    const remoteSubjects = Array.isArray(remoteRaw.subjects) ? remoteRaw.subjects.map(asRow) : [];
+
+    const entryToSource = new Map<string, string>();
+    for (const [sourceId, entryId] of this.currentSources.entries()) {
+      if (!entryToSource.has(entryId)) entryToSource.set(entryId, sourceId);
+    }
+
+    if (this.allowPush) {
+      const local = this.db.listStudyTree();
+      for (const subject of local.subjects) {
+        const subjectName = subject.name.trim();
+        if (!subjectName) continue;
+        let remoteSubject = remoteSubjects.find((item) => text(item.name).trim() === subjectName);
+        if (!remoteSubject) {
+          remoteSubject = asRow(
+            await this.client.json("hub/study/subjects", {
+              name: subjectName,
+              goal: subject.goal ?? "",
+            }),
+          );
+          remoteSubject.plans = Array.isArray(remoteSubject.plans) ? remoteSubject.plans : [];
+          remoteSubjects.push(remoteSubject);
+        }
+        const remoteSubjectId = text(remoteSubject.id);
+        if (!remoteSubjectId) continue;
+        const remotePlans = Array.isArray(remoteSubject.plans)
+          ? (remoteSubject.plans as unknown[]).map(asRow)
+          : [];
+        remoteSubject.plans = remotePlans;
+
+        const localPlans = local.plans.filter((plan) => plan.subjectId === subject.id);
+        for (const plan of localPlans) {
+          const planName = plan.name.trim();
+          if (!planName) continue;
+          let remotePlan = remotePlans.find((item) => text(item.name).trim() === planName);
+          if (!remotePlan) {
+            remotePlan = asRow(
+              await this.client.json("hub/study/plans", {
+                subject_id: remoteSubjectId,
+                name: planName,
+                mode: plan.mode,
+                target_date: plan.targetDate ?? null,
+              }),
+            );
+            remotePlan.modules = Array.isArray(remotePlan.modules) ? remotePlan.modules : [];
+            remotePlans.push(remotePlan);
+          }
+          const remotePlanId = text(remotePlan.id);
+          if (!remotePlanId) continue;
+          const remoteModules = Array.isArray(remotePlan.modules)
+            ? (remotePlan.modules as unknown[]).map(asRow)
+            : [];
+          remotePlan.modules = remoteModules;
+
+          const localModules = local.modules.filter((mod) => mod.planId === plan.id);
+          for (const mod of localModules) {
+            const modName = mod.name.trim();
+            if (!modName) continue;
+            let remoteMod = remoteModules.find((item) => text(item.name).trim() === modName);
+            if (!remoteMod) {
+              remoteMod = asRow(
+                await this.client.json("hub/study/modules", {
+                  plan_id: remotePlanId,
+                  name: modName,
+                  goal: mod.goal ?? "",
+                }),
+              );
+              remoteMod.items = Array.isArray(remoteMod.items) ? remoteMod.items : [];
+              remoteModules.push(remoteMod);
+            }
+            const remoteModId = text(remoteMod.id);
+            if (!remoteModId) continue;
+            const remoteItems = Array.isArray(remoteMod.items)
+              ? (remoteMod.items as unknown[]).map(asRow)
+              : [];
+            remoteMod.items = remoteItems;
+
+            const localItems = local.items.filter((item) => item.moduleId === mod.id);
+            for (const item of localItems) {
+              const sourceId = entryToSource.get(item.entryId);
+              if (!sourceId) continue;
+              const existingRemote = remoteItems.find((ri) => text(ri.source_id) === sourceId);
+              if (!existingRemote) {
+                const created = asRow(
+                  await this.client.json("hub/study/items", {
+                    module_id: remoteModId,
+                    source_id: sourceId,
+                    status: item.status,
+                  }),
+                );
+                remoteItems.push(created);
+              } else {
+                const remoteItemId = text(existingRemote.id);
+                if (remoteItemId && statusRank(item.status) > statusRank(text(existingRemote.status))) {
+                  const patchRes = await this.client.request(
+                    `hub/study/items/${encodeURIComponent(remoteItemId)}`,
+                    { status: item.status },
+                    30_000,
+                    undefined,
+                    "PATCH",
+                  );
+                  if (patchRes.ok) existingRemote.status = item.status;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (this.allowPull) {
+      const local = this.db.listStudyTree();
+      const localSubjects = [...local.subjects];
+      const localPlans = [...local.plans];
+      const localModules = [...local.modules];
+      const localItems = [...local.items];
+
+      for (const rs of remoteSubjects) {
+        const subjectName = text(rs.name).trim();
+        if (!subjectName) continue;
+        let ls = localSubjects.find((s) => s.name.trim() === subjectName);
+        if (!ls) {
+          ls = this.db.upsertStudySubject({ name: subjectName, goal: text(rs.goal) });
+          localSubjects.push(ls);
+        }
+
+        const remotePlans = Array.isArray(rs.plans) ? (rs.plans as unknown[]).map(asRow) : [];
+        for (const rp of remotePlans) {
+          const planName = text(rp.name).trim();
+          if (!planName) continue;
+          let lp = localPlans.find((p) => p.subjectId === ls.id && p.name.trim() === planName);
+          if (!lp) {
+            lp = this.db.upsertStudyPlan({
+              subjectId: ls.id,
+              name: planName,
+              mode: asStudyMode(rp.mode),
+              targetDate: text(rp.target_date) || null,
+            });
+            localPlans.push(lp);
+          }
+
+          const remoteModules = Array.isArray(rp.modules) ? (rp.modules as unknown[]).map(asRow) : [];
+          for (const rm of remoteModules) {
+            const modName = text(rm.name).trim();
+            if (!modName) continue;
+            let lm = localModules.find((m) => m.planId === lp.id && m.name.trim() === modName);
+            if (!lm) {
+              lm = this.db.upsertStudyModule({
+                planId: lp.id,
+                name: modName,
+                goal: text(rm.goal),
+              });
+              localModules.push(lm);
+            }
+
+            const remoteItems = Array.isArray(rm.items) ? (rm.items as unknown[]).map(asRow) : [];
+            for (const ri of remoteItems) {
+              const sourceId = text(ri.source_id);
+              if (!sourceId) continue;
+              const entryId = this.currentSources.get(sourceId);
+              if (!entryId) continue;
+              const remoteStatus = asStudyStatus(ri.status);
+              const existingLocal = localItems.find((li) => li.moduleId === lm.id && li.entryId === entryId);
+              if (!existingLocal) {
+                const created = this.db.upsertStudyItemRecord({
+                  moduleId: lm.id,
+                  entryId,
+                  addedFrom: "manual",
+                  status: remoteStatus,
+                });
+                if (remoteStatus === "done") {
+                  this.db.updateStudyItemRecord({ id: created.id, status: "done", progressPct: 100 });
+                }
+                localItems.push(created);
+              } else if (statusRank(remoteStatus) > statusRank(existingLocal.status)) {
+                this.db.updateStudyItemRecord({
+                  id: existingLocal.id,
+                  status: remoteStatus,
+                  ...(remoteStatus === "done" ? { progressPct: 100 } : {}),
+                });
+              }
+            }
+          }
+        }
+      }
     }
   }
 

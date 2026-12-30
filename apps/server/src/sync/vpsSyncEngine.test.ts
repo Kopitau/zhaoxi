@@ -3394,3 +3394,119 @@ it("compresses large snapshots only after the versioned relay advertises support
   expect(bytes).toBeLessThan(8000);
   expect(publisher.calls).not.toContain("hub/mac/sync-intel");
 });
+
+it("syncs study subjects, plans, modules and attached books bidirectionally without duplicates", async () => {
+  const remoteSubjects: Array<{
+    id: string;
+    name: string;
+    goal: string;
+    sort_order: number;
+    created_at: string;
+    plans: Array<{
+      id: string;
+      subject_id: string;
+      name: string;
+      mode: "plan" | "library";
+      target_date: string | null;
+      sort_order: number;
+      created_at: string;
+      modules: Array<{
+        id: string;
+        plan_id: string;
+        name: string;
+        goal: string;
+        sort_order: number;
+        created_at: string;
+        items: Array<{ id: string; module_id: string; source_id: string; status: string; sort_order: number }>;
+      }>;
+    }>;
+  }> = [];
+  let seq = 0;
+  const epubBytes = Buffer.from("PK\x03\x04dummy-epub-study-sync");
+  const digest = createHash("sha256").update(epubBytes).digest("hex");
+  const catalog = [
+    {
+      id: "src_study_1",
+      title: "MIT 18.02 多元微积分",
+      kind: "epub",
+      version: { id: "ver_study_1", seq: 1, blob_sha256: digest, size: epubBytes.length },
+      wagent: { kind: "epub" },
+      annotations: [],
+    },
+  ];
+  const relayHandler = (ep: string, init: RequestInit) => {
+    if (ep === "devices/me")
+      return Response.json({ role: "desktop", status: "active" }, { headers: { "x-wagent-sync": "1" } });
+    if (ep === "hub/mac/sync-library") return Response.json({ synced_count: 1 });
+    if (ep === "hub/mac/sync-index") return Response.json(catalog);
+    if (ep === "hub/bilingual/index?limit=400") return Response.json({ items: [] });
+    if (ep.endsWith("/annotations")) return Response.json([]);
+    if (ep === "hub/study" && (!init.method || init.method === "GET"))
+      return Response.json({ subjects: remoteSubjects, unfiled_source_ids: [] });
+    if (ep === "hub/study/subjects" && init.method === "POST") {
+      const b = JSON.parse(String(init.body));
+      const s = { id: `sub_${++seq}`, name: b.name, goal: b.goal ?? "", sort_order: seq, created_at: "2026-01-01T00:00:00Z", plans: [] };
+      remoteSubjects.push(s);
+      return Response.json(s);
+    }
+    if (ep === "hub/study/plans" && init.method === "POST") {
+      const b = JSON.parse(String(init.body));
+      const s = remoteSubjects.find((x) => x.id === b.subject_id)!;
+      const p = { id: `pln_${++seq}`, subject_id: s.id, name: b.name, mode: b.mode, target_date: b.target_date ?? null, sort_order: seq, created_at: "2026-01-01T00:00:00Z", modules: [] };
+      s.plans.push(p);
+      return Response.json(p);
+    }
+    if (ep === "hub/study/modules" && init.method === "POST") {
+      const b = JSON.parse(String(init.body));
+      const p = remoteSubjects.flatMap((x) => x.plans).find((x) => x.id === b.plan_id)!;
+      const m = { id: `mod_${++seq}`, plan_id: p.id, name: b.name, goal: b.goal ?? "", sort_order: seq, created_at: "2026-01-01T00:00:00Z", items: [] };
+      p.modules.push(m);
+      return Response.json(m);
+    }
+    if (ep === "hub/study/items" && init.method === "POST") {
+      const b = JSON.parse(String(init.body));
+      const m = remoteSubjects.flatMap((x) => x.plans).flatMap((x) => x.modules).find((x) => x.id === b.module_id)!;
+      const it = { id: `itm_${++seq}`, module_id: m.id, source_id: b.source_id, status: b.status ?? "todo", sort_order: seq };
+      m.items.push(it);
+      return Response.json(it);
+    }
+    if (ep.startsWith("hub/study/items/") && init.method === "PATCH") {
+      const itemId = ep.slice("hub/study/items/".length);
+      const b = JSON.parse(String(init.body));
+      const it = remoteSubjects.flatMap((x) => x.plans).flatMap((x) => x.modules).flatMap((x) => x.items).find((x) => x.id === itemId)!;
+      it.status = b.status;
+      return Response.json(it);
+    }
+  };
+
+  // Desktop A (Mac): has the book & study hierarchy -> pushes to Hub
+  const desktopA = fixture(relayHandler, { syncIntel: false, syncLibrary: true, syncOriginals: false, syncNotes: false, syncProgress: false });
+  const entryA = desktopA.db.saveEntry({ kind: "epub", title: "MIT 18.02 多元微积分", body: "", blobSha256: digest, blobBytes: epubBytes.length });
+  const subA = desktopA.db.upsertStudySubject({ name: "00 · 数学复健", goal: "打牢微积分" });
+  const planA = desktopA.db.upsertStudyPlan({ subjectId: subA.id, name: "核心学习路线", mode: "plan" });
+  const modA = desktopA.db.upsertStudyModule({ planId: planA.id, name: "MIT 18.02 多元微积分" });
+  desktopA.db.upsertStudyItemRecord({ moduleId: modA.id, entryId: entryA.id, addedFrom: "manual", status: "reading" });
+
+  expect((await desktopA.engine.syncNow()).warnings).toEqual([]);
+  expect(remoteSubjects).toHaveLength(1);
+  expect(remoteSubjects[0]!.plans[0]!.modules[0]!.items[0]!.source_id).toBe("src_study_1");
+  expect(remoteSubjects[0]!.plans[0]!.modules[0]!.items[0]!.status).toBe("reading");
+
+  // Desktop B (Windows): has the synced book, empty study tree -> pulls full hierarchy from Hub
+  const desktopB = fixture(relayHandler, { syncIntel: false, syncLibrary: true, syncOriginals: false, syncNotes: false, syncProgress: false });
+  const entryB = desktopB.db.saveEntry({ kind: "epub", title: "MIT 18.02 多元微积分", body: "", blobSha256: digest, blobBytes: epubBytes.length });
+  expect((await desktopB.engine.syncNow()).warnings).toEqual([]);
+  const treeB = desktopB.db.listStudyTree();
+  expect(treeB.subjects.map((s) => s.name)).toEqual(["00 · 数学复健"]);
+  expect(treeB.plans.map((p) => p.name)).toEqual(["核心学习路线"]);
+  expect(treeB.modules.map((m) => m.name)).toEqual(["MIT 18.02 多元微积分"]);
+  expect(treeB.items).toHaveLength(1);
+  expect(treeB.items[0]!.entryId).toBe(entryB.id);
+  expect(treeB.items[0]!.status).toBe("reading");
+
+  // Second sync on both desktops must be 100% idempotent (zero duplicates)
+  expect((await desktopA.engine.syncNow()).warnings).toEqual([]);
+  expect((await desktopB.engine.syncNow()).warnings).toEqual([]);
+  expect(remoteSubjects).toHaveLength(1);
+  expect(desktopB.db.listStudyTree().items).toHaveLength(1);
+});
